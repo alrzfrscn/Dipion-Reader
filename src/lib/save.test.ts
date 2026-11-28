@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearSaveHandle, saveActiveDocument } from "./save";
+import { clearSaveHandle, rememberSaveHandle, saveActiveDocument } from "./save";
 import { useDocStore } from "../stores/useDocStore";
+import { useUIStore } from "../stores/useUIStore";
 
 function tabFor(id: string, title: string) {
   return {
@@ -18,6 +19,11 @@ describe("saveActiveDocument", () => {
     vi.unstubAllGlobals();
     clearSaveHandle("doc-save-test");
     clearSaveHandle("doc-save-mode");
+    clearSaveHandle("doc-native");
+    clearSaveHandle("doc-handle");
+    clearSaveHandle("doc-flat");
+    clearSaveHandle("doc-save-toast");
+    useUIStore.setState({ toast: null, saving: false });
   });
 
   it("writes in place through the remembered file handle", async () => {
@@ -66,5 +72,113 @@ describe("saveActiveDocument", () => {
     await saveActiveDocument("flattened");
     expect(picker).toHaveBeenCalledTimes(2);
     expect(createWritable).toHaveBeenCalledTimes(4);
+  });
+
+  it("overwrites the opened file in place in the desktop shell", async () => {
+    const invoke = vi.fn(async (command: string, _args?: Record<string, unknown>) =>
+      command === "pick_save_file" ? "C:\\docs\\renamed.pdf" : undefined,
+    );
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    useDocStore.setState({
+      activeId: "doc-native",
+      tabs: [{ ...tabFor("doc-native", "Native"), filePath: "C:\\docs\\native.pdf" }],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable");
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["write_file_atomic"]);
+    expect(invoke.mock.calls[0][1]).toMatchObject({ path: "C:\\docs\\native.pdf" });
+
+    // Save As always asks, then remembers the new path for Ctrl+S.
+    await saveActiveDocument("editable", true);
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
+      "write_file_atomic",
+      "pick_save_file",
+      "write_file_atomic",
+    ]);
+    expect(useDocStore.getState().tabs[0].filePath).toBe("C:\\docs\\renamed.pdf");
+  });
+
+  it("saves through the handle remembered when the file was opened", async () => {
+    const createWritable = vi.fn(async () => ({ write: async () => {}, close: async () => {} }));
+    const picker = vi.fn(async () => ({ createWritable }));
+    vi.stubGlobal("window", { showSaveFilePicker: picker });
+    useDocStore.setState({
+      activeId: "doc-handle",
+      tabs: [tabFor("doc-handle", "Handle")],
+      page: 1,
+    });
+    rememberSaveHandle("doc-handle", "editable", { createWritable });
+
+    await saveActiveDocument("editable");
+    expect(picker).not.toHaveBeenCalled();
+    expect(createWritable).toHaveBeenCalledTimes(1);
+  });
+
+  it("never writes a flattened export over the editable path", async () => {
+    const paths: string[] = [];
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "pick_save_file") return "C:\\out\\flat.pdf";
+      paths.push(String(args?.path));
+      return undefined;
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    useDocStore.setState({
+      activeId: "doc-flat",
+      tabs: [{ ...tabFor("doc-flat", "Flat"), filePath: "C:\\docs\\editable.pdf" }],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable");
+    await saveActiveDocument("flattened");
+    // The flattened target is remembered on its own, so the second export asks nothing.
+    await saveActiveDocument("flattened");
+
+    expect(paths).toEqual(["C:\\docs\\editable.pdf", "C:\\out\\flat.pdf", "C:\\out\\flat.pdf"]);
+    expect(invoke.mock.calls.filter(([command]) => command === "pick_save_file")).toHaveLength(1);
+    expect(useDocStore.getState().tabs[0].filePath).toBe("C:\\docs\\editable.pdf");
+  });
+
+  it("confirms a completed save with a visible toast", async () => {
+    const createWritable = vi.fn(async () => ({ write: async () => {}, close: async () => {} }));
+    vi.stubGlobal("window", { showSaveFilePicker: vi.fn(async () => ({ createWritable })) });
+    useDocStore.setState({
+      activeId: "doc-save-toast",
+      tabs: [tabFor("doc-save-toast", "Toast test")],
+      page: 1,
+    });
+    useUIStore.setState({ toast: null, saving: false });
+
+    await saveActiveDocument("editable");
+
+    expect(useUIStore.getState().toast).toBe("Saved Toast test.pdf");
+    expect(useUIStore.getState().saving).toBe(false);
+  });
+
+  it("reports a failed save instead of staying silent", async () => {
+    useDocStore.setState({
+      activeId: "doc-save-toast",
+      tabs: [
+        {
+          ...tabFor("doc-save-toast", "Broken"),
+          pages: [
+            {
+              id: "page-broken",
+              templateId: "paper-000",
+              rotation: 0 as const,
+              annotations: [],
+              pdf: { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 },
+            },
+          ],
+        },
+      ],
+      page: 1,
+    });
+    useUIStore.setState({ toast: null, saving: false });
+
+    await saveActiveDocument("editable");
+
+    expect(useUIStore.getState().toast).toMatch(/^Save failed: /);
+    expect(useUIStore.getState().saving).toBe(false);
   });
 });

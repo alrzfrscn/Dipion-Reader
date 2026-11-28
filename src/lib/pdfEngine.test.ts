@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFString } from "pdf-lib";
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFOperator,
+  PDFOperatorNames,
+  PDFString,
+  StandardFonts,
+  type PDFObject,
+} from "pdf-lib";
 import {
   combinePdfs,
   decodeSidecar,
@@ -8,9 +19,17 @@ import {
   exportPdf,
   loadSidecar,
   mergeSidecarPages,
+  stripBakedInkStreams,
   type PdfExportInput,
 } from "./pdfEngine";
-import type { FormulaAnnotation, MarkerAnnotation, ShapeAnnotation, StampAnnotation, TextAnnotation } from "./annotationTypes";
+import type {
+  FormulaAnnotation,
+  MarkerAnnotation,
+  PenAnnotation,
+  ShapeAnnotation,
+  StampAnnotation,
+  TextAnnotation,
+} from "./annotationTypes";
 import type { DocumentPage, DocumentTab } from "./types";
 
 const PNG =
@@ -108,6 +127,30 @@ function input(mode: "editable" | "flattened"): PdfExportInput {
       },
     ],
   };
+}
+
+/** `/Contents` entries in file order: a single ref or an array. */
+function contentsOf(pdf: PDFDocument, index: number): PDFObject[] {
+  const node = pdf.getPage(index).node;
+  // `Contents()` resolves an indirect `/Contents N 0 R` array, which `get` does not.
+  const entry = node.Contents();
+  if (entry instanceof PDFArray) return Array.from({ length: entry.size() }, (_, at) => entry.get(at));
+  const stored = node.get(PDFName.of("Contents"));
+  return stored ? [stored] : [];
+}
+
+/** The operator text of a content stream, deflated by pdf-lib on save. */
+async function decodeStream(pdf: PDFDocument, ref: PDFObject): Promise<string> {
+  const stream = pdf.context.lookup(ref) as unknown as { asUint8Array: () => Uint8Array };
+  const bytes = stream.asUint8Array();
+  return new Response(new Blob([new Uint8Array(bytes)]).stream().pipeThrough(new DecompressionStream("deflate"))).text();
+}
+
+/** Every `/Contents` stream of a page, decoded and joined. */
+async function decodedContents(pdf: PDFDocument, index: number): Promise<string> {
+  const parts: string[] = [];
+  for (const entry of contentsOf(pdf, index)) parts.push(await decodeStream(pdf, entry));
+  return parts.join("\n");
 }
 
 describe("PDF engine", () => {
@@ -250,14 +293,263 @@ describe("PDF engine", () => {
     );
   });
 
-  it("never bakes annotations into an editable export", async () => {
-    const imageObjects = (pdf: PDFDocument) => {
-      const xobjects = pdf.getPage(0).node.Resources()?.lookup(PDFName.of("XObject"));
-      return xobjects instanceof PDFDict ? xobjects.keys().length : 0;
+  it("bakes editable ink into one marked stream that a reopen strips", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    source.addPage([595.28, 841.89]).drawLine({ start: { x: 30, y: 30 }, end: { x: 300, y: 300 } });
+    const bytes = await exportPdf({
+      title: "Ink",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [rectangle] },
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 2, annotations: [] },
+      ],
+    });
+
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.version).toBe(2);
+    expect(sidecar?.bakedInkStream).toBe(true);
+    expect(sidecar?.pages.map((page) => [page.sourceKind, page.cleanStreamCount])).toEqual([
+      ["pdf", 1],
+      ["pdf", 1],
+    ]);
+
+    const baked = await PDFDocument.load(bytes);
+    // Original stream(s) plus pdf-lib's CTM wrappers plus the single ink stream.
+    const bakedStreams = contentsOf(baked, 0);
+    expect(bakedStreams.length).toBeGreaterThan(1);
+    const ink = await decodeStream(baked, bakedStreams[bakedStreams.length - 1]);
+    expect(ink).toContain("/PDFMasterInk BMC");
+    // Real geometry and a paint operator, not an empty tagged block.
+    const operators = ink.split("\n").map((line) => line.trim());
+    expect(operators.some((line) => /\b[mlc]$/.test(line))).toBe(true);
+    expect(operators.some((line) => /^(?:f|S|B)$/.test(line))).toBe(true);
+    // A page with no annotations gets no ink stream at all.
+    expect(contentsOf(baked, 1)).toHaveLength(sidecar!.pages[1].cleanStreamCount!);
+
+    const clean = await PDFDocument.load(await stripBakedInkStreams(bytes, sidecar));
+    // The original stream survives (plus pdf-lib's q/Q wrappers); only the ink goes.
+    const cleanContent = await decodedContents(clean, 0);
+    expect(cleanContent).not.toContain("/PDFMasterInk");
+    expect(cleanContent).toContain("0 0 0 rg");
+    expect(contentsOf(clean, 1)).toHaveLength(sidecar!.pages[1].cleanStreamCount!);
+  });
+
+  it("keeps original page content when stripping baked ink", async () => {
+    const source = await PDFDocument.create();
+    const font = await source.embedFont(StandardFonts.Helvetica);
+    // Raw text operators keep the phrase literal in the decoded stream, unlike
+    // `drawText`, which encodes it as a hex string.
+    const addTextPage = (text: string) => {
+      const page = source.addPage([595.28, 841.89]);
+      const fontName = page.node.newFontDictionary("Anatomy", font.ref);
+      page.pushOperators(
+        PDFOperator.of(PDFOperatorNames.BeginText),
+        PDFOperator.of(PDFOperatorNames.SetFontAndSize, [fontName, PDFNumber.of(18)]),
+        PDFOperator.of(PDFOperatorNames.SetTextMatrix, [
+          PDFNumber.of(1),
+          PDFNumber.of(0),
+          PDFNumber.of(0),
+          PDFNumber.of(1),
+          PDFNumber.of(40),
+          PDFNumber.of(700),
+        ]),
+        PDFOperator.of(PDFOperatorNames.ShowText, [PDFString.of(text)]),
+        PDFOperator.of(PDFOperatorNames.EndText),
+      );
+      // Real PDFs often store `/Contents` as an indirect array; `node.get()` sees
+      // only the ref there, which is what broke marker detection before.
+      const contents = page.node.Contents();
+      if (contents instanceof PDFArray) {
+        page.node.set(PDFName.of("Contents"), source.context.register(contents));
+      }
     };
-    expect(imageObjects(await PDFDocument.load(await exportPdf(input("editable"))))).toBe(0);
-    expect(imageObjects(await PDFDocument.load(await exportPdf(input("flattened"))))).toBeGreaterThan(0);
-    expect((await loadSidecar(await exportPdf(input("editable"))))?.pages[0].annotations).toHaveLength(2);
+    addTextPage("ORIGINAL ANATOMY PAGE 1");
+    addTextPage("ORIGINAL ANATOMY PAGE 2");
+    // Saving and reloading produces real PDFRawStreams, so drawing makes pdf-lib
+    // wrap `/Contents` as [q, original, Q] before appending the ink stream.
+    const sourceBytes = await source.save();
+
+    const pages = [
+      { templateId: "paper-000", landscape: false, rotation: 0 as const, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [rectangle] },
+      { templateId: "paper-000", landscape: false, rotation: 0 as const, widthMm: 210, heightMm: 297, pdfPageIndex: 2, annotations: [] },
+    ];
+    const bytes = await exportPdf({ title: "Anatomy", mode: "editable", sourceBytes, pages });
+
+    const baked = await PDFDocument.load(bytes);
+    const bakedPage1 = await decodedContents(baked, 0);
+    const bakedPage2 = await decodedContents(baked, 1);
+    expect(bakedPage1).toContain("ORIGINAL ANATOMY PAGE 1");
+    expect(bakedPage1).toContain("/PDFMasterInk");
+    expect(bakedPage2).toContain("ORIGINAL ANATOMY PAGE 2");
+    expect(bakedPage2).not.toContain("/PDFMasterInk");
+
+    const sidecar = await loadSidecar(bytes);
+    const cleanBytes = await stripBakedInkStreams(bytes, sidecar);
+    const stripped = await PDFDocument.load(cleanBytes);
+    const strippedPage1 = await decodedContents(stripped, 0);
+    const strippedPage2 = await decodedContents(stripped, 1);
+    // The whole point of Phase 25: page 1 keeps its original text, not just a `q`.
+    expect(strippedPage1).toContain("ORIGINAL ANATOMY PAGE 1");
+    expect(strippedPage1).not.toContain("/PDFMasterInk");
+    expect(strippedPage2).toContain("ORIGINAL ANATOMY PAGE 2");
+
+    // Second full save + strip cycle from the stripped bytes.
+    const second = await exportPdf({
+      title: "Anatomy",
+      mode: "editable",
+      sourceBytes: cleanBytes,
+      pages,
+    });
+    const twice = await PDFDocument.load(await stripBakedInkStreams(second, await loadSidecar(second)));
+    const twicePage1 = await decodedContents(twice, 0);
+    expect(twicePage1).toContain("ORIGINAL ANATOMY PAGE 1");
+    expect(twicePage1).not.toContain("/PDFMasterInk");
+    expect(await decodedContents(twice, 1)).toContain("ORIGINAL ANATOMY PAGE 2");
+  });
+
+  it("round-trips a mixed document through save, reopen, edit and re-save", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 10, y: 10, width: 80, height: 60 });
+    source.addPage([595.28, 841.89]).drawLine({ start: { x: 20, y: 20 }, end: { x: 200, y: 200 } });
+    const sourceBytes = await source.save();
+
+    const pen: PenAnnotation = {
+      id: "pen-1",
+      type: "pen",
+      points: [
+        [20, 40, 0.5],
+        [90, 120, 0.5],
+      ],
+      color: "#d61f26",
+      thicknessMm: 1.2,
+      opacity: 1,
+      sensitivity: true,
+      smoothed: true,
+    };
+    const marker: MarkerAnnotation = {
+      id: "marker-1",
+      type: "marker",
+      points: [
+        [30, 200, 0.5],
+        [150, 210, 0.5],
+      ],
+      color: "#ffe14d",
+      thicknessMm: 8,
+      opacity: 0.6,
+      tipStyle: "horizontal",
+    };
+    const persian: TextAnnotation = { ...text, id: "text-fa", text: "بیوشیمی کلیه" };
+    const page = { landscape: false, rotation: 0 as const, widthMm: 210, heightMm: 297 };
+    const paperPage = { templateId: "paper-103", landscape: false, rotation: 0 as const, widthMm: 210, heightMm: 297 };
+
+    const first = await exportPdf({
+      title: "Mixed",
+      mode: "editable",
+      sourceBytes,
+      pages: [
+        { ...page, templateId: "paper-000", pdfPageIndex: 1, annotations: [pen, marker] },
+        { ...page, templateId: "paper-000", pdfPageIndex: 2, annotations: [rectangle, persian] },
+        { ...paperPage, annotations: [rectangle] },
+      ],
+    });
+    const firstSidecar = await loadSidecar(first);
+    expect(firstSidecar?.pages.map((entry) => entry.sourceKind)).toEqual(["pdf", "pdf", "paper"]);
+    expect(firstSidecar?.pages[0].annotations.map((annotation) => annotation.id)).toEqual(["pen-1", "marker-1"]);
+    expect(firstSidecar?.pages[1].annotations[1]).toMatchObject({ type: "text", text: "بیوشیمی کلیه" });
+    const firstPdf = await PDFDocument.load(first);
+    const ink = await decodeStream(firstPdf, contentsOf(firstPdf, 0)[contentsOf(firstPdf, 0).length - 1]);
+    // The ink is really painted, so a viewer without the sidecar still shows it.
+    expect(ink).toContain("/PDFMasterInk BMC");
+    expect(ink.length).toBeGreaterThan(50);
+
+    // Reopen: strip the baked ink, then rebuild pages the way openPdfBytes does.
+    const clean = await stripBakedInkStreams(first, firstSidecar);
+    const reopened = mergeSidecarPages(
+      firstSidecar!.pages.map((entry, index) => ({
+        id: `page-${index}`,
+        templateId: "paper-000",
+        rotation: 0,
+        annotations: [],
+        pdf: { url: "blob:test", pageNumber: index + 1, widthMm: entry.widthMm, heightMm: entry.heightMm },
+      })),
+      firstSidecar,
+    );
+    expect(reopened[2].pdf).toBeUndefined();
+    expect(reopened[2].templateId).toBe("paper-103");
+    expect(reopened[1].annotations.map((annotation) => annotation.id)).toEqual(["shape-1", "text-fa"]);
+
+    // Edit after reopen, then save again from the clean bytes.
+    const edited = reopened.map((entry, index) =>
+      index === 0 ? { ...entry, annotations: [...entry.annotations, { ...pen, id: "pen-2" }] } : entry,
+    );
+    const tab: DocumentTab = {
+      id: "doc-mixed",
+      title: "Mixed",
+      templateId: "paper-000",
+      landscape: false,
+      pageCount: edited.length,
+      pages: edited,
+      pdf: { url: "blob:test", name: "mixed.pdf", pageCount: edited.length, bytes: clean, bookmarks: [] },
+    };
+    const second = await exportPdf(exportInputFromTab(tab, "editable"));
+    const secondSidecar = await loadSidecar(second);
+    expect(secondSidecar?.pages.map((entry) => entry.sourceKind)).toEqual(["pdf", "pdf", "paper"]);
+    expect(secondSidecar?.pages[0].annotations.map((annotation) => annotation.id)).toEqual(["pen-1", "marker-1", "pen-2"]);
+    expect(secondSidecar?.pages[2].cleanStreamCount).toBeUndefined();
+    const secondPdf = await PDFDocument.load(second);
+    // Ink never accumulates across cycles: one marked stream per annotated page.
+    for (const index of [0, 1]) {
+      const operators = await decodedContents(secondPdf, index);
+      expect(operators.match(/\/PDFMasterInk BMC/g)).toHaveLength(1);
+    }
+    // Each strip keeps pdf-lib's `q`/`Q` wrappers around the untouched original.
+    expect(secondSidecar?.pages.slice(0, 2).map((entry) => entry.cleanStreamCount)).toEqual([3, 3]);
+  });
+
+  it("restores a saved paper page as a crisp parametric page", async () => {
+    const pen: PenAnnotation = {
+      id: "pen-1",
+      type: "pen",
+      points: [
+        [20, 40, 0.5],
+        [90, 120, 0.5],
+      ],
+      color: "#d61f26",
+      thicknessMm: 1.2,
+      opacity: 1,
+      sensitivity: true,
+      smoothed: true,
+    };
+    const bytes = await exportPdf({
+      title: "Paper",
+      mode: "editable",
+      pages: [{ templateId: "paper-103", landscape: true, rotation: 90, widthMm: 297, heightMm: 210, annotations: [pen] }],
+    });
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.pages[0]).toMatchObject({ sourceKind: "paper", templateId: "paper-103", rotation: 90 });
+    const [page] = mergeSidecarPages(
+      [
+        {
+          id: "p",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [],
+          pdf: { url: "blob:x", pageNumber: 1, widthMm: 297, heightMm: 210 },
+        },
+      ],
+      sidecar,
+    );
+    expect(page.pdf).toBeUndefined();
+    expect(page.templateId).toBe("paper-103");
+    expect(page.annotations.map((annotation) => annotation.id)).toEqual(["pen-1"]);
+    // The sheet and its ink are in the file itself, so external viewers match.
+    expect(contentsOf(await PDFDocument.load(bytes), 0).length).toBeGreaterThan(0);
+  });
+
+  it("refuses to export a document with no pages", async () => {
+    await expect(exportPdf({ title: "Empty", mode: "editable", pages: [] })).rejects.toThrow("no pages");
   });
 
   it("refuses to export a page whose source PDF is unavailable", async () => {

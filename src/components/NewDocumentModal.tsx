@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { FileText, Search, X } from "lucide-react";
 import { pdfTemplates, paperById, paperTemplates } from "../lib/data";
+import { pickAndOpenDocuments } from "../lib/openFiles";
 import type { PaperTemplate } from "../lib/types";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
@@ -232,7 +233,7 @@ export function NewDocumentModal() {
                 type="button"
                 className="chip h-7"
                 onClick={() => {
-                  document.getElementById("pm-pdf-input")?.click();
+                  void pickAndOpenDocuments();
                   close();
                 }}
               >

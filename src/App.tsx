@@ -17,7 +17,9 @@ import { parseBootArgs, resolvePaperTarget } from "./lib/bootArgs";
 import { paperTemplates } from "./lib/data";
 import { loadMirroredStamps, useCustomStampStore } from "./lib/customStamps";
 import { readImageFile } from "./lib/raster";
-import { printActiveDocument, saveActiveDocument, saveMarkdownDocument } from "./lib/save";
+import { nativeBootQuery, nativeStartupFile } from "./lib/nativeFiles";
+import { openDocumentFile, pickAndOpenDocuments } from "./lib/openFiles";
+import { printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
 import { base64ToBytes } from "./lib/base64";
@@ -63,43 +65,25 @@ const DOCUMENT_ACTIONS = new Set([
   "presentation",
 ]);
 
-/** The desktop shell bridge, present only when this page runs inside Tauri. */
-function tauriBridge(): { invoke?: (command: string) => Promise<unknown> } | undefined {
-  return (window as unknown as {
-    __TAURI_INTERNALS__?: { invoke?: (command: string) => Promise<unknown> };
-  }).__TAURI_INTERNALS__;
-}
-
 /**
  * A `.pdf` opened from Windows Explorer reaches the Rust shell as a positional
- * argument; it reads the file once and this bridge turns it into a tab.
+ * argument; it reads the file once and this bridge turns it into a tab that
+ * keeps the real path, so Ctrl+S overwrites that file instead of asking again.
  */
 async function openStartupPdf(): Promise<void> {
-  const bridge = tauriBridge();
-  if (!bridge?.invoke) return;
-  try {
-    const pdf = (await bridge.invoke("get_startup_pdf")) as { name: string; base64: string } | null;
-    if (!pdf?.base64) return;
-    if (/\.(md|markdown)$/i.test(pdf.name)) {
-      const text = new TextDecoder().decode(base64ToBytes(pdf.base64));
-      useDocStore.getState().openMarkdownText(text, pdf.name);
-      return;
-    }
-    await useDocStore.getState().openPdfBytes(base64ToBytes(pdf.base64), pdf.name);
-  } catch {
-    // No document was requested, or this is not the desktop shell.
+  const pdf = await nativeStartupFile();
+  if (!pdf?.base64) return;
+  const bytes = base64ToBytes(pdf.base64);
+  if (/\.(md|markdown)$/i.test(pdf.name)) {
+    useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), pdf.name, pdf.path);
+    return;
   }
+  await useDocStore.getState().openPdfBytes(bytes, pdf.name, pdf.path);
 }
 
 /** `--new` / `--print` / `--fullscreen` from the shell, or the URL query in a browser. */
 async function readBootQuery(): Promise<string> {
-  const bridge = tauriBridge();
-  if (!bridge?.invoke) return window.location.search;
-  try {
-    return (await bridge.invoke("get_boot_query")) as string;
-  } catch {
-    return window.location.search;
-  }
+  return (await nativeBootQuery()) ?? window.location.search;
 }
 
 export default function App() {
@@ -113,7 +97,6 @@ export default function App() {
   const zoomBy = useDocStore((state) => state.zoomBy);
   const setFit = useDocStore((state) => state.setFit);
   const setPage = useDocStore((state) => state.setPage);
-  const fileRef = useRef<HTMLInputElement>(null);
   const ready = useRef(false);
   const saveFailed = useRef(false);
 
@@ -142,13 +125,13 @@ export default function App() {
     // Structural changes only: zoom, page and tool updates do not touch `tabs`.
     let lastTabs = useDocStore.getState().tabs;
     let lastActiveId = useDocStore.getState().activeId;
-    const flush = () => {
+    const flush = (): Promise<void> => {
       window.clearTimeout(timer);
       timer = 0;
       const value = pending;
       pending = null;
-      if (!value) return;
-      void saveWorkspace(value.tabs, value.activeId).then((ok) => {
+      if (!value) return Promise.resolve();
+      return saveWorkspace(value.tabs, value.activeId).then((ok) => {
         if (ok) {
           saveFailed.current = false;
           useUIStore.getState().setAutosaveError(null);
@@ -161,6 +144,8 @@ export default function App() {
           .setAutosaveError("Workspace autosave failed — storage may be full. Export a backup.");
       });
     };
+    // Save/Ctrl+S commits the new file path to IndexedDB before it returns.
+    setAutosaveFlush(flush);
     const unsubscribe = useDocStore.subscribe((state) => {
       if (!ready.current) return;
       if (state.tabs === lastTabs && state.activeId === lastActiveId) return;
@@ -168,15 +153,16 @@ export default function App() {
       lastActiveId = state.activeId;
       pending = { tabs: state.tabs, activeId: state.activeId };
       window.clearTimeout(timer);
-      timer = window.setTimeout(flush, 1000);
+      timer = window.setTimeout(() => void flush(), 1000);
     });
     // A hidden page or a closed window must not lose the last second of edits.
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") flush();
+      if (document.visibilityState === "hidden") void flush();
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", flush);
     return () => {
+      setAutosaveFlush(null);
       unsubscribe();
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -186,7 +172,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => useUIStore.getState().setToast(null), 3400);
+    const timer = window.setTimeout(() => useUIStore.getState().setToast(null), 3500);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -264,7 +250,7 @@ export default function App() {
           return;
         case "open":
           event.preventDefault();
-          fileRef.current?.click();
+          void pickAndOpenDocuments();
           return;
         case "save": {
           event.preventDefault();
@@ -419,7 +405,6 @@ export default function App() {
   return (
     <div className="app-bg flex h-full flex-col overflow-hidden">
       <input
-        ref={fileRef}
         id="pm-pdf-input"
         type="file"
         accept="application/pdf,.pdf,.md,.markdown,text/markdown"
@@ -429,13 +414,7 @@ export default function App() {
           const files = [...(event.target.files ?? [])];
           event.target.value = "";
           void (async () => {
-            for (const file of files) {
-              if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
-                await useDocStore.getState().openPdfFile(file);
-              } else if (file.type === "text/markdown" || /\.(md|markdown)$/i.test(file.name)) {
-                await useDocStore.getState().openMarkdownFile(file);
-              }
-            }
+            for (const file of files) await openDocumentFile(file);
           })();
         }}
       />
@@ -497,7 +476,7 @@ export default function App() {
       )}
       <ContextMenu />
       {toast && (
-        <div className={`fixed bottom-5 left-1/2 z-[60] -translate-x-1/2 ${toastAction ? "pointer-events-auto" : "pointer-events-none"}`}>
+        <div className={`fixed bottom-5 left-1/2 z-[160] -translate-x-1/2 ${toastAction ? "pointer-events-auto" : "pointer-events-none"}`}>
           <div className="glass-strong flex items-center gap-2 rounded-xl px-3.5 py-2 text-[11.5px] shadow-lg">
             <span>{toast}</span>
             {toastAction && (

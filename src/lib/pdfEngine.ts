@@ -1,14 +1,21 @@
 import {
+  PDFArray,
+  PDFContentStream,
   PDFDocument,
   PDFName,
   PDFNumber,
+  PDFOperator,
+  PDFOperatorNames,
+  PDFRawStream,
   PDFString,
   StandardFonts,
+  decodePDFRawStream,
   degrees,
   rgb,
   type PDFDict,
   type PDFFont,
   type PDFImage,
+  type PDFObject,
   type PDFPage,
   type PDFRef,
 } from "pdf-lib";
@@ -235,14 +242,20 @@ export interface SerializedPage {
   pdfPageIndex?: number;
   cropBox?: { xMm: number; yMm: number; widthMm: number; heightMm: number };
   annotations: Annotation[];
+  /** v2: whether this page came from the source PDF or a parametric paper sheet. */
+  sourceKind?: "pdf" | "paper";
+  /** v2: `/Contents` streams on the copied page before the ink stream was appended. */
+  cleanStreamCount?: number;
 }
 
 export interface SerializedDocument {
-  version: 1;
+  version: 1 | 2;
   title: string;
   savedAt: string;
   pages: SerializedPage[];
   bookmarks?: PdfBookmark[];
+  /** v2: annotated source pages carry one marked `/PDFMasterInk` content stream. */
+  bakedInkStream?: boolean;
 }
 
 export function encodeSidecar(document: SerializedDocument): string {
@@ -254,7 +267,7 @@ export function decodeSidecar(value: string): SerializedDocument | null {
   try {
     const json = new TextDecoder().decode(base64ToBytes(value.slice(SIDECAR_PREFIX.length)));
     const parsed = JSON.parse(json) as SerializedDocument;
-    return parsed.version === 1 && Array.isArray(parsed.pages) ? parsed : null;
+    return (parsed.version === 1 || parsed.version === 2) && Array.isArray(parsed.pages) ? parsed : null;
   } catch {
     return null;
   }
@@ -877,26 +890,104 @@ function drawPaperBackground(page: PDFPage, template: PaperTemplate, landscape: 
   }
 }
 
-function serializedFromInput(
-  input: PdfExportInput,
-  copied: boolean[],
-): SerializedDocument {
+const INK_TAG = "PDFMasterInk";
+
+interface PageTrace {
+  sourceKind: "pdf" | "paper";
+  cleanStreamCount?: number;
+}
+
+/** `/Contents` entries on a page: a single ref, an array, or nothing. */
+function contentStreamCount(page: PDFPage): number {
+  // `Contents()` resolves an indirect `/Contents N 0 R` array, which `get` does not.
+  const entry = page.node.Contents();
+  if (entry instanceof PDFArray) return entry.size();
+  return entry ? 1 : 0;
+}
+
+/** `/Contents` entries exactly as stored, so kept refs can be written back verbatim. */
+function contentStreamEntries(page: PDFPage): PDFObject[] {
+  const entry = page.node.Contents();
+  if (entry instanceof PDFArray) {
+    return Array.from({ length: entry.size() }, (_, at) => entry.get(at));
+  }
+  const stored = page.node.get(PDFName.of("Contents"));
+  return stored ? [stored] : [];
+}
+
+/** Decoded operator text of one `/Contents` entry, or null when it cannot be read. */
+function contentStreamBytes(pdf: PDFDocument, entry: PDFObject): Uint8Array | null {
+  try {
+    const stream = pdf.context.lookup(entry);
+    if (stream instanceof PDFContentStream) return stream.getUnencodedContents();
+    if (stream instanceof PDFRawStream) return decodePDFRawStream(stream).decode();
+  } catch {
+    // An unreadable stream must be kept, never dropped.
+  }
+  return null;
+}
+
+const INK_MARKER = `/${INK_TAG}`;
+
+function isInkStream(pdf: PDFDocument, entry: PDFObject): boolean {
+  const body = contentStreamBytes(pdf, entry);
+  return body ? containsAscii(body, INK_MARKER) : false;
+}
+
+/**
+ * Opens a marked-content block around the stream pdf-lib just created for the
+ * annotations, so a reopen can identify and strip exactly that ink.
+ */
+function markInkStream(pdf: PDFDocument, page: PDFPage, before: number): void {
+  const entry = page.node.Contents();
+  if (!(entry instanceof PDFArray) || entry.size() <= before) return;
+  const last = entry.size() - 1;
+  const stream = pdf.context.lookup(entry.get(last));
+  if (stream instanceof PDFContentStream) {
+    // shortcut: reads pdf-lib's private `operators`; upgrade if that field is renamed.
+    const operators = (stream as unknown as { operators: PDFOperator[] }).operators;
+    operators.unshift(PDFOperator.of(PDFOperatorNames.BeginMarkedContent, [PDFName.of(INK_TAG)]));
+    stream.push(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
+    return;
+  }
+  // Defensive: pdf-lib draws through PDFContentStream today, but a raw stream
+  // can be wrapped by rewriting its bytes into a new uncompressed stream.
+  if (!(stream instanceof PDFRawStream)) return;
+  const body = contentStreamBytes(pdf, entry.get(last));
+  if (!body || containsAscii(body, INK_MARKER)) return;
+  const head = new TextEncoder().encode(`${INK_MARKER} BMC\n`);
+  const tail = new TextEncoder().encode("\nEMC");
+  const wrapped = new Uint8Array(head.length + body.length + tail.length);
+  wrapped.set(head, 0);
+  wrapped.set(body, head.length);
+  wrapped.set(tail, head.length + body.length);
+  entry.set(last, pdf.context.register(PDFRawStream.of(pdf.context.obj({}), wrapped)));
+}
+
+function serializedFromInput(input: PdfExportInput, traces: PageTrace[]): SerializedDocument {
   return {
-    version: 1,
+    version: 2,
+    bakedInkStream: true,
     title: input.title,
     savedAt: new Date().toISOString(),
     ...(input.bookmarks?.length ? { bookmarks: input.bookmarks } : {}),
-    pages: input.pages.map((page, index) => ({
-      templateId: page.templateId,
-      landscape: page.landscape,
-      rotation: page.rotation,
-      widthMm: page.widthMm,
-      heightMm: page.heightMm,
-      // In the rebuilt file every page sits at its new 1-based position.
-      ...(copied[index] ? { pdfPageIndex: index + 1 } : {}),
-      ...(page.cropBox ? { cropBox: page.cropBox } : {}),
-      annotations: JSON.parse(JSON.stringify(page.annotations)) as Annotation[],
-    })),
+    pages: input.pages.map((page, index) => {
+      const trace = traces[index] ?? { sourceKind: page.pdfPageIndex === undefined ? "paper" : "pdf" };
+      return {
+        templateId: page.templateId,
+        landscape: page.landscape,
+        rotation: page.rotation,
+        widthMm: page.widthMm,
+        heightMm: page.heightMm,
+        sourceKind: trace.sourceKind,
+        // In the rebuilt file every page sits at its new 1-based position.
+        ...(trace.sourceKind === "pdf"
+          ? { pdfPageIndex: index + 1, cleanStreamCount: trace.cleanStreamCount ?? 0 }
+          : {}),
+        ...(page.cropBox ? { cropBox: page.cropBox } : {}),
+        annotations: JSON.parse(JSON.stringify(page.annotations)) as Annotation[],
+      };
+    }),
   };
 }
 
@@ -912,10 +1003,52 @@ export function mergeSidecarPages(pages: DocumentPage[], sidecar: SerializedDocu
       rotation: ((((saved.rotation ?? 0) % 360) + 360) % 360) as DocumentPage["rotation"],
       ...(saved.cropBox ? { cropBox: saved.cropBox } : {}),
     };
-    // No pdfPageIndex means the page was parametric when saved; show paper, not the copied raster.
-    if (!saved.pdfPageIndex) return { ...merged, templateId: saved.templateId || page.templateId, pdf: undefined };
+    // A parametric page shows paper, not the copied raster. v1 has no sourceKind,
+    // so a missing pdfPageIndex still means paper.
+    const paper = saved.sourceKind ? saved.sourceKind === "paper" : !saved.pdfPageIndex;
+    if (paper) return { ...merged, templateId: saved.templateId || page.templateId, pdf: undefined };
     return merged;
   });
+}
+
+/**
+ * Drops the marked ink stream this app appended, leaving the original page
+ * content so a reopen renders it once and annotations stay editable.
+ *
+ * pdf-lib wraps a loaded page's `/Contents` as `[q, original…, Q]` before
+ * appending ink, so the marked streams are removed by their `/PDFMasterInk`
+ * tag — never by index. Keeping a `q`/`Q` wrapper is harmless; deleting an
+ * original stream is not.
+ */
+export async function stripBakedInkStreams(
+  bytes: Uint8Array,
+  sidecar: SerializedDocument | null,
+): Promise<Uint8Array> {
+  if (!sidecar?.bakedInkStream) return bytes;
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+  let changed = false;
+  pdf.getPages().forEach((page, index) => {
+    const saved = sidecar.pages[index];
+    if (!saved || saved.sourceKind !== "pdf") return;
+    const entries = contentStreamEntries(page);
+    if (entries.length === 0) return;
+    const keep = entries.filter((entry) => !isInkStream(pdf, entry));
+    if (keep.length === entries.length) return;
+    // Never blank a page that had original content: if every stream carried the
+    // marker, something is wrong with the file, so leave it alone.
+    if (keep.length === 0 && (saved.cleanStreamCount ?? 0) > 0) return;
+    changed = true;
+    if (keep.length === 0) {
+      page.node.delete(PDFName.of("Contents"));
+    } else if (keep.length === 1) {
+      page.node.set(PDFName.of("Contents"), keep[0]);
+    } else {
+      const array = PDFArray.withContext(pdf.context);
+      for (const stream of keep) array.push(stream);
+      page.node.set(PDFName.of("Contents"), array);
+    }
+  });
+  return changed ? pdf.save({ useObjectStreams: false }) : bytes;
 }
 
 /** Writes a real outline tree so viewers list the bookmarks, not only the sidecar. */
@@ -968,10 +1101,13 @@ function writeOutlines(pdf: PDFDocument, bookmarks: PdfBookmark[] | undefined): 
  * Rebuilds the page tree from scratch: source pages are copied one by one in
  * tab order, paper pages are drawn fresh, then rotation and crop are applied.
  * Reordering, duplicating or deleting pages therefore survives an export
- * instead of silently keeping the source document's page order. Editable
- * mode writes annotations only to the sidecar, so reopening never double-draws.
+ * instead of silently keeping the source document's page order. Editable mode
+ * bakes annotations into one marked ink stream per source page (so other
+ * viewers show them) and records how to strip that stream on reopen.
  */
 export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
+  // A tab with no pages would otherwise produce a valid, blank PDF.
+  if (input.pages.length === 0) throw new Error("Nothing to export: the document has no pages");
   const pdf = await PDFDocument.create();
   pdf.setTitle(input.title);
   pdf.setProducer("PDF Master");
@@ -989,19 +1125,17 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
 
   const flatten = input.mode === "flattened";
   const images = new Map<string, Promise<PDFImage | null>>();
-  if (flatten) {
-    for (const pageInput of input.pages) {
-      for (const annotation of pageInput.annotations) {
-        if (annotation.type !== "stamp") continue;
-        const url = stampImageUrl(annotation);
-        if (url && !images.has(url)) images.set(url, embedStampImage(pdf, url));
-      }
+  for (const pageInput of input.pages) {
+    for (const annotation of pageInput.annotations) {
+      if (annotation.type !== "stamp") continue;
+      const url = stampImageUrl(annotation);
+      if (url && !images.has(url)) images.set(url, embedStampImage(pdf, url));
     }
   }
 
   const fonts = new Map<StandardFonts, Promise<PDFFont>>();
   const formulas = new Map<string, Promise<PDFImage | null>>();
-  const copied: boolean[] = [];
+  const traces: PageTrace[] = [];
 
   for (const pageInput of input.pages) {
     const sourceIndex = pageInput.pdfPageIndex;
@@ -1023,7 +1157,6 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
       const template = paperById.get(pageInput.templateId);
       if (template) drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm);
     }
-    copied.push(fromPdf);
 
     if (pageInput.cropBox) {
       const crop = pageInput.cropBox;
@@ -1035,7 +1168,9 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
       );
     }
 
-    if (!flatten) continue;
+    const cleanStreamCount = fromPdf ? contentStreamCount(page) : undefined;
+    traces.push({ sourceKind: fromPdf ? "pdf" : "paper", ...(cleanStreamCount !== undefined ? { cleanStreamCount } : {}) });
+
     for (const annotation of pageInput.annotations) {
       try {
         await drawAnnotation(
@@ -1046,15 +1181,23 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
         // One unencodable annotation must never abort the whole save or print.
       }
     }
+    // Editable pages bake their ink for other viewers, inside a stream a reopen strips.
+    if (!flatten && fromPdf && pageInput.annotations.length > 0) {
+      markInkStream(pdf, page, cleanStreamCount ?? 0);
+    }
   }
 
   writeOutlines(pdf, input.bookmarks);
   if (input.mode === "editable") {
-    pdf.catalog.set(PDFName.of(SIDECAR_KEY), PDFString.of(encodeSidecar(serializedFromInput(input, copied))));
+    pdf.catalog.set(PDFName.of(SIDECAR_KEY), PDFString.of(encodeSidecar(serializedFromInput(input, traces))));
   }
 
   // Object streams would hide the sidecar key from the cheap byte scan on import.
-  return pdf.save({ useObjectStreams: false });
+  const outBytes = await pdf.save({ useObjectStreams: false });
+  const header =
+    outBytes[0] === 0x25 && outBytes[1] === 0x50 && outBytes[2] === 0x44 && outBytes[3] === 0x46 && outBytes[4] === 0x2d;
+  if (outBytes.length <= 100 || !header) throw new Error("Export produced an empty or invalid PDF");
+  return outBytes;
 }
 
 /** Merges PDFs page by page into one flat document, in the order given. */

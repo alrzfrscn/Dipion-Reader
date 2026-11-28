@@ -206,6 +206,8 @@ export interface DocumentTab {
   pdf?: PdfSource;
   /** Present on a `.md` tab; a Markdown tab has no pages. */
   markdown?: MarkdownDocument;
+  /** Real disk path of the opened/saved file; absent until a native save picks one. */
+  filePath?: string;
 }
 
 export function isMarkdownTab(

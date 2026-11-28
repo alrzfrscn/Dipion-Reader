@@ -362,12 +362,19 @@ function sanitizeTab(value: unknown): DocumentTab | null {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.title !== "string") return null;
   const markdown = sanitizeMarkdown(value.markdown);
   if (markdown === null) return null;
-  if (markdown) return { ...(value as unknown as DocumentTab), pages: [], pageCount: 0, markdown };
+  if (markdown) {
+    const tab: DocumentTab = { ...(value as unknown as DocumentTab), pages: [], pageCount: 0, markdown };
+    // A backup from elsewhere must not name a file Ctrl+S would silently overwrite.
+    delete tab.filePath;
+    return tab;
+  }
   if (!Array.isArray(value.pages) || value.pages.length === 0) return null;
   const pages = value.pages.map(sanitizePage);
   if (pages.some((page) => page === null)) return null;
   const valid = pages as DocumentPage[];
-  return { ...(value as unknown as DocumentTab), pages: valid, pageCount: valid.length };
+  const tab: DocumentTab = { ...(value as unknown as DocumentTab), pages: valid, pageCount: valid.length };
+  delete tab.filePath;
+  return tab;
 }
 
 function sanitizeStores(value: unknown): WorkspaceStores | undefined {

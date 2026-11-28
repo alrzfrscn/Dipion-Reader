@@ -12,6 +12,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
+rfd = { version = "0.17", default-features = false }
+base64 = "0.21"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
