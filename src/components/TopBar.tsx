@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { exportMarkdownAsPdf, printActiveDocument, saveActiveDocument, saveMarkdownDocument } from "../lib/save";
+import { pickAndOpenDocuments } from "../lib/openFiles";
 import { isMarkdownTab, type DocumentTab, type MarkdownDocument, type MarkdownMode } from "../lib/types";
 import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
 import { useDocStore } from "../stores/useDocStore";
@@ -249,7 +250,7 @@ export function TopBar() {
                 icon={<FolderOpen size={13} />}
                 onClick={() => {
                   setFilesOpen(false);
-                  document.getElementById("pm-pdf-input")?.click();
+                  void pickAndOpenDocuments();
                 }}
               />
               {markdownTab ? (
@@ -451,7 +452,7 @@ export function TopBar() {
             className="icon-btn h-8 w-8 shrink-0"
             aria-label="Open document"
             title="Open PDF or Markdown file..."
-            onClick={() => document.getElementById("pm-pdf-input")?.click()}
+            onClick={() => void pickAndOpenDocuments()}
           >
             <Plus size={16} strokeWidth={1.75} />
           </button>

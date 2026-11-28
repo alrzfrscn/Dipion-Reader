@@ -1,10 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Combine, FilePlus, FileText, FolderOpen, PenLine } from "lucide-react";
-import { useDocStore } from "../stores/useDocStore";
+import { openDocumentFile, pickAndOpenDocuments } from "../lib/openFiles";
 import { useUIStore } from "../stores/useUIStore";
 import { CombineModal } from "./CombineModal";
-
-const PDF_INPUT_ID = "pm-pdf-input";
 
 function ActionCard({
   icon,
@@ -53,7 +51,7 @@ export function EmptyWorkspace() {
   const [combineOpen, setCombineOpen] = useState(false);
   const [dropActive, setDropActive] = useState(false);
 
-  const openFiles = () => document.getElementById(PDF_INPUT_ID)?.click();
+  const openFiles = () => void pickAndOpenDocuments();
 
   return (
     <div
@@ -69,13 +67,7 @@ export function EmptyWorkspace() {
         setDropActive(false);
         const files = [...event.dataTransfer.files];
         void (async () => {
-          for (const file of files) {
-            if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
-              await useDocStore.getState().openPdfFile(file);
-            } else if (file.type === "text/markdown" || /\.(md|markdown)$/i.test(file.name)) {
-              await useDocStore.getState().openMarkdownFile(file);
-            }
-          }
+          for (const file of files) await openDocumentFile(file);
         })();
       }}
     >

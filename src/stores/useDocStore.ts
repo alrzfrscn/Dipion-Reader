@@ -5,9 +5,9 @@ import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
-import { inspectPdf, loadSidecar, mergeSidecarPages, releasePdfDocument, type InspectedPdf } from "../lib/pdfEngine";
+import { inspectPdf, loadSidecar, mergeSidecarPages, releasePdfDocument, stripBakedInkStreams, type InspectedPdf } from "../lib/pdfEngine";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
-import { clearSaveHandle } from "../lib/save";
+import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
 
 /**
  * useAnnotationStore registers this at import time. A direct import here would
@@ -98,14 +98,16 @@ interface DocState {
   deletePagesBefore: (index?: number) => void;
   setPages: (tabId: string, pages: DocumentPage[]) => void;
   updatePage: (tabId: string, index: number, patch: Partial<DocumentPage>) => void;
-  openPdfBytes: (bytes: Uint8Array, name: string) => Promise<void>;
-  openPdfFile: (file: File) => Promise<void>;
+  openPdfBytes: (bytes: Uint8Array, name: string, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
+  openPdfFile: (file: File, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
   openPdfUrl: (url: string, name: string) => Promise<void>;
-  openMarkdownFile: (file: File) => Promise<void>;
-  openMarkdownText: (content: string, title: string) => void;
+  openMarkdownFile: (file: File, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
+  openMarkdownText: (content: string, title: string, filePath?: string, handle?: SaveFileHandle) => void;
   newMarkdownTab: (title?: string) => void;
   updateMarkdownContent: (tabId: string, content: string, recordHistory?: boolean) => void;
   setMarkdownMode: (tabId: string, mode: MarkdownMode) => void;
+  /** Remembers where Save/Ctrl+S writes without asking. */
+  setFilePath: (tabId: string, filePath: string) => void;
   addBookmark: (title: string) => void;
   restore: (tabs: DocumentTab[], activeId: string) => void;
   pushHistory: (tabId?: string) => void;
@@ -539,13 +541,20 @@ export const useDocStore = create<DocState>((set, get) => ({
     }));
   },
 
-  openPdfBytes: async (bytes, name) => {
+  openPdfBytes: async (bytes, name, filePath, handle) => {
     const stored = bytes.slice();
     set({ lastError: null });
     let url = "";
     try {
-      url = URL.createObjectURL(new Blob([new Uint8Array(stored)], { type: "application/pdf" }));
-      const [info, sidecar] = await Promise.all([inspectPdf(stored), loadSidecar(stored).catch(() => null)]);
+      // A PDF saved by this app bakes its ink for other viewers; strip it before
+      // pdf.js sees the file so live annotations are not drawn twice.
+      const sidecar = await loadSidecar(stored).catch(() => null);
+      const clean =
+        sidecar?.bakedInkStream === true
+          ? await stripBakedInkStreams(stored, sidecar).catch(() => stored)
+          : stored;
+      url = URL.createObjectURL(new Blob([new Uint8Array(clean)], { type: "application/pdf" }));
+      const info = await inspectPdf(clean);
       const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
       const title = name.replace(/\.pdf$/i, "");
       // The sidecar carries outline entries across an export round-trip, including custom ones.
@@ -570,18 +579,20 @@ export const useDocStore = create<DocState>((set, get) => ({
           url,
           name,
           pageCount: pages.length,
-          bytes: stored,
+          bytes: clean,
           bookmarks,
         },
+        ...(filePath ? { filePath } : {}),
       };
       set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, page: 1, fitMode: "page", zoom: 0.8 }));
+      if (handle) rememberSaveHandle(tab.id, "editable", handle);
     } catch (error) {
       if (url) URL.revokeObjectURL(url);
       set({ lastError: `Could not open ${name}: ${error instanceof Error ? error.message : String(error)}` });
     }
   },
-  openPdfFile: async (file) => {
-    await get().openPdfBytes(new Uint8Array(await file.arrayBuffer()), file.name);
+  openPdfFile: async (file, filePath, handle) => {
+    await get().openPdfBytes(new Uint8Array(await file.arrayBuffer()), file.name, filePath, handle);
   },
   openPdfUrl: async (url, name) => {
     set({ lastError: null });
@@ -594,13 +605,17 @@ export const useDocStore = create<DocState>((set, get) => ({
     }
   },
 
-  openMarkdownFile: async (file) => {
-    get().openMarkdownText(await file.text(), file.name);
+  openMarkdownFile: async (file, filePath, handle) => {
+    get().openMarkdownText(await file.text(), file.name, filePath, handle);
   },
-  openMarkdownText: (content, title) => {
+  openMarkdownText: (content, title, filePath, handle) => {
     const fileName = /\.(md|markdown)$/i.test(title) ? title : undefined;
-    const tab = markdownTab(content, markdownTitle(title), fileName);
+    const tab: DocumentTab = {
+      ...markdownTab(content, markdownTitle(title), fileName),
+      ...(filePath ? { filePath } : {}),
+    };
     set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, page: 1, fitMode: null, zoom: 1 }));
+    if (handle) rememberSaveHandle(tab.id, "markdown", handle);
   },
   newMarkdownTab: (title = "Untitled") => {
     const tab = markdownTab(`# ${title}\n\n`, title, undefined, "split");
@@ -627,6 +642,11 @@ export const useDocStore = create<DocState>((set, get) => ({
       tabs: state.tabs.map((item) =>
         item.id === tabId && item.markdown ? { ...item, markdown: { ...item.markdown, mode } } : item,
       ),
+    }));
+  },
+  setFilePath: (tabId, filePath) => {
+    set((state) => ({
+      tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, filePath } : tab)),
     }));
   },
 
