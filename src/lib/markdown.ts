@@ -308,13 +308,14 @@ export function renderMarkdown(content: string): string {
   [...doc.body.querySelectorAll("h1,h2,h3,h4,h5,h6")].forEach((heading) => {
     heading.setAttribute("dir", "auto");
     // H1–H6 share one outline, so an ATX heading's id matches the sidebar.
-    const source = headings[sourceIndex];
-    sourceIndex += 1;
+    // A blockquote heading is not in the line scan and must not consume an id.
+    const quoted = Boolean(heading.closest("blockquote"));
+    const source = quoted ? undefined : headings[sourceIndex];
+    if (!quoted) sourceIndex += 1;
     if (source) {
       heading.id = source.id;
       return;
     }
-    // Headings marked creates outside the line scanner (blockquote, setext).
     const text = heading.textContent ?? "";
     let id = uniqueSlug(text, usedExtra);
     while (taken.has(id)) id = uniqueSlug(text, usedExtra);

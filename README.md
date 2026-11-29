@@ -1,6 +1,6 @@
 # PDF Master
 
-A precision glass studio for PDF and paper annotation: vector ink, shapes, text, LaTeX formulas, calibrated measurements, 464 stamps, snapshots, cropping, bookmarks and presentation mode — in the browser, as an installed PWA, or as a desktop window.
+A precision glass studio for PDF, paper and Markdown: vector ink, shapes, text, LaTeX formulas, calibrated measurements, 464 stamps, snapshots, cropping, bookmarks, a Markdown reader and editor with PDF export, and presentation mode — in the browser, as an installed PWA, or as a desktop window.
 
 PDF Master is a ground-up rebuild of the behaviour and data model of **PDF Annotator 10.0.0.1011**, replacing its Delphi VCL + PDF-XChange stack with React 19, PDF.js and pdf-lib. The design direction is defined in [`.impeccable.md`](./.impeccable.md).
 
@@ -13,7 +13,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # type-check + production bundle in dist/
 npm run preview    # serve dist/ on http://localhost:4173
-npm test           # 143 unit tests
+npm test           # 220 unit tests
 ```
 
 Requires Node 20+ (developed on Node 26, Windows 11).
@@ -40,7 +40,7 @@ Requires Node 20+ (developed on Node 26, Windows 11).
 | Measure | `U` | Distance, perimeter, area, angle, with calibration scales and unit conversion. |
 | Formula | `F` | LaTeX via KaTeX, live preview, editable after insertion. |
 | Crop | `C` | Crop the visible page box. |
-| Snapshot | `Ctrl+Shift+S` | Copy a region, download it, or save it as a custom stamp. |
+| Snapshot | `Shift+S` | Copy a region, download it, or save it as a custom stamp. |
 | Image | `I` | Place PNG, JPEG, WebP or SVG; paste from the clipboard. |
 | Hand | `H` | Pan; hold `Space` from any tool. |
 
@@ -52,6 +52,14 @@ Requires Node 20+ (developed on Node 26, Windows 11).
 - Editable PDF export writes real vector ink, text and shapes plus a `PDFMasterAnnotations` sidecar; flattened export bakes everything into the page tree.
 - The page tree is rebuilt on export, so page order, duplicates, crops and rotation survive the round trip.
 - Bookmarks and the custom outline are read from imported PDFs and kept in the sidecar across an export/reopen cycle.
+
+### Markdown documents
+
+- Reader, editor and split view for `.md`/`.markdown` files, opened from the File menu, drag-and-drop or a desktop file association.
+- GFM tables and task lists (click a box to tick it), KaTeX math, syntax-tagged code blocks with copy, and a live word count and reading time.
+- Persian-aware layout: per-document RTL detection, heading slugs that fold Arabic ي/ك to Persian ی/ک, and TOC anchors that survive old links.
+- `Ctrl+S` saves the `.md` source; export a paginated A4 PDF, or open that PDF as a new annotatable tab.
+- `Ctrl+0` resets the reading column to 100%; `Ctrl`+wheel or pinch scales it from 50% to 250%.
 
 ### Presentation and output
 
@@ -79,7 +87,7 @@ PDF Master keeps what was worth keeping — the tool model, presets, stamps, pap
 | PDF engine | PDF-XChange Editor SDK 10.8.4.409 (closed, GDI) | PDF.js 6 (render) + pdf-lib 1.17 (write), both open |
 | Annotation model | Editable sidecar data, saved as transparent images | Vector geometry + images, kept as annotation data and written as vector PDF content |
 | Save quality | Fixed by the chosen DPI (72/150/300/600/1200) | Zoom-independent vectors; images at source resolution |
-| Install footprint | 93.9 MB, 18 files + language modules | 2.0 MB of JavaScript across 9 chunks (564 kB gzip); 6.9 MB with KaTeX/Inter webfonts |
+| Install footprint | 93.9 MB, 18 files + language modules | 2.24 MB of JavaScript across 10 chunks (630 kB gzip), plus a 1.2 MB PDF worker; 7.1 MB total with fonts and stamp artwork |
 | Tool presets | 617 presets in an 8.67 MB XML parsed at startup | Same 617 presets and 21 groups, bundled as JSON and split from app code |
 | Stamps | 464 GIF stamps hex-encoded inside the XML | 464 PNG stamps in a lazy catalogue chunk, plus user stamps |
 | Paper templates | 129 templates in `PAStyleTemplates.xml` | 129 parametric recipes as JSON, drawn as SVG |
@@ -108,8 +116,8 @@ PDF Master keeps what was worth keeping — the tool model, presets, stamps, pap
 | Scope | Shortcut → action |
 |---|---|
 | File | `Ctrl+O` open · `Ctrl+S` save editable PDF · `Ctrl+P` print |
-| Tools | `H` hand · `V` select · `Q` lasso · `P` pen · `M` highlighter · `T` text · `L` line · `A` arrow · `R` rectangle · `O` ellipse · `G` polygon · `D` dimension · `S` stamp · `E` eraser · `U` measure · `F` formula · `C` crop · `Ctrl+Shift+S` snapshot · `I` image |
-| View | `Ctrl+K` command palette · `Ctrl+,` settings · `Ctrl+Shift+P` presentation · `0` fit page |
+| Tools | `H` hand · `V` select · `Q` lasso · `P` pen · `M` highlighter · `T` text · `L` line · `A` arrow · `R` rectangle · `O` ellipse · `G` polygon · `D` dimension · `S` stamp · `E` eraser · `U` measure · `F` formula · `C` crop · `Shift+S` snapshot · `I` image |
+| View | `Ctrl+K` command palette · `Ctrl+,` settings · `Ctrl+Shift+P` presentation · `0` fit page · `Ctrl+0` zoom 100% |
 | Edit | `Ctrl+Z` undo · `Ctrl+Y` redo · `Ctrl+A` select page · `Delete` remove · arrow keys nudge |
 | Text editing | `Ctrl+B/I/U` bold/italic/underline · `Ctrl+M` fit box · `Ctrl+Enter` commit · `Esc` cancel |
 | Modifiers | `Shift` 15° snap / square / circle · `Space` temporary pan · `Esc` cancel polygon/measure |
@@ -150,7 +158,7 @@ npx @tauri-apps/cli build           # MSI/NSIS installer + executable
 - `frontendDist: ../dist`, `devUrl: http://localhost:5173`,
 - bundle target `all` with 32/128/256 px PNG, `.ico` and `.icns` icons.
 
-`src-tauri/src/main.rs` forwards arguments (`--new "A4 Landscape" --fullscreen --print`) into the same query contract the web build understands. Icons are generated from the app mark with `python scripts/make_icons.py` (Pillow); rerun it after changing the logo.
+`src-tauri/src/main.rs` forwards arguments (`--new "A4 Landscape" --fullscreen --print`) into the same query contract the web build understands. A second launch focuses the running window and opens the `.pdf`/`.md` it was given in a new tab instead of starting another copy (`tauri-plugin-single-instance`). Icons are generated from the app mark with `python scripts/make_icons.py` (Pillow); rerun it after changing the logo.
 
 ---
 
@@ -242,9 +250,10 @@ Version 1 backups (tabs only) still import; missing stores are left untouched.
 | Check | Command | Result |
 |---|---|---|
 | Type-check | `npx tsc -b` | clean |
-| Unit tests | `npm test` | 21 files, 143 tests passing |
-| Production build | `npm run build` | clean, no warnings, 997 ms |
+| Unit tests | `npm test` | 23 files, 220 tests passing |
+| Production build | `npm run build` | clean, no warnings, 1.01 s |
 | Tauri shell | `cargo check` (in `src-tauri`) | `Finished dev profile` |
+| Rust unit tests | `cargo test` (in `src-tauri`) | 3 tests passing |
 | Headless E2E | Chromium via Playwright | 28/28 checks, 0 console/page errors |
 
 The E2E pass covers: PWA manifest, drawing ink, selection → save as stamp, stamp-tool switch, v2 backup export, backup import restoring stamps/scales/shortcuts/preferences/theme, `Ctrl+P` firing print, `@media print` hiding the chrome, `?new=Letter+Landscape&fullscreen=1` boot, and `?print=1`.
@@ -256,13 +265,12 @@ Unit coverage includes annotation geometry, text layout, ink paths, measurement 
 ## Known limitations
 
 - **Formula export is raster.** KaTeX depends on fonts/styles that do not load inside the isolated SVG raster document; native MathML renders at the cost of a PNG. Text stays vector.
-- **Bookmarks are sidecar-only.** pdf-lib has no outline API, so custom bookmarks survive reopen and export but are not written as `/Outlines`; other readers see the original outline only.
+- **Markdown PDF export is rasterised page by page**, so Persian shaping, tables and formulas keep their exact look but the exported text is not selectable. The `.md` source stays the editable document.
 - **Letter has no Blank recipe** in the migrated data; `?new=Letter` resolves to a ruled or squared Letter sheet.
 - **Print uses the DOM print pipeline**, so hidden PDF canvas fragments that have not painted print blank; pages are rasterised at a 2× floor to keep them sharp.
-- **Crop handles assume an unrotated viewer.** 0°/180° are exact; 90°/270° use the rotated screen box and can feel slightly off at high zoom.
 - **Snapshot capture is best-effort** for PDF pages that have not painted yet.
 - **Desktop windows are Chromium** (WebView2 for Tauri, Edge/Chrome for the launcher); Safari/Firefox are untested.
-- **Stamp catalogue is one ~569 kB chunk** (59 kB gzip); the Vite warning limit is raised to 600 kB rather than lazy-loading synchronous stamp lookup everywhere.
+- **Stamp catalogue is one ~556 kB chunk** (57 kB gzip); the Vite warning limit is raised to 600 kB rather than lazy-loading synchronous stamp lookup everywhere.
 - **Older compressed exports may lose annotations on import.** The sidecar byte scan only finds the `PDFMasterAnnotations` key in uncompressed exports; files written before this change can open without their editable annotations.
 
 ---
@@ -271,17 +279,9 @@ Unit coverage includes annotation geometry, text layout, ink paths, measurement 
 
 | File | Contents |
 |---|---|
-| [`PHASE_1_RECON_REPORT.md`](./PHASE_1_RECON_REPORT.md) | Binary/resource analysis of PDF Annotator 10, feature and command-line matrix |
-| [`PHASE_2_REPORT.md`](./PHASE_2_REPORT.md) | Asset migration and data model |
-| [`PHASE_3_REPORT.md`](./PHASE_3_REPORT.md) | Core editor: canvas, ink, shapes, selection, zoom, export |
-| [`PHASE_4_REPORT.md`](./PHASE_4_REPORT.md) | Text, formulas, measurement, snapshot, images, crop, export rebuild |
-| [`PHASE_5_FINAL_REPORT.md`](./PHASE_5_FINAL_REPORT.md) | Gap closure, desktop packaging, design system, final verification |
-| [`PHASE_6_AUDIT_FIX_REPORT.md`](./PHASE_6_AUDIT_FIX_REPORT.md) | Audit fixes, persistence hardening, export correctness |
-| [`PHASE_7_UI_OVERHAUL_REPORT.md`](./PHASE_7_UI_OVERHAUL_REPORT.md) | Tool rail, popovers, drawers, favorites dock, ink studio |
-| [`PHASE_8_REPORT.md`](./PHASE_8_REPORT.md) | Popover polish, shapes studio, crop bar, 15 audit fixes |
-| [`PHASE_17_REPORT.md`](./PHASE_17_REPORT.md) | Ink, pinch zoom, favourites, snapshot capture, combine dialog |
-| [`PHASE_18_REPORT.md`](./PHASE_18_REPORT.md) | 20 audit fixes: save modes, landscape export, virtualization, Unicode, persistence |
+| [`README.md`](./README.md) | This guide |
 | [`.impeccable.md`](./.impeccable.md) | Design direction, tokens, component grammar, anti-patterns |
-| [`src/data/migration_manifest.json`](./src/data/migration_manifest.json) | Provenance and checksums for every migrated asset |
 
-The 464 stamps are the original artwork converted from hex GIF to PNG during the offline migration; PDF Master ships no code from PDF Annotator.
+Phase reports from the build are kept in the local `agent-report/` folder; they are working notes and are not part of the repository. `src/data/migration_manifest.json` records provenance and checksums for the migrated assets and is not imported by the app.
+
+The 464 stamps are the original artwork converted from hex GIF to PNG during the offline migration; PDF Master ships no code from PDF Annotator. The stamp artwork and the bundled `Notes_*.pdf` samples are for private use only — replace them before a public distribution. The 396 stamps listed in `src/data/user_stamps.json` (PNGs in `public/assets/user_stamps/`) are imported from the author's PDF Annotator Tools folder; review their rights and empty that catalogue (the **My stamps** chip disappears on its own) before a public distribution.

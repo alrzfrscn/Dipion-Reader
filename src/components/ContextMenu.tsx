@@ -107,6 +107,7 @@ export function ContextMenu() {
                   type="button"
                   className="icon-btn h-8 w-8"
                   aria-pressed={activeTool === id}
+                  aria-label={TOOL_BY_ID.get(id)?.name ?? id}
                   title={TOOL_BY_ID.get(id)?.name ?? id}
                   onClick={() => {
                     useToolStore.getState().setTool(id);

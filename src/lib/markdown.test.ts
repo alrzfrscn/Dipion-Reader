@@ -93,6 +93,11 @@ describe("extractMarkdownHeadings", () => {
     expect(headings[1].line).toBe(7);
   });
 
+  it("keeps ATX heading ids aligned past a blockquote heading", () => {
+    const doc = new DOMParser().parseFromString(renderMarkdown("> # Quoted\n\n# Real\n"), "text/html");
+    expect([...doc.querySelectorAll("h1")].map((heading) => heading.id)).toEqual(["quoted", "real"]);
+  });
+
   it("collects H5 and H6 so rendered heading ids stay aligned", () => {
     const headings = extractMarkdownHeadings("# One\n\n##### Five\n\n###### Six\n\n## Two\n");
     expect(headings.map((heading) => [heading.level, heading.id])).toEqual([
