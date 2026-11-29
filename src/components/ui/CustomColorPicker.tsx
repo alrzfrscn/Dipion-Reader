@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Pipette } from "lucide-react";
 import { SWATCHES } from "../../lib/presets";
 
@@ -73,7 +74,11 @@ function readRecent(): string[] {
 
 function saveRecent(colors: string[]): void {
   if (typeof localStorage === "undefined") return;
-  localStorage.setItem(RECENT_KEY, JSON.stringify(colors.slice(0, 8)));
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(colors.slice(0, 8)));
+  } catch {
+    // Storage can be full or disabled; recent colours are only a convenience.
+  }
 }
 
 const QUICK = SWATCHES.slice(0, 9);
@@ -98,13 +103,50 @@ export function CustomColorPicker({
   const [recent, setRecent] = useState<string[]>(readRecent);
   const dragging = useRef(false);
   const squareRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
     const next = hexToHsv(value ?? "#101114");
-    setHsv(next);
-    setHexText(hsvToHex(next));
+    if (hsvToHex(hsv).toLowerCase() !== (value ?? "#101114").toLowerCase()) {
+      setHsv(next);
+      setHexText(hsvToHex(next));
+    }
   }, [open, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  // Keep the portal popover inside the window, anchored to its trigger.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current?.getBoundingClientRect();
+    const popover = popoverRef.current?.getBoundingClientRect();
+    if (!trigger || !popover) return;
+    setPosition({
+      left: Math.max(8, Math.min(window.innerWidth - popover.width - 8, trigger.right - popover.width)),
+      top: Math.max(8, Math.min(window.innerHeight - popover.height - 8, trigger.bottom + 8)),
+    });
+  }, [open]);
 
   const commit = (next: Hsv) => {
     setHsv(next);
@@ -154,11 +196,13 @@ export function CustomColorPicker({
   return (
     <div className={`relative ${className}`}>
       <button
+        ref={triggerRef}
         type="button"
         className="relative grid h-6 w-6 shrink-0 place-items-center overflow-hidden rounded-[7px] border border-[var(--border)]"
         title="Custom colour"
         aria-label="Custom colour"
         aria-pressed={open}
+        aria-expanded={open}
         onClick={() => setOpen((state) => !state)}
         style={{
           backgroundImage: RAINBOW_GRADIENT,
@@ -167,9 +211,12 @@ export function CustomColorPicker({
         <span className="pointer-events-none absolute inset-0 rounded-[6px] ring-1 ring-inset ring-black/10" />
       </button>
 
-      {open && (
+      {open &&
+        createPortal(
         <div
-          className="menu-surface anim-in absolute right-0 top-[calc(100%+8px)] z-[100] w-[244px] rounded-2xl p-2.5"
+          ref={popoverRef}
+          className="menu-surface anim-in fixed z-[100] w-[244px] rounded-2xl p-2.5"
+          style={{ left: position?.left ?? -9999, top: position?.top ?? -9999 }}
           onPointerDown={(event) => event.stopPropagation()}
         >
           <div
@@ -289,7 +336,8 @@ export function CustomColorPicker({
               ))}
             </div>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

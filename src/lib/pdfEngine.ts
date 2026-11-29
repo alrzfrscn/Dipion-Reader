@@ -1,7 +1,9 @@
 import {
   PDFArray,
   PDFContentStream,
+  PDFDict,
   PDFDocument,
+  PDFHexString,
   PDFName,
   PDFNumber,
   PDFOperator,
@@ -12,7 +14,6 @@ import {
   decodePDFRawStream,
   degrees,
   rgb,
-  type PDFDict,
   type PDFFont,
   type PDFImage,
   type PDFObject,
@@ -21,7 +22,7 @@ import {
 } from "pdf-lib";
 import type { DocumentPage, PaperTemplate, DocumentTab, PdfBookmark } from "./types";
 import type { Annotation, FormulaAnnotation, Pt, TextAnnotation } from "./annotationTypes";
-import { annotationBounds, formatDimension } from "./annotationGeometry";
+import { formatDimension } from "./annotationGeometry";
 import { inkPath, markerOpacity, markerPath, penStyleOptions, polylinePath } from "./ink";
 import { layoutText, measureTextWidthMm, TEXT_PADDING_MM, PT_TO_MM } from "./textLayout";
 import { latexToPng } from "./formula";
@@ -204,8 +205,6 @@ export async function renderPdfPage(
   // Resize and blit in one synchronous step, so the old bitmap never disappears.
   canvas.width = width;
   canvas.height = height;
-  canvas.style.width = `${cssWidthPx}px`;
-  canvas.style.height = `${cssHeightPx}px`;
   canvas.getContext("2d")?.drawImage(buffer, 0, 0);
   buffer.width = 0;
   buffer.height = 0;
@@ -247,6 +246,12 @@ export interface SerializedPage {
   sourceKind?: "pdf" | "paper";
   /** v2: `/Contents` streams on the copied page before the ink stream was appended. */
   cleanStreamCount?: number;
+  /** v2: rotation added on top of the copied page's own rotation. */
+  addedRotation?: number;
+  /** v2: a `/CropBox` was applied over the copied page. */
+  appliedCropBox?: boolean;
+  /** v2: the copied page's explicit `/CropBox` before ours, as `[x, y, width, height]` points. */
+  sourceCropBox?: [number, number, number, number];
 }
 
 export interface SerializedDocument {
@@ -299,7 +304,7 @@ function containsAscii(bytes: Uint8Array, text: string): boolean {
 /** Async sidecar reader used by the import path and tests. */
 export async function loadSidecar(bytes: Uint8Array): Promise<SerializedDocument | null> {
   if (!containsAscii(bytes, SIDECAR_KEY)) return null;
-  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
   const value = doc.catalog.lookup(PDFName.of(SIDECAR_KEY));
   return value instanceof PDFString ? decodeSidecar(value.decodeText()) : null;
 }
@@ -340,8 +345,13 @@ function arrowHeadPath(tip: Pt, from: Pt, kind: number, size: number): { path: s
     };
   }
   if (kind === 10) {
-    const back: Pt = [tip[0] - Math.cos(angle) * length, tip[1] - Math.sin(angle) * length];
-    return { path: polylinePath([tip, left, back, right], true), filled: true };
+    const radius = size * 0.35;
+    const cx = tip[0] - Math.cos(angle) * radius;
+    const cy = tip[1] - Math.sin(angle) * radius;
+    return {
+      path: `M ${cx - radius} ${cy} A ${radius} ${radius} 0 1 0 ${cx + radius} ${cy} A ${radius} ${radius} 0 1 0 ${cx - radius} ${cy} Z`,
+      filled: true,
+    };
   }
   return { path: polylinePath([tip, left, right], true), filled: true };
 }
@@ -354,6 +364,29 @@ interface DrawContext {
   fonts: Map<StandardFonts, Promise<PDFFont>>;
   images: Map<string, Promise<PDFImage | null>>;
   formulas: Map<string, Promise<PDFImage | null>>;
+}
+
+/** One shared `/Multiply` graphics state per exported document. */
+const multiplyGStates = new WeakMap<PDFDocument, PDFRef>();
+
+function ensureMultiplyGState(pdf: PDFDocument, page: PDFPage): PDFName {
+  let ref = multiplyGStates.get(pdf);
+  if (!ref) {
+    ref = pdf.context.register(pdf.context.obj({ Type: PDFName.of("ExtGState"), BM: PDFName.of("Multiply") }));
+    multiplyGStates.set(pdf, ref);
+  }
+  let resources = page.node.Resources();
+  if (!resources) {
+    resources = pdf.context.obj({});
+    page.node.set(PDFName.of("Resources"), resources);
+  }
+  let extGState = resources.lookupMaybe(PDFName.of("ExtGState"), PDFDict);
+  if (!extGState) {
+    extGState = PDFDict.withContext(pdf.context);
+    resources.set(PDFName.of("ExtGState"), extGState);
+  }
+  extGState.set(PDFName.of("PMMultiply"), ref);
+  return PDFName.of("PMMultiply");
 }
 
 function fontFor(context: DrawContext, name: StandardFonts): Promise<PDFFont> {
@@ -459,11 +492,16 @@ async function drawAnnotation(context: DrawContext, annotation: Annotation): Pro
     case "marker": {
       const path = markerPath(annotation.points, annotation.thicknessMm, annotation.tipStyle);
       if (!path) return;
+      page.pushOperators(
+        PDFOperator.of(PDFOperatorNames.PushGraphicsState),
+        PDFOperator.of(PDFOperatorNames.SetGraphicsStateParams, [ensureMultiplyGState(context.pdf, page)]),
+      );
       page.drawSvgPath(path, {
         ...svgOptions,
         color: hexToRgb(annotation.color),
         opacity: markerOpacity(annotation.opacity),
       });
+      page.pushOperators(PDFOperator.of(PDFOperatorNames.PopGraphicsState));
       return;
     }
     case "shape": {
@@ -554,7 +592,7 @@ function drawBoxFill(
     color,
     opacity: color ? opacity : undefined,
     borderColor: options.borderWidth > 0 ? hexToRgb(options.borderColor) : undefined,
-    borderWidth: options.borderWidth > 0 ? options.borderWidth : undefined,
+    borderWidth: options.borderWidth > 0 ? options.borderWidth * PT_PER_MM : undefined,
     borderOpacity: opacity,
   });
 }
@@ -592,7 +630,7 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
         fillTransparent: false,
         borderColor: annotation.frameColor,
         borderWidth: 0,
-        opacity: annotation.opacity,
+        opacity: 0.18 * annotation.opacity,
       },
     );
   }
@@ -668,8 +706,8 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
         opacity,
       });
     };
-    if (annotation.underline) under(0.55, Math.max(0.35, fontSizeMm * 0.07));
-    if (annotation.strikeOut) under(-fontSizeMm * 0.28, Math.max(0.3, fontSizeMm * 0.06));
+    if (annotation.underline) under(0.55, Math.max(0.35, fontSizeMm * 0.07 * PT_PER_MM));
+    if (annotation.strikeOut) under(-fontSizeMm * 0.28, Math.max(0.3, fontSizeMm * 0.06 * PT_PER_MM));
   }
 }
 
@@ -784,19 +822,34 @@ async function drawShape(
     color: fill ?? undefined,
     opacity: fill ? annotation.opacity : undefined,
   };
+  const drawHead = (head: { path: string; filled: boolean }) => {
+    page.drawSvgPath(
+      head.path,
+      head.filled
+        ? { ...svgOptions, color: stroke, opacity: annotation.opacity }
+        : {
+            ...svgOptions,
+            borderColor: stroke,
+            borderWidth: annotation.lineWidthMm,
+            borderOpacity: annotation.opacity,
+          },
+    );
+  };
 
   if (annotation.shapeType === "rectangle" || annotation.shapeType === "ellipse") {
-    const box = annotationBounds(annotation);
+    // Use the drawn corners, not the stroke-inflated bounds, or the saved shape
+    // grows by half a line width on every round-trip.
+    const x = Math.min(annotation.start[0], annotation.end[0]);
+    const y = Math.min(annotation.start[1], annotation.end[1]);
+    const width = Math.abs(annotation.end[0] - annotation.start[0]);
+    const height = Math.abs(annotation.end[1] - annotation.start[1]);
     if (annotation.shapeType === "rectangle") {
-      page.drawSvgPath(
-        `M ${box.x} ${box.y} H ${box.x + box.width} V ${box.y + box.height} H ${box.x} Z`,
-        options,
-      );
+      page.drawSvgPath(`M ${x} ${y} H ${x + width} V ${y + height} H ${x} Z`, options);
     } else {
-      const rx = box.width / 2;
-      const ry = box.height / 2;
-      const cx = box.x + rx;
-      const cy = box.y + ry;
+      const rx = width / 2;
+      const ry = height / 2;
+      const cx = x + rx;
+      const cy = y + ry;
       page.drawSvgPath(
         `M ${cx - rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx + rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx - rx} ${cy} Z`,
         options,
@@ -830,7 +883,7 @@ async function drawShape(
       [b, a],
     ] as [Pt, Pt][]) {
       const head = arrowHeadPath(tip, from, 5, size);
-      if (head) page.drawSvgPath(head.path, { ...svgOptions, color: stroke, opacity: annotation.opacity });
+      if (head) drawHead(head);
     }
     const label = formatDimension(length * annotation.dimensionScale, annotation.dimensionUnit);
     const midpoint: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
@@ -850,13 +903,9 @@ async function drawShape(
   page.drawSvgPath(`M ${start[0]} ${start[1]} L ${end[0]} ${end[1]}`, options);
   const size = Math.max(2.2, annotation.lineWidthMm * 5);
   const head = annotation.shapeType === "arrow" ? arrowHeadPath(end, start, annotation.arrowHead || 5, size) : null;
-  if (head) {
-    page.drawSvgPath(head.path, { ...svgOptions, color: stroke, opacity: annotation.opacity });
-  }
+  if (head) drawHead(head);
   const tail = annotation.shapeType === "arrow" ? arrowHeadPath(start, end, annotation.arrowTail, size) : null;
-  if (tail) {
-    page.drawSvgPath(tail.path, { ...svgOptions, color: stroke, opacity: annotation.opacity });
-  }
+  if (tail) drawHead(tail);
 }
 
 function drawPaperBackground(page: PDFPage, template: PaperTemplate, landscape: boolean, widthMm: number, heightMm: number) {
@@ -903,6 +952,9 @@ const INK_TAG = "PDFMasterInk";
 interface PageTrace {
   sourceKind: "pdf" | "paper";
   cleanStreamCount?: number;
+  addedRotation?: number;
+  appliedCropBox?: boolean;
+  sourceCropBox?: [number, number, number, number];
 }
 
 /** `/Contents` entries on a page: a single ref, an array, or nothing. */
@@ -990,7 +1042,17 @@ function serializedFromInput(input: PdfExportInput, traces: PageTrace[]): Serial
         sourceKind: trace.sourceKind,
         // In the rebuilt file every page sits at its new 1-based position.
         ...(trace.sourceKind === "pdf"
-          ? { pdfPageIndex: index + 1, cleanStreamCount: trace.cleanStreamCount ?? 0 }
+          ? {
+              pdfPageIndex: index + 1,
+              cleanStreamCount: trace.cleanStreamCount ?? 0,
+              ...(trace.addedRotation ? { addedRotation: trace.addedRotation } : {}),
+              ...(trace.appliedCropBox
+                ? {
+                    appliedCropBox: true,
+                    ...(trace.sourceCropBox ? { sourceCropBox: trace.sourceCropBox } : {}),
+                  }
+                : {}),
+            }
           : {}),
         ...(page.cropBox ? { cropBox: page.cropBox } : {}),
         annotations: JSON.parse(JSON.stringify(page.annotations)) as Annotation[],
@@ -1033,27 +1095,66 @@ export async function stripBakedInkStreams(
   sidecar: SerializedDocument | null,
 ): Promise<Uint8Array> {
   if (!sidecar?.bakedInkStream) return bytes;
-  const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
   let changed = false;
+  const setContents = (page: PDFPage, entries: PDFObject[]) => {
+    if (entries.length === 0) {
+      page.node.delete(PDFName.of("Contents"));
+    } else if (entries.length === 1) {
+      page.node.set(PDFName.of("Contents"), entries[0]);
+    } else {
+      const array = PDFArray.withContext(pdf.context);
+      for (const stream of entries) array.push(stream);
+      page.node.set(PDFName.of("Contents"), array);
+    }
+  };
+  const trimmedContent = (entry: PDFObject): string | null => {
+    const body = contentStreamBytes(pdf, entry);
+    return body ? new TextDecoder().decode(body).replace(/^[ \t\r\n\f\v]+|[ \t\r\n\f\v]+$/g, "") : null;
+  };
+
   pdf.getPages().forEach((page, index) => {
     const saved = sidecar.pages[index];
     if (!saved || saved.sourceKind !== "pdf") return;
-    const entries = contentStreamEntries(page);
-    if (entries.length === 0) return;
-    const keep = entries.filter((entry) => !isInkStream(pdf, entry));
-    if (keep.length === entries.length) return;
-    // Never blank a page that had original content: if every stream carried the
-    // marker, something is wrong with the file, so leave it alone.
-    if (keep.length === 0 && (saved.cleanStreamCount ?? 0) > 0) return;
-    changed = true;
-    if (keep.length === 0) {
-      page.node.delete(PDFName.of("Contents"));
-    } else if (keep.length === 1) {
-      page.node.set(PDFName.of("Contents"), keep[0]);
-    } else {
-      const array = PDFArray.withContext(pdf.context);
-      for (const stream of keep) array.push(stream);
-      page.node.set(PDFName.of("Contents"), array);
+    let keep = contentStreamEntries(page);
+    if (keep.length > 0) {
+      const withoutInk = keep.filter((entry) => !isInkStream(pdf, entry));
+      if (withoutInk.length !== keep.length) {
+        // Never blank a page that had original content: if every stream carried
+        // the marker, something is wrong with the file, so leave it alone.
+        if (withoutInk.length > 0 || (saved.cleanStreamCount ?? 0) === 0) {
+          keep = withoutInk;
+          changed = true;
+          setContents(page, keep);
+        }
+      }
+    }
+
+    // pdf-lib wraps a copied page in `q`/`Q` streams before appending ink.
+    // Remove that wrapper as well, or every save/reopen cycle nests another pair.
+    while (keep.length >= 3) {
+      const first = trimmedContent(keep[0]);
+      const last = trimmedContent(keep[keep.length - 1]);
+      if (first !== "q" || last !== "Q") break;
+      keep.shift();
+      keep.pop();
+      changed = true;
+      setContents(page, keep);
+    }
+
+    if (saved.addedRotation) {
+      const nextRot = (((page.getRotation().angle - saved.addedRotation) % 360) + 360) % 360;
+      page.setRotation(degrees(nextRot));
+      changed = true;
+    }
+
+    if (saved.appliedCropBox) {
+      if (saved.sourceCropBox) {
+        page.setCropBox(...saved.sourceCropBox);
+      } else {
+        page.node.delete(PDFName.of("CropBox"));
+      }
+      changed = true;
     }
   });
   return changed ? pdf.save({ useObjectStreams: false }) : bytes;
@@ -1082,7 +1183,7 @@ function writeOutlines(pdf: PDFDocument, bookmarks: PdfBookmark[] | undefined): 
     const parentRef = parents[depth];
     const ref = context.nextRef();
     const dict = context.obj({
-      Title: PDFString.of(entry.title || "Untitled"),
+      Title: PDFHexString.fromText(entry.title || "Untitled"),
       Parent: parentRef,
       Dest: context.obj([pdf.getPage(entry.pageIndex).ref, PDFName.of("Fit")]),
     });
@@ -1125,7 +1226,7 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
   if (needsSource) {
     try {
       if (!input.sourceBytes) throw new Error("missing source bytes");
-      source = await PDFDocument.load(input.sourceBytes, { updateMetadata: false });
+      source = await PDFDocument.load(input.sourceBytes, { updateMetadata: false, ignoreEncryption: true });
     } catch {
       throw new Error("Source PDF bytes are unavailable or unreadable");
     }
@@ -1149,6 +1250,9 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
     const sourceIndex = pageInput.pdfPageIndex;
     let page: PDFPage;
     let fromPdf = false;
+    let addedRotation: number | undefined;
+    let appliedCropBox = false;
+    let sourceCropBox: [number, number, number, number] | undefined;
     if (sourceIndex !== undefined) {
       if (!source || sourceIndex < 1 || sourceIndex > source.getPageCount()) {
         throw new Error("Source PDF bytes are unavailable or unreadable");
@@ -1157,6 +1261,7 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
       page = pdf.addPage(copy);
       if (pageInput.rotation) {
         page.setRotation(degrees((page.getRotation().angle + pageInput.rotation) % 360));
+        addedRotation = pageInput.rotation;
       }
       fromPdf = true;
     } else {
@@ -1167,6 +1272,16 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
     }
 
     if (pageInput.cropBox) {
+      // Remember the copied page's own crop before ours replaces it, so a
+      // reopen can restore the untouched source page.
+      if (fromPdf) {
+        const existing = page.node.has(PDFName.of("CropBox")) ? page.node.CropBox() : undefined;
+        if (existing) {
+          const rect = existing.asRectangle();
+          sourceCropBox = [rect.x, rect.y, rect.width, rect.height];
+        }
+        appliedCropBox = true;
+      }
       const crop = pageInput.cropBox;
       page.setCropBox(
         crop.xMm * PT_PER_MM,
@@ -1177,7 +1292,14 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
     }
 
     const cleanStreamCount = fromPdf ? contentStreamCount(page) : undefined;
-    traces.push({ sourceKind: fromPdf ? "pdf" : "paper", ...(cleanStreamCount !== undefined ? { cleanStreamCount } : {}) });
+    traces.push({
+      sourceKind: fromPdf ? "pdf" : "paper",
+      ...(cleanStreamCount !== undefined ? { cleanStreamCount } : {}),
+      ...(addedRotation ? { addedRotation } : {}),
+      ...(appliedCropBox
+        ? { appliedCropBox: true, ...(sourceCropBox ? { sourceCropBox } : {}) }
+        : {}),
+    });
 
     for (const annotation of pageInput.annotations) {
       try {
@@ -1214,7 +1336,7 @@ export async function combinePdfs(parts: Uint8Array[]): Promise<Uint8Array> {
   const merged = await PDFDocument.create();
   merged.setProducer("PDF Master");
   for (const bytes of parts) {
-    const source = await PDFDocument.load(bytes, { updateMetadata: false });
+    const source = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
     const pages = await merged.copyPages(source, source.getPageIndices());
     for (const page of pages) merged.addPage(page);
   }
@@ -1249,7 +1371,7 @@ export function downloadPdf(bytes: Uint8Array, filename: string, mime = "applica
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = mime === "application/pdf" && !filename.endsWith(".pdf") ? `${filename}.pdf` : filename;
+  anchor.download = mime === "application/pdf" && !/\.pdf$/i.test(filename) ? `${filename}.pdf` : filename;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

@@ -69,6 +69,8 @@ interface DocState {
   /** Bumped by an explicit fit request so the same fit mode re-applies. */
   fitEpoch: number;
   page: number;
+  /** Last page visited per tab, so switching back restores it. */
+  pageByTab: Record<string, number>;
   history: Record<string, HistoryEntry>;
   lastError: string | null;
   /** The tab closed most recently; kept for 15 s so Undo can put it back. */
@@ -190,13 +192,20 @@ export const useDocStore = create<DocState>((set, get) => ({
   fitMode: "page",
   fitEpoch: 0,
   page: 1,
+  pageByTab: {},
   history: {},
   lastError: null,
   lastClosedTab: null,
 
   setActive: (activeId) => {
     const target = get().tabs.find((tab) => tab.id === activeId);
-    set({ activeId, fitMode: isMarkdownTab(target) ? null : "page", zoom: isMarkdownTab(target) ? 1 : 0.8, page: 1 });
+    set((state) => ({
+      activeId,
+      fitMode: isMarkdownTab(target) ? null : "page",
+      zoom: isMarkdownTab(target) ? 1 : 0.8,
+      page: activeId === state.activeId ? state.page : state.pageByTab[activeId] ?? 1,
+      pageByTab: state.activeId ? { ...state.pageByTab, [state.activeId]: state.page } : state.pageByTab,
+    }));
   },
   newTab: (templateId, title, landscape = false) => {
     const tab: DocumentTab = {
@@ -268,7 +277,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({ tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, title: next } : tab)) }));
   },
   closeTab: (id) => {
-    const { tabs, activeId, history, lastClosedTab } = get();
+    const { tabs, activeId, history, lastClosedTab, pageByTab } = get();
     const index = tabs.findIndex((tab) => tab.id === id);
     const closing = tabs[index];
     if (!closing) return;
@@ -278,6 +287,8 @@ export const useDocStore = create<DocState>((set, get) => ({
     if (lastClosedTab) disposeTab(lastClosedTab.tab, tabs.filter((tab) => tab.id !== lastClosedTab.tab.id).map((tab) => tab.id));
     const nextHistory = { ...history };
     delete nextHistory[id];
+    const nextPageByTab = { ...pageByTab };
+    delete nextPageByTab[id];
 
     // Closing the last tab leaves a calm empty workspace; it is recoverable for 15 s.
     if (tabs.length === 1) {
@@ -288,6 +299,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         history: nextHistory,
         activeId: "",
         page: 1,
+        pageByTab: nextPageByTab,
         lastClosedTab: annotated ? { tab: closing, index: 0 } : null,
       });
       if (!annotated) {
@@ -306,11 +318,14 @@ export const useDocStore = create<DocState>((set, get) => ({
     }
 
     const next = tabs.filter((tab) => tab.id !== id);
+    const closingActive = activeId === id;
+    const nextActiveId = closingActive ? next[Math.max(0, index - 1)].id : activeId;
     set({
       tabs: next,
       history: nextHistory,
-      activeId: activeId === id ? next[Math.max(0, index - 1)].id : activeId,
-      page: 1,
+      activeId: nextActiveId,
+      page: closingActive ? nextPageByTab[nextActiveId] ?? 1 : get().page,
+      pageByTab: nextPageByTab,
       lastClosedTab: { tab: closing, index },
     });
     if (closeTimer) globalThis.clearTimeout(closeTimer);
@@ -327,7 +342,8 @@ export const useDocStore = create<DocState>((set, get) => ({
     const keep = id ?? state.activeId;
     if (!state.tabs.some((tab) => tab.id === keep)) return;
     for (const tab of state.tabs) if (tab.id !== keep) get().closeTab(tab.id);
-    set({ activeId: keep, page: 1 });
+    const after = get();
+    set({ activeId: keep, page: after.activeId === keep ? after.page : after.pageByTab[keep] ?? 1 });
   },
   undoCloseTab: () => {
     const closed = get().lastClosedTab;
@@ -559,6 +575,10 @@ export const useDocStore = create<DocState>((set, get) => ({
       const info = await inspectPdf(clean);
       const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
       const title = name.replace(/\.pdf$/i, "");
+      // A PDF that only ever held paper pages reopens as paper, not as a PDF tab.
+      const purePaper = pages.every((page) => !page.pdf);
+      const firstPdf = pages[0]?.pdf;
+      const firstSaved = sidecar?.pages[0];
       // The sidecar carries outline entries across an export round-trip, including custom ones.
       const bookmarks: PdfBookmark[] = (
         sidecar?.bookmarks?.length
@@ -573,19 +593,24 @@ export const useDocStore = create<DocState>((set, get) => ({
       const tab: DocumentTab = {
         id: makeId("doc"),
         title,
-        templateId: DEFAULT_TEMPLATE_ID,
-        landscape: (pages[0]?.pdf?.widthMm ?? 210) > (pages[0]?.pdf?.heightMm ?? 297),
+        templateId: pages[0]?.templateId ?? DEFAULT_TEMPLATE_ID,
+        landscape: (firstPdf?.widthMm ?? firstSaved?.widthMm ?? 210) > (firstPdf?.heightMm ?? firstSaved?.heightMm ?? 297),
         pageCount: pages.length,
         pages,
-        pdf: {
-          url,
-          name,
-          pageCount: pages.length,
-          bytes: clean,
-          bookmarks,
-        },
+        ...(purePaper
+          ? {}
+          : {
+              pdf: {
+                url,
+                name,
+                pageCount: pages.length,
+                bytes: clean,
+                bookmarks,
+              },
+            }),
         ...(filePath ? { filePath } : {}),
       };
+      if (purePaper) URL.revokeObjectURL(url);
       set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, page: 1, fitMode: "page", zoom: 0.8 }));
       if (handle) rememberSaveHandle(tab.id, "editable", handle);
     } catch (error) {
@@ -701,6 +726,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       history: {},
       lastClosedTab: null,
       lastError: null,
+      pageByTab: {},
     });
   },
 

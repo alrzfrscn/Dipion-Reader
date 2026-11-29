@@ -3,6 +3,7 @@ import {
   PDFArray,
   PDFDict,
   PDFDocument,
+  PDFHexString,
   PDFName,
   PDFNumber,
   PDFOperator,
@@ -367,6 +368,94 @@ describe("PDF engine", () => {
     expect(contentsOf(clean, 1)).toHaveLength(sidecar!.pages[1].cleanStreamCount!);
   });
 
+  it("bakes a page rotation once and restores it on reopen", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const sourceBytes = await source.save();
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 90 as const,
+      widthMm: 210,
+      heightMm: 297,
+      pdfPageIndex: 1,
+      annotations: [rectangle],
+    };
+    const bytes = await exportPdf({ title: "Rotation", mode: "editable", sourceBytes, pages: [page] });
+    expect((await PDFDocument.load(bytes)).getPage(0).getRotation().angle).toBe(90);
+
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.pages[0]).toMatchObject({ rotation: 90, addedRotation: 90 });
+
+    const cleanBytes = await stripBakedInkStreams(bytes, sidecar);
+    expect((await PDFDocument.load(cleanBytes)).getPage(0).getRotation().angle).toBe(0);
+
+    const reopened = mergeSidecarPages(
+      [
+        {
+          id: "p",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [],
+          pdf: { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+      sidecar,
+    );
+    expect(reopened[0].rotation).toBe(90);
+
+    // Re-saving the reopened page adds its 90° to the clean 0° page, not to 180°.
+    const again = await exportPdf({ title: "Rotation", mode: "editable", sourceBytes: cleanBytes, pages: [page] });
+    expect((await PDFDocument.load(again)).getPage(0).getRotation().angle).toBe(90);
+  });
+
+  it("bakes a crop box and restores the uncropped source on reopen", async () => {
+    const pt = 72 / 25.4;
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const sourceBytes = await source.save();
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 0 as const,
+      widthMm: 210,
+      heightMm: 297,
+      pdfPageIndex: 1,
+      cropBox: { xMm: 10, yMm: 20, widthMm: 100, heightMm: 150 },
+      annotations: [rectangle],
+    };
+    const bytes = await exportPdf({ title: "Crop", mode: "editable", sourceBytes, pages: [page] });
+    const bakedCrop = (await PDFDocument.load(bytes)).getPage(0).node.CropBox()?.asRectangle();
+    expect(bakedCrop?.x).toBeCloseTo(10 * pt, 5);
+    expect(bakedCrop?.y).toBeCloseTo((297 - 20 - 150) * pt, 5);
+    expect(bakedCrop?.width).toBeCloseTo(100 * pt, 5);
+    expect(bakedCrop?.height).toBeCloseTo(150 * pt, 5);
+
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.pages[0]).toMatchObject({ cropBox: page.cropBox, appliedCropBox: true });
+    expect(sidecar?.pages[0].sourceCropBox).toBeUndefined();
+
+    const clean = await PDFDocument.load(await stripBakedInkStreams(bytes, sidecar));
+    expect(clean.getPage(0).node.has(PDFName.of("CropBox"))).toBe(false);
+
+    // A source that already had an explicit CropBox gets that one back.
+    const croppedSource = await PDFDocument.create();
+    croppedSource.addPage([595.28, 841.89]).setCropBox(30, 40, 400, 500);
+    const second = await exportPdf({
+      title: "Crop",
+      mode: "editable",
+      sourceBytes: await croppedSource.save(),
+      pages: [page],
+    });
+    const secondSidecar = await loadSidecar(second);
+    expect(secondSidecar?.pages[0].sourceCropBox).toEqual([30, 40, 400, 500]);
+    const restored = (await PDFDocument.load(await stripBakedInkStreams(second, secondSidecar)))
+      .getPage(0)
+      .node.CropBox()
+      ?.asRectangle();
+    expect(restored).toMatchObject({ x: 30, y: 40, width: 400, height: 500 });
+  });
+
   it("keeps original page content when stripping baked ink", async () => {
     const source = await PDFDocument.create();
     const font = await source.embedFont(StandardFonts.Helvetica);
@@ -535,8 +624,8 @@ describe("PDF engine", () => {
       const operators = await decodedContents(secondPdf, index);
       expect(operators.match(/\/PDFMasterInk BMC/g)).toHaveLength(1);
     }
-    // Each strip keeps pdf-lib's `q`/`Q` wrappers around the untouched original.
-    expect(secondSidecar?.pages.slice(0, 2).map((entry) => entry.cleanStreamCount)).toEqual([3, 3]);
+    // Each strip now also removes pdf-lib's `q`/`Q` wrapper, so no nesting accumulates.
+    expect(secondSidecar?.pages.slice(0, 2).map((entry) => entry.cleanStreamCount)).toEqual([1, 1]);
   });
 
   it("restores a saved paper page as a crisp parametric page", async () => {
@@ -603,10 +692,22 @@ describe("PDF engine", () => {
     expect(outlines).toBeInstanceOf(PDFDict);
     const first = (outlines as PDFDict).lookup(PDFName.of("First"));
     expect(first).toBeInstanceOf(PDFDict);
-    expect(((first as PDFDict).lookup(PDFName.of("Title")) as PDFString).decodeText()).toBe("Chapter 1");
+    const title = (first as PDFDict).lookup(PDFName.of("Title"));
+    expect(title).toBeInstanceOf(PDFHexString);
+    expect((title as PDFString | PDFHexString).decodeText()).toBe("Chapter 1");
     expect((first as PDFDict).lookup(PDFName.of("Dest"))).toBeInstanceOf(PDFArray);
     const child = (first as PDFDict).lookup(PDFName.of("First"));
-    expect(((child as PDFDict).lookup(PDFName.of("Title")) as PDFString).decodeText()).toBe("Section");
+    expect(((child as PDFDict).lookup(PDFName.of("Title")) as PDFHexString).decodeText()).toBe("Section");
+  });
+
+  it("writes Unicode bookmark titles as hex strings", async () => {
+    const bookmarks = [{ id: "bm-fa", title: "فصل ۱ — مقدمه", pageIndex: 0, depth: 0 }];
+    const pdf = await PDFDocument.load(await exportPdf({ ...input("flattened"), bookmarks }));
+    const outlines = pdf.catalog.lookup(PDFName.of("Outlines")) as PDFDict;
+    const first = outlines.lookup(PDFName.of("First")) as PDFDict;
+    const title = first.lookup(PDFName.of("Title"));
+    expect(title).toBeInstanceOf(PDFHexString);
+    expect((title as PDFHexString | PDFString).decodeText()).toBe("فصل ۱ — مقدمه");
   });
 
   it("merges a sidecar so paper pages reopen without a PDF source", () => {

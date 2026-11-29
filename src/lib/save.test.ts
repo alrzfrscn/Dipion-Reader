@@ -23,6 +23,7 @@ describe("saveActiveDocument", () => {
     clearSaveHandle("doc-handle");
     clearSaveHandle("doc-flat");
     clearSaveHandle("doc-save-toast");
+    clearSaveHandle("doc-native-denied");
     useUIStore.setState({ toast: null, saving: false });
   });
 
@@ -97,6 +98,31 @@ describe("saveActiveDocument", () => {
       "write_file_atomic",
     ]);
     expect(useDocStore.getState().tabs[0].filePath).toBe("C:\\docs\\renamed.pdf");
+  });
+
+  it("re-asks for a restored native path the shell no longer allows", async () => {
+    const calls: string[] = [];
+    let writes = 0;
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      calls.push(command);
+      if (command === "pick_save_file") return "C:\\docs\\picked.pdf";
+      writes += 1;
+      if (writes === 1) throw new Error("Access denied: file was not selected by the user");
+      expect(args).toMatchObject({ path: "C:\\docs\\picked.pdf" });
+      return undefined;
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    useDocStore.setState({
+      activeId: "doc-native-denied",
+      tabs: [{ ...tabFor("doc-native-denied", "Restored"), filePath: "C:\\docs\\restored.pdf" }],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable");
+
+    expect(calls).toEqual(["write_file_atomic", "pick_save_file", "write_file_atomic"]);
+    expect(useDocStore.getState().tabs[0].filePath).toBe("C:\\docs\\picked.pdf");
+    expect(useUIStore.getState().toast).toBe("Saved Restored.pdf");
   });
 
   it("saves through the handle remembered when the file was opened", async () => {

@@ -172,9 +172,9 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => useUIStore.getState().setToast(null), 3500);
+    const timer = window.setTimeout(() => useUIStore.getState().setToast(null), toastAction ? 10000 : 3500);
     return () => window.clearTimeout(timer);
-  }, [toast]);
+  }, [toast, toastAction]);
 
   // The workspace owns its context menus; only text fields keep the browser's.
   useEffect(() => {
@@ -227,13 +227,20 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isTyping(event.target)) return;
-      const annotations = useAnnotationStore.getState();
       const pressed = bindingFromEvent(event);
       const action = pressed ? useShortcutStore.getState().resolve().get(normalizeBinding(pressed)) : undefined;
+      // The Markdown editor is a textarea, but its save/print/search/palette keys still work.
+      const markdownEditor =
+        event.target instanceof HTMLTextAreaElement && event.target.getAttribute("aria-label") === "Markdown editor";
+      if (isTyping(event.target) && !(markdownEditor && ["save", "print", "search", "palette"].includes(action ?? ""))) return;
+      const annotations = useAnnotationStore.getState();
       if (action && DOCUMENT_ACTIONS.has(action) && useDocStore.getState().tabs.length === 0) return;
       const activeState = useDocStore.getState();
       const markdownActive = isMarkdownTab(activeState.tabs.find((item) => item.id === activeState.activeId));
+      const modalOpen = (() => {
+        const ui = useUIStore.getState();
+        return ui.paletteOpen || ui.libraryOpen || ui.settingsOpen || ui.newDocOpen;
+      })();
 
       switch (action) {
         case "palette":
@@ -291,6 +298,7 @@ export default function App() {
           annotations.duplicateSelection();
           return;
         case "select-all": {
+          if (markdownActive) return;
           event.preventDefault();
           const state = useDocStore.getState();
           const tab = state.tabs.find((item) => item.id === state.activeId);
@@ -348,14 +356,15 @@ export default function App() {
         else if (ui.libraryOpen) ui.setLibraryOpen(false);
         else if (ui.settingsOpen) ui.setSettingsOpen(false);
         else if (ui.newDocOpen) ui.setNewDocOpen(false);
+        else if (ui.presentation) setPresentation(false);
         else if (ui.toolPopoverOpen) ui.closeToolPopover();
         else if (ui.sidebarOpen) ui.toggleSidebar();
-        else if (ui.presentation) setPresentation(false);
         else useAnnotationStore.getState().clearSelection();
         return;
       }
 
       if (event.key === "Delete" || event.key === "Backspace") {
+        if (modalOpen) return;
         if (annotations.selection.length === 0) return;
         event.preventDefault();
         annotations.deleteSelection();
@@ -363,6 +372,7 @@ export default function App() {
       }
 
       if (event.key.startsWith("Arrow")) {
+        if (modalOpen) return;
         if (annotations.selection.length === 0) return;
         event.preventDefault();
         const step = event.shiftKey ? 5 : 1;
@@ -377,11 +387,16 @@ export default function App() {
         return;
       }
       if (action && TOOL_BY_ID.has(action as ToolId)) {
-        if (!markdownActive) setTool(action as ToolId);
+        if (!markdownActive && !modalOpen) setTool(action as ToolId);
         return;
       }
 
       if (event.altKey) return;
+
+      if ((event.ctrlKey || event.metaKey) && (event.code === "Digit0" || event.code === "Numpad0")) {
+        useDocStore.getState().setZoom(1);
+        return;
+      }
 
       if (event.code === "Equal" || event.code === "NumpadAdd" || event.key === "+") {
         zoomBy(1);

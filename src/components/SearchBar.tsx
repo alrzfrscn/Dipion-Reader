@@ -29,6 +29,14 @@ export function SearchBar() {
     inputRef.current?.select();
   }, [open]);
 
+  // Closing search by any route (Escape, toolbar, tab switch) clears its highlights.
+  useEffect(() => {
+    if (open) return;
+    useSearchStore.getState().setMatches([]);
+    useSearchStore.getState().setQuery("");
+    window.dispatchEvent(new CustomEvent("pm:md-search", { detail: { query: "" } }));
+  }, [open]);
+
   // Markdown matches live in the reader DOM; it reports how many it highlighted.
   useEffect(() => {
     const onCount = (event: Event) => {
@@ -109,7 +117,7 @@ export function SearchBar() {
     if (list.length === 0) return;
     const next = ((index % list.length) + list.length) % list.length;
     useSearchStore.getState().setCurrent(next);
-    useDocStore.getState().setPage(list[next].pageIndex + 1);
+    useDocStore.setState({ page: list[next].pageIndex + 1 });
     window.dispatchEvent(new CustomEvent("pm:search-focus", { detail: { pageIndex: list[next].pageIndex } }));
   };
 

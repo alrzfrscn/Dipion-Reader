@@ -5,6 +5,7 @@ import { combineSummary, combineOrder, moveItem, type CombinePdfFile, type Combi
 import { combinePdfs, exportInputFromTab, exportPdf } from "../lib/pdfEngine";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
+import { isMarkdownTab } from "../lib/types";
 
 interface Props {
   open: boolean;
@@ -29,7 +30,11 @@ export function CombineModal({ open, onClose }: Props) {
 
   useEffect(() => {
     if (!open) return;
-    setOrderedTabs(tabs.map((tab) => ({ id: tab.id, title: tab.title, pageCount: tab.pages.length, checked: true })));
+    setOrderedTabs(
+      tabs
+        .filter((tab) => !isMarkdownTab(tab))
+        .map((tab) => ({ id: tab.id, title: tab.title, pageCount: tab.pages.length, checked: true })),
+    );
     setFiles([]);
     setError(null);
     setBusy(false);
@@ -37,6 +42,17 @@ export function CombineModal({ open, onClose }: Props) {
     // The opening tab order is the starting order; later tab changes are ignored.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || busy) return;
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 

@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, CopyPlus, Download, Eye, EyeOff, FilePlus, FileText, Hand, Heart, Highlighter, LayoutGrid, Maximize2, MessageSquareText, Minimize2, PenLine, Pin, Plus, RotateCw, Search, Sigma, Square, Stamp, Star, Trash2, Type, X } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { stampById, stamps, userStamps } from "../lib/data";
+import { stampById, userStamps } from "../lib/data";
+import { resolveStamp } from "../lib/customStamps";
 import { PX_PER_MM } from "../lib/paper";
 import { pageSizeMm, pageTemplate } from "../lib/pageUtils";
 import { renderPdfPage } from "../lib/pdfEngine";
@@ -97,13 +98,16 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
   }, []);
 
   const crop = page.cropBox;
-  const viewWidthMm = crop?.widthMm ?? size.widthMm;
-  const viewHeightMm = crop?.heightMm ?? size.heightMm;
+  const thumbScale = boxWidth / size.widthMm;
+  // A rotated page swaps its bounding box; shrink it so the thumbnail box holds it whole.
+  const thumbFit = rotation
+    ? Math.min(boxWidth / (size.heightMm * thumbScale), boxHeight / (size.widthMm * thumbScale))
+    : 1;
 
   useEffect(() => {
     if (!visible || !page.pdf || !canvasRef.current) return;
-    void renderPdfPage(page.pdf.url, page.pdf.pageNumber, canvasRef.current, 96, 96 * (height / width), 1);
-  }, [visible, page.pdf, width, height]);
+    void renderPdfPage(page.pdf.url, page.pdf.pageNumber, canvasRef.current, boxWidth, boxWidth * (size.heightMm / size.widthMm), 2);
+  }, [visible, page.pdf, size.heightMm, size.widthMm]);
 
   return (
     <button
@@ -151,10 +155,12 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
           <span
             className="absolute block"
             style={{
-              left: `${-((crop?.xMm ?? 0) / viewWidthMm) * 100}%`,
-              top: `${-((crop?.yMm ?? 0) / viewHeightMm) * 100}%`,
-              width: `${(size.widthMm / viewWidthMm) * 100}%`,
-              height: `${(size.heightMm / viewHeightMm) * 100}%`,
+              left: -((crop?.xMm ?? 0) * thumbScale),
+              top: -((crop?.yMm ?? 0) * thumbScale),
+              width: size.widthMm * thumbScale,
+              height: size.heightMm * thumbScale,
+              transform: page.rotation ? `rotate(${page.rotation}deg) scale(${thumbFit})` : undefined,
+              transformOrigin: "center",
             }}
           >
             <canvas ref={canvasRef} className="block h-full w-full" />
@@ -598,7 +604,7 @@ export function Sidebar() {
   }, [markdownTab]);
 
   const recent = recentStamps
-    .map((id) => stamps.find((stamp) => stamp.id === id) ?? userStamps.find((stamp) => stamp.id === id))
+    .map((id) => resolveStamp(id))
     .filter((stamp): stamp is NonNullable<typeof stamp> => Boolean(stamp));
 
   const jumpTo = (pageNumber: number, annotationId?: string) => {
@@ -611,6 +617,8 @@ export function Sidebar() {
     if (!compactPages) return;
     useUIStore.getState().toggleSidebar();
   };
+
+  if (!tab) return null;
 
   return (
     <div ref={railRef} className="sidebar absolute left-3 top-3 z-40">
@@ -762,7 +770,7 @@ export function Sidebar() {
                 className="icon-btn h-7 w-7"
                 aria-label={drawerPinned ? "Unpin drawer" : "Pin drawer"}
                 aria-pressed={drawerPinned}
-                title={drawerPinned ? "Unpinned: closes when you click away" : "Pinned: stays open"}
+                title={drawerPinned ? "Pinned: stays open" : "Unpinned: closes when you click away"}
                 onClick={toggleDrawerPinned}
               >
                 <Pin size={13} strokeWidth={1.75} />
@@ -810,16 +818,16 @@ export function Sidebar() {
                 <EmptyState Icon={Bookmark} title="No headings" body="Add # headings to this Markdown note to build an outline." />
               )}
             </>
+          ) : !tab.pdf ? (
+            <EmptyState Icon={Bookmark} title="Bookmarks" body="Bookmarks are available for PDF documents." />
           ) : (
             <>
-              <SectionTitle aside={<span className="text-[10px] text-muted">{tab.pdf?.bookmarks.length ?? 0}</span>}>Bookmarks</SectionTitle>
-              {tab.pdf && (
-                <button type="button" className="chip h-8 justify-center" onClick={() => addBookmark(`Page ${pageIndex}`)}>
-                  <BookmarkPlus size={13} /> Bookmark page {pageIndex}
-                </button>
-              )}
+              <SectionTitle aside={<span className="text-[10px] text-muted">{tab.pdf.bookmarks.length}</span>}>Bookmarks</SectionTitle>
+              <button type="button" className="chip h-8 justify-center" onClick={() => addBookmark(`Page ${pageIndex}`)}>
+                <BookmarkPlus size={13} /> Bookmark page {pageIndex}
+              </button>
               <div className="flex flex-col gap-0.5">
-                {(tab.pdf?.bookmarks ?? []).map((bookmark) => (
+                {tab.pdf.bookmarks.map((bookmark) => (
                   <button
                     key={bookmark.id}
                     type="button"
@@ -833,7 +841,7 @@ export function Sidebar() {
                   </button>
                 ))}
               </div>
-              {tab.pdf && tab.pdf.bookmarks.length === 0 && (
+              {tab.pdf.bookmarks.length === 0 && (
                 <EmptyState Icon={Bookmark} title="No bookmarks" body="This PDF has no outline. Add a bookmark for the current page." />
               )}
             </>
@@ -922,7 +930,7 @@ export function Sidebar() {
             ) : (
               <div className="grid grid-cols-3 gap-1.5">
                 {recent.map((stamp) => {
-                  const name = "title" in stamp ? stamp.title.en : stamp.name;
+                  const name = stamp.name;
                   return (
                     <button
                       key={stamp.id}

@@ -4,6 +4,7 @@ import { penStyleOptions, inkPath } from "../lib/ink";
 import type { InkPoint } from "../lib/annotationTypes";
 import { isMarkdownTab } from "../lib/types";
 import { useFavoritesStore, type FavoriteTool } from "../stores/useFavoritesStore";
+import { useContextMenuStore } from "../stores/useContextMenuStore";
 import { useDocStore } from "../stores/useDocStore";
 import { useToolStore } from "../stores/useToolStore";
 import { useUIStore } from "../stores/useUIStore";
@@ -201,7 +202,9 @@ export function FavoriteToolsBar() {
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
-                  remove(item.id);
+                  useContextMenuStore.getState().openAt(event.clientX, event.clientY, item.label, [
+                    { label: "Remove from favourites", danger: true, onSelect: () => remove(item.id) },
+                  ]);
                 }}
                 onPointerDown={(event) => startDrag(item, event)}
                 onPointerMove={moveDrag}
