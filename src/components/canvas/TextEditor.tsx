@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AnnotationPatch, TextAnnotation } from "../../lib/annotationTypes";
 import { PX_PER_MM } from "../../lib/paper";
-import { editorHeightMm, PT_TO_MM, TEXT_PADDING_MM, textFontCss } from "../../lib/textLayout";
+import { editorHeightMm, PT_TO_MM, TEXT_PADDING_MM, textFontFamily } from "../../lib/textLayout";
 
 interface Props {
   draft: TextAnnotation;
@@ -55,7 +55,7 @@ export function TextEditor({ draft, onPatch, onFit, onCommit, onCancel }: Props)
       {draft.frameType === 3 && (
         <div
           className="absolute inset-0"
-          style={{ transform: "translate(1.2mm, 1.2mm)", background: "rgba(20,22,27,0.2)", borderRadius: radius }}
+          style={{ transform: `translate(${1.3 * PX_PER_MM}px, ${1.3 * PX_PER_MM}px)`, background: "rgba(20,22,27,0.2)", borderRadius: radius }}
         />
       )}
       <textarea
@@ -101,7 +101,7 @@ export function TextEditor({ draft, onPatch, onFit, onCommit, onCancel }: Props)
           resize: "none",
           overflow: "hidden",
           padding: `${TEXT_PADDING_MM * PX_PER_MM}px`,
-          fontFamily: textFontCss(draft.fontFamily, draft.bold, draft.italic),
+          fontFamily: textFontFamily(draft.fontFamily),
           fontSize: fontSizePx,
           fontStyle: draft.italic ? "italic" : "normal",
           fontWeight: draft.bold ? 700 : 400,

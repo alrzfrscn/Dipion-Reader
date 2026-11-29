@@ -10,6 +10,9 @@ export async function latexToHtml(latex: string, displayMode = true): Promise<st
     throwOnError: false,
     strict: false,
     output: "html",
+    trust: false,
+    maxExpand: 1000,
+    maxSize: 50,
   });
 }
 
@@ -28,6 +31,9 @@ export async function latexToPng(
     throwOnError: false,
     strict: false,
     output: "mathml",
+    trust: false,
+    maxExpand: 1000,
+    maxSize: 50,
   });
   const wrapper = `<div style="font-size:${fontSizePx}px;line-height:1.15;text-align:center;color:${color};">${html}</div>`;
   return rasterizeHtml(wrapper, widthPx, heightPx, 2);

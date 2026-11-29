@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use base64::Engine;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 /// One file the frontend opened or saved, with the real path so Ctrl+S can
 /// overwrite that file instead of asking again.
@@ -14,6 +15,33 @@ struct NativeFile {
 }
 
 static STARTUP_PDF: Mutex<Option<NativeFile>> = Mutex::new(None);
+
+/// Files the user explicitly chose through a dialog or the command line. Every
+/// other path is refused, so a compromised frontend cannot read or write disks.
+static ALLOWED_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn allowed_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    ALLOWED_PATHS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn allow_path(path: &Path) {
+    if let Ok(mut set) = allowed_paths().lock() {
+        set.insert(normalize_path(path));
+        set.insert(path.to_path_buf());
+    }
+}
+
+fn is_path_allowed(path: &Path) -> bool {
+    let normalized = normalize_path(path);
+    allowed_paths()
+        .lock()
+        .map(|set| set.contains(&normalized) || set.contains(path))
+        .unwrap_or(false)
+}
 
 /// Percent-encodes a value for the boot query; spaces become `+` so a paper name
 /// such as `A4 Landscape` survives the trip into the webview.
@@ -86,7 +114,9 @@ fn find_startup_pdf(args: &[String]) -> Option<NativeFile> {
         (lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown"))
             && Path::new(arg).is_file()
     })?;
-    native_file(Path::new(path)).ok()
+    let path = Path::new(path);
+    allow_path(path);
+    native_file(path).ok()
 }
 
 /// Hands the file to the first window that asks; later calls see nothing.
@@ -109,7 +139,10 @@ fn pick_open_files() -> Vec<String> {
         .pick_files()
         .unwrap_or_default()
         .into_iter()
-        .map(|path| path.to_string_lossy().to_string())
+        .map(|path| {
+            allow_path(&path);
+            path.to_string_lossy().to_string()
+        })
         .collect()
 }
 
@@ -127,11 +160,15 @@ fn pick_save_file(default_name: String, kind: String) -> Option<String> {
     if path.extension().is_none() {
         path.set_extension(extension);
     }
+    allow_path(&path);
     Some(path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
 fn read_file_bytes(path: String) -> Result<NativeFile, String> {
+    if !is_path_allowed(Path::new(&path)) {
+        return Err("Access denied: file was not selected by the user".into());
+    }
     native_file(Path::new(&path))
 }
 
@@ -139,15 +176,24 @@ fn read_file_bytes(path: String) -> Result<NativeFile, String> {
 /// half-written PDF at the real path and a full disk never truncates it.
 #[tauri::command]
 fn write_file_atomic(path: String, base64: String) -> Result<u64, String> {
+    if !is_path_allowed(Path::new(&path)) {
+        return Err("Access denied: file was not selected by the user".into());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64.as_bytes())
         .map_err(|error| format!("Invalid base64 payload: {error}"))?;
-    if bytes.is_empty() {
-        return Err("Refusing to write an empty file".into());
-    }
     let target = PathBuf::from(&path);
+    if path.to_lowercase().ends_with(".pdf") {
+        if bytes.is_empty() {
+            return Err("Refusing to write an empty PDF".into());
+        }
+        if !bytes.starts_with(b"%PDF-") {
+            return Err("Refusing to write a file that is not a PDF".into());
+        }
+    }
+    // A stale temp from a crashed run of this PID must not be reused.
     let mut temp_name = target.as_os_str().to_owned();
-    temp_name.push(".pdfmaster.tmp");
+    temp_name.push(format!(".pdfmaster.{}.tmp", std::process::id()));
     let temp = PathBuf::from(temp_name);
     {
         use std::io::Write;
@@ -175,7 +221,7 @@ fn write_file_atomic(path: String, base64: String) -> Result<u64, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
-    {
+    let fallback = (|| -> Result<(), String> {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -189,6 +235,11 @@ fn write_file_atomic(path: String, base64: String) -> Result<u64, String> {
             .map_err(|error| format!("Could not flush {}: {error}", target.display()))?;
         file.sync_all()
             .map_err(|error| format!("Could not sync {}: {error}", target.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = fallback {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
     }
     let _ = std::fs::remove_file(&temp);
     let replaced = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);

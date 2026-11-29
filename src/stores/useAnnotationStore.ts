@@ -132,13 +132,26 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     const wanted = new Set(ids);
     if (!ctx.page.annotations.some((annotation) => wanted.has(annotation.id))) return;
     if (recordHistory) withHistory(ctx);
-    const annotations = ctx.page.annotations.map((annotation) =>
-      wanted.has(annotation.id) ? ({ ...annotation, ...patch } as Annotation) : annotation,
-    );
+    const annotations = ctx.page.annotations.map((annotation) => {
+      if (!wanted.has(annotation.id)) return annotation;
+      // A locked annotation only accepts an explicit unlock or a visibility change.
+      if (annotation.locked && patch.locked === undefined && patch.hidden === undefined) return annotation;
+      return { ...annotation, ...patch } as Annotation;
+    });
     useDocStore.getState().setPages(ctx.tabId, replacePage(ctx, { ...ctx.page, annotations }));
   },
 
-  transform: (fn) => get().mutate((annotations) => annotations.map(fn), false),
+  transform: (fn) => {
+    const ids = new Set(get().selection);
+    if (ids.size === 0) return;
+    get().mutate(
+      (annotations) =>
+        annotations.map((annotation) =>
+          ids.has(annotation.id) && !annotation.locked ? fn(annotation) : annotation,
+        ),
+      false,
+    );
+  },
 
   mutate: (fn, history = true) => {
     const ctx = activeContext();
@@ -162,8 +175,14 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     const ctx = activeContext();
     if (!ctx || get().selection.length === 0) return;
     const wanted = new Set(get().selection);
-    get().mutate((annotations) => annotations.filter((annotation) => !wanted.has(annotation.id)));
-    set({ selection: [] });
+    const removed = new Set(
+      ctx.page.annotations
+        .filter((annotation) => wanted.has(annotation.id) && !annotation.locked)
+        .map((annotation) => annotation.id),
+    );
+    if (removed.size === 0) return;
+    get().mutate((annotations) => annotations.filter((annotation) => !removed.has(annotation.id)));
+    set((state) => ({ selection: state.selection.filter((id) => !removed.has(id)) }));
   },
 
   duplicateSelection: () => {
@@ -274,24 +293,20 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
   bringToFront: () => {
     const ids = new Set(get().selection);
     if (ids.size === 0) return;
-    get().mutate((annotations) => [
-      ...annotations.filter((annotation) => !ids.has(annotation.id)),
-      ...annotations.filter((annotation) => ids.has(annotation.id)),
-    ]);
+    const movable = (annotation: Annotation) => ids.has(annotation.id) && !annotation.locked;
+    get().mutate((annotations) => [...annotations.filter((annotation) => !movable(annotation)), ...annotations.filter(movable)]);
   },
   sendToBack: () => {
     const ids = new Set(get().selection);
     if (ids.size === 0) return;
-    get().mutate((annotations) => [
-      ...annotations.filter((annotation) => ids.has(annotation.id)),
-      ...annotations.filter((annotation) => !ids.has(annotation.id)),
-    ]);
+    const movable = (annotation: Annotation) => ids.has(annotation.id) && !annotation.locked;
+    get().mutate((annotations) => [...annotations.filter(movable), ...annotations.filter((annotation) => !movable(annotation))]);
   },
 
   align: (mode) => {
     const ctx = activeContext();
     if (!ctx) return;
-    const chosen = selectedAnnotations(get(), ctx);
+    const chosen = selectedAnnotations(get(), ctx).filter((annotation) => !annotation.locked);
     if (chosen.length < 2) return;
     const outer = selectionBounds(chosen);
     if (!outer) return;
@@ -319,7 +334,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
   distribute: (axis) => {
     const ctx = activeContext();
     if (!ctx) return;
-    const chosen = selectedAnnotations(get(), ctx);
+    const chosen = selectedAnnotations(get(), ctx).filter((annotation) => !annotation.locked);
     if (chosen.length < 3) return;
     const boxes = chosen.map((annotation) => ({ annotation, box: annotationBounds(annotation) }));
     const position = (box: BBox) => (axis === "x" ? box.x : box.y);
@@ -349,7 +364,9 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     const ids = new Set(get().selection);
     if (ids.size === 0) return;
     get().mutate((annotations) =>
-      annotations.map((annotation) => (ids.has(annotation.id) ? translateAnnotation(annotation, dxMm, dyMm) : annotation)),
+      annotations.map((annotation) =>
+        ids.has(annotation.id) && !annotation.locked ? translateAnnotation(annotation, dxMm, dyMm) : annotation,
+      ),
     );
   },
 
