@@ -146,6 +146,7 @@ export function TopBar() {
   const [combineOpen, setCombineOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const renameCancelledRef = useRef(false);
   const filesRef = useRef<HTMLDivElement>(null);
   const tabStripRef = useRef<HTMLDivElement>(null);
 
@@ -182,6 +183,11 @@ export function TopBar() {
   };
 
   const commitRename = (id: string) => {
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false;
+      setRenamingId(null);
+      return;
+    }
     useDocStore.getState().renameTab(id, renameDraft);
     setRenamingId(null);
   };
@@ -196,6 +202,7 @@ export function TopBar() {
         label: "Rename Tab...",
         icon: Pencil,
         onSelect: () => {
+          renameCancelledRef.current = false;
           setRenamingId(tab.id);
           setRenameDraft(tab.title);
         },
@@ -327,6 +334,14 @@ export function TopBar() {
                     }}
                   />
                   <FileAction
+                    label="New Markdown Note..."
+                    icon={<FilePlus size={13} />}
+                    onClick={() => {
+                      setFilesOpen(false);
+                      useDocStore.getState().newMarkdownTab();
+                    }}
+                  />
+                  <FileAction
                     label="Combine Documents..."
                     icon={<Combine size={13} />}
                     onClick={() => {
@@ -418,6 +433,7 @@ export function TopBar() {
                         commitRename(tab.id);
                       } else if (event.key === "Escape") {
                         event.preventDefault();
+                        renameCancelledRef.current = true;
                         setRenamingId(null);
                       }
                     }}

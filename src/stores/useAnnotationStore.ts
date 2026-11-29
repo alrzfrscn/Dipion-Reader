@@ -130,7 +130,10 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     const ctx = activeContext();
     if (!ctx) return;
     const wanted = new Set(ids);
-    if (!ctx.page.annotations.some((annotation) => wanted.has(annotation.id))) return;
+    const canEdit = (annotation: Annotation) =>
+      wanted.has(annotation.id) &&
+      (!annotation.locked || patch.locked !== undefined || patch.hidden !== undefined);
+    if (!ctx.page.annotations.some(canEdit)) return;
     if (recordHistory) withHistory(ctx);
     const annotations = ctx.page.annotations.map((annotation) => {
       if (!wanted.has(annotation.id)) return annotation;

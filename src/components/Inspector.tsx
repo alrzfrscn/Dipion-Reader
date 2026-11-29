@@ -220,6 +220,7 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
   };
   const singleText = annotations.length === 1 && annotations[0].type === "text" ? annotations[0] : null;
   const singleFormula = annotations.length === 1 && annotations[0].type === "formula" ? annotations[0] : null;
+  const latexHistory = useRef(false);
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-[var(--border)] p-2.5" style={{ background: "var(--panel)" }}>
@@ -238,7 +239,7 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
         </button>
       </div>
 
-      {color !== undefined && (
+      {color !== undefined && !singleText && !singleFormula && (
         <ColorRow
           label="Colour"
           value={color}
@@ -386,7 +387,16 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
               className="text-input"
               value={singleFormula.latex}
               aria-label="Formula LaTeX"
-              onChange={(event) => patch({ latex: event.target.value })}
+              onFocus={() => {
+                latexHistory.current = false;
+              }}
+              onBlur={() => {
+                latexHistory.current = false;
+              }}
+              onChange={(event) => {
+                update(ids, { latex: event.target.value }, !latexHistory.current);
+                latexHistory.current = true;
+              }}
             />
           </label>
           <SliderRow
@@ -433,15 +443,18 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
         </div>
       )}
 
-      <div className="grid grid-cols-3 gap-1">
+      <div className="grid grid-cols-2 gap-1">
         <button type="button" className="chip h-7 justify-center" onClick={grouped ? ungroupSelection : groupSelection} title={grouped ? "Ungroup" : "Group"}>
           {grouped ? <Ungroup size={12} /> : <Group size={12} />} {grouped ? "Ungroup" : "Group"}
         </button>
         <button type="button" className="chip h-7 justify-center" onClick={() => setLocked(!locked)}>
           {locked ? <Unlock size={12} /> : <Lock size={12} />} {locked ? "Unlock" : "Lock"}
         </button>
-        <button type="button" className="chip h-7 justify-center" onClick={locked ? sendToBack : bringToFront}>
-          {locked ? <SendToBack size={12} /> : <BringToFront size={12} />} {locked ? "Back" : "Front"}
+        <button type="button" className="chip h-7 justify-center" disabled={locked} onClick={bringToFront}>
+          <BringToFront size={12} /> Front
+        </button>
+        <button type="button" className="chip h-7 justify-center" disabled={locked} onClick={sendToBack}>
+          <SendToBack size={12} /> Back
         </button>
       </div>
     </div>

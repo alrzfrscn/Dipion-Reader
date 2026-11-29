@@ -87,7 +87,9 @@ export function annotationBounds(annotation: Annotation): BBox {
     }
     case "shape":
       return inflate(
-        pointsBounds([annotation.start, annotation.end, ...annotation.points]),
+        annotation.shapeType === "polygon" && annotation.points.length > 0
+          ? pointsBounds(annotation.points)
+          : pointsBounds([annotation.start, annotation.end, ...annotation.points]),
         Math.max(annotation.lineWidthMm, 0) / 2,
       );
     case "stamp":
@@ -175,9 +177,12 @@ export function hitTest(annotation: Annotation, p: Pt, toleranceMm = 1.4): boole
     }
     case "shape": {
       const reach = annotation.lineWidthMm / 2 + toleranceMm;
-      const vertices = [annotation.start, annotation.end, ...annotation.points];
-      if (annotation.shapeType === "polygon") {
-        return distanceToPolygon(vertices, p, annotation.points.length >= 3) <= reach;
+      if (annotation.shapeType === "polygon" && annotation.points.length > 0) {
+        const filled = Boolean(annotation.fillColor) && !annotation.fillTransparent;
+        return (
+          distanceToPolygon(annotation.points, p, annotation.points.length >= 3) <= reach ||
+          (filled && annotation.points.length >= 3 && pointInPolygon(p, annotation.points))
+        );
       }
       if (annotation.shapeType === "rectangle" || annotation.shapeType === "ellipse") {
         const box = pointsBounds([annotation.start, annotation.end]);

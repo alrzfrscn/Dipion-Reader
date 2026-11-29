@@ -4,6 +4,7 @@ import { clamp, clampPan, getWorkspaceInsets, PX_PER_MM, workspaceSafeArea, type
 import { CANVAS_TOUCH_ACTION, pansFromBackground } from "../../lib/canvasInput";
 import { pageSizeMm, pageTemplate } from "../../lib/pageUtils";
 import { addImageStamp } from "../../lib/images";
+import { openDocumentFile, pickAndOpenDocuments } from "../../lib/openFiles";
 import { readImageFile } from "../../lib/raster";
 import { useSearchStore } from "../../lib/pdfSearch";
 import { usePrefsStore } from "../../lib/prefs";
@@ -208,7 +209,7 @@ const PageView = memo(function PageView({
       className="paper-shadow relative shrink-0 overflow-hidden rounded-[2px]"
       style={{ width: boxW, height: boxH }}
       onPointerDownCapture={(event) => {
-        if (event.button === 0) onActivate(index);
+        if (event.button === 0 || event.button === 2 || event.button === 5) onActivate(index);
       }}
     >
       {/* The scaled sheet is clipped to the integer frame so its raster damage
@@ -259,6 +260,7 @@ const PageView = memo(function PageView({
               widthMm={widthMm}
               heightMm={heightMm}
               cropBox={page.cropBox}
+              rotation={page.rotation}
               zoom={scale}
               onApply={(box) => {
                 const doc = useDocStore.getState();
@@ -346,6 +348,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   const pinching = useRef(false);
   const [spaceDown, setSpaceDown] = useState(false);
   const [dropActive, setDropActive] = useState(false);
+  const dragDepth = useRef(0);
   const [scrollerWidth, setScrollerWidth] = useState(0);
 
   /** Rendered size of one row at `scale`; rows of mixed page sizes differ. */
@@ -737,11 +740,14 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === "Space") setSpaceDown(false);
     };
+    const onBlur = () => setSpaceDown(false);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
   }, []);
 
@@ -899,7 +905,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
             label: "Open Document...",
             icon: FolderOpen,
             shortcut: "Ctrl+O",
-            onSelect: () => document.getElementById("pm-pdf-input")?.click(),
+            onSelect: () => void pickAndOpenDocuments(),
           },
           { label: "New Paper Document...", icon: FilePlus, onSelect: () => ui.setNewDocOpen(true) },
           "divider",
@@ -911,30 +917,36 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           { label: "Settings", icon: Settings, shortcut: "Ctrl+,", onSelect: () => ui.setSettingsOpen(true) },
         ]);
       }}
-      onDoubleClick={() => useDocStore.getState().setFit("page")}
+      onDoubleClick={(event) => {
+        if ((event.target as HTMLElement).closest?.(".page-paper")) return;
+        useDocStore.getState().setFit("page");
+      }}
+      onDragEnter={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        dragDepth.current += 1;
+        setDropActive(true);
+      }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         setDropActive(true);
       }}
-      onDragLeave={() => setDropActive(false)}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDropActive(false);
+      }}
       onDrop={(event) => {
         event.preventDefault();
+        dragDepth.current = 0;
         setDropActive(false);
-        const file = event.dataTransfer.files[0];
-        if (!file) return;
-        if (file.type.startsWith("image/")) {
-          void readImageFile(file)
-            .then((image) => addImageStamp(image))
-            .catch(() => undefined);
-          return;
-        }
-        if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
-          void useDocStore.getState().openPdfFile(file);
-          return;
-        }
-        if (/\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown") {
-          void useDocStore.getState().openMarkdownFile(file);
+        for (const file of Array.from(event.dataTransfer.files)) {
+          if (file.type.startsWith("image/")) {
+            void readImageFile(file)
+              .then((image) => addImageStamp(image))
+              .catch(() => undefined);
+          } else {
+            void openDocumentFile(file);
+          }
         }
       }}
     >

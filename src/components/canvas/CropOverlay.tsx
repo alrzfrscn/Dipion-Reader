@@ -11,6 +11,7 @@ interface Props {
   widthMm: number;
   heightMm: number;
   cropBox?: CropBox;
+  rotation?: 0 | 90 | 180 | 270;
   zoom: number;
   onApply: (box: CropBox | null) => void;
   onCancel: () => void;
@@ -63,7 +64,7 @@ function centeredRatio(widthMm: number, heightMm: number, ratio: number): CropBo
 }
 
 /** Interactive crop frame drawn over the page, in page-local millimetres. */
-export function CropOverlay({ widthMm, heightMm, cropBox, zoom, onApply, onCancel }: Props) {
+export function CropOverlay({ widthMm, heightMm, cropBox, rotation = 0, zoom, onApply, onCancel }: Props) {
   const [box, setBox] = useState<CropBox>(() => cropBox ?? insetPage(widthMm, heightMm));
   const [ratio, setRatio] = useState<RatioId>("free");
   const drag = useRef<{ mode: Mode; startX: number; startY: number; box: CropBox } | null>(null);
@@ -85,10 +86,14 @@ export function CropOverlay({ widthMm, heightMm, cropBox, zoom, onApply, onCance
     // The handles capture pointers, so page-local coordinates always come from the container.
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
-    return {
-      x: (event.clientX - rect.left) / (zoom * PX_PER_MM),
-      y: (event.clientY - rect.top) / (zoom * PX_PER_MM),
-    };
+    const s = zoom * PX_PER_MM;
+    const dx = event.clientX - rect.left;
+    const dy = event.clientY - rect.top;
+    // The sheet is CSS-rotated; undo the rotation to get unrotated page mm.
+    if (rotation === 90) return { x: dy / s, y: (rect.width - dx) / s };
+    if (rotation === 180) return { x: (rect.width - dx) / s, y: (rect.height - dy) / s };
+    if (rotation === 270) return { x: (rect.height - dy) / s, y: dx / s };
+    return { x: dx / s, y: dy / s };
   };
 
   const begin = (mode: Mode) => (event: React.PointerEvent) => {
@@ -115,13 +120,27 @@ export function CropOverlay({ widthMm, heightMm, cropBox, zoom, onApply, onCance
       if (mode.includes("w")) {
         next.xMm = base.xMm + dx;
         next.widthMm = base.widthMm - dx;
+        if (next.xMm < 0) {
+          next.widthMm = Math.max(MIN_MM, next.widthMm + next.xMm);
+          next.xMm = 0;
+        }
       }
-      if (mode.includes("e")) next.widthMm = base.widthMm + dx;
+      if (mode.includes("e")) {
+        next.widthMm = base.widthMm + dx;
+        if (next.widthMm > widthMm - next.xMm) next.widthMm = Math.max(MIN_MM, widthMm - next.xMm);
+      }
       if (mode.includes("n")) {
         next.yMm = base.yMm + dy;
         next.heightMm = base.heightMm - dy;
+        if (next.yMm < 0) {
+          next.heightMm = Math.max(MIN_MM, next.heightMm + next.yMm);
+          next.yMm = 0;
+        }
       }
-      if (mode.includes("s")) next.heightMm = base.heightMm + dy;
+      if (mode.includes("s")) {
+        next.heightMm = base.heightMm + dy;
+        if (next.heightMm > heightMm - next.yMm) next.heightMm = Math.max(MIN_MM, heightMm - next.yMm);
+      }
       if (next.widthMm < MIN_MM) {
         next.widthMm = MIN_MM;
         if (mode.includes("w")) next.xMm = base.xMm + base.widthMm - MIN_MM;

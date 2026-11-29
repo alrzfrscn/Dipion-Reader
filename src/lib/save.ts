@@ -103,10 +103,21 @@ async function writeFile({ bytes, name, kind, key, nativePath, alwaysAsk = false
     }
   }
   if (isNativeShell()) {
-    const path = !alwaysAsk && nativePath ? nativePath : await nativePickSaveFile(name, kind);
-    if (!path) return { saved: false };
-    await nativeWriteFile(path, bytes);
-    return { saved: true, path };
+    // A path restored from IndexedDB is not in Rust's allow-list until the user
+    // picks it again, so retry through the dialog instead of losing the save.
+    if (!alwaysAsk && nativePath) {
+      try {
+        await nativeWriteFile(nativePath, bytes);
+        return { saved: true, path: nativePath };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/access denied/i.test(message)) throw error;
+      }
+    }
+    const picked = await nativePickSaveFile(name, kind);
+    if (!picked) return { saved: false };
+    await nativeWriteFile(picked, bytes);
+    return { saved: true, path: picked };
   }
   const picker = (window as unknown as SaveFilePickerWindow).showSaveFilePicker;
   if (typeof picker === "function") {
