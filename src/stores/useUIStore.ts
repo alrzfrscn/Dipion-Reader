@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import type { ThemeName } from "../lib/types";
+import { readStorage, writeStorage } from "../lib/safeStorage";
 
 const THEMES: ThemeName[] = ["light", "dark", "sepia"];
-const stored = typeof localStorage === "undefined" ? null : localStorage.getItem("pa.theme");
+const stored = readStorage("pa.theme");
 const systemDark = typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches;
 const initialTheme: ThemeName =
   stored && THEMES.includes(stored as ThemeName) ? (stored as ThemeName) : systemDark ? "dark" : "light";
@@ -113,7 +114,7 @@ export const useUIStore = create<UIState>((set) => ({
   setAutosaveError: (autosaveError) => set({ autosaveError }),
   setTheme: (theme) => {
     if (typeof document !== "undefined") document.documentElement.dataset.theme = theme;
-    if (typeof localStorage !== "undefined") localStorage.setItem("pa.theme", theme);
+    writeStorage("pa.theme", theme);
     set({ theme });
   },
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),

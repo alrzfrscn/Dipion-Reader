@@ -69,11 +69,15 @@ async function exportPagePng(tab: DocumentTab, index: number): Promise<void> {
 function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; page: DocumentPage; active: boolean; index: number; onClick: () => void }) {
   const size = pageSizeMm(tab, page);
   const rotation = page.rotation === 90 || page.rotation === 270;
-  const width = rotation ? size.heightMm : size.widthMm;
-  const height = rotation ? size.widthMm : size.heightMm;
   const boxWidth = 48;
   const boxHeight = 62;
-  const scale = Math.min(boxWidth / (width * PX_PER_MM), boxHeight / (height * PX_PER_MM));
+  const naturalWidth = size.widthMm * PX_PER_MM;
+  const naturalHeight = size.heightMm * PX_PER_MM;
+  // Fit the page as it appears after rotation, then centre it in the tile.
+  const fit = Math.min(
+    boxWidth / (rotation ? naturalHeight : naturalWidth),
+    boxHeight / (rotation ? naturalWidth : naturalHeight),
+  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const holderRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
@@ -152,21 +156,41 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
         style={{ width: boxWidth, height: boxHeight, boxShadow: "var(--shadow-soft)" }}
       >
         {page.pdf ? (
+          crop ? (
+            <span
+              className="absolute block"
+              style={{
+                left: -crop.xMm * thumbScale,
+                top: -crop.yMm * thumbScale,
+                width: size.widthMm * thumbScale,
+                height: size.heightMm * thumbScale,
+                transform: page.rotation ? `rotate(${page.rotation}deg) scale(${thumbFit})` : undefined,
+                transformOrigin: "center",
+              }}
+            >
+              <canvas ref={canvasRef} className="block h-full w-full" />
+            </span>
+          ) : (
+            <span
+              className="block"
+              style={{
+                width: naturalWidth,
+                height: naturalHeight,
+                transform: `rotate(${page.rotation}deg) scale(${fit})`,
+                transformOrigin: "center",
+              }}
+            >
+              <canvas ref={canvasRef} className="block h-full w-full" />
+            </span>
+          )
+        ) : (
           <span
-            className="absolute block"
             style={{
-              left: -((crop?.xMm ?? 0) * thumbScale),
-              top: -((crop?.yMm ?? 0) * thumbScale),
-              width: size.widthMm * thumbScale,
-              height: size.heightMm * thumbScale,
-              transform: page.rotation ? `rotate(${page.rotation}deg) scale(${thumbFit})` : undefined,
+              display: "block",
+              transform: `rotate(${page.rotation}deg) scale(${fit})`,
               transformOrigin: "center",
             }}
           >
-            <canvas ref={canvasRef} className="block h-full w-full" />
-          </span>
-        ) : (
-          <span style={{ display: "block", transform: `scale(${scale})`, transformOrigin: "center" }}>
             <PaperSheet template={pageTemplate(page)} landscape={tab.landscape} />
           </span>
         )}

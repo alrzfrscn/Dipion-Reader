@@ -1053,7 +1053,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   // A DPI change re-renders the open preview at the new resolution.
   useEffect(() => {
-    if (snap) void capture(snap.region, snap.status);
+    if (snap) void capture(snap.region, null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshotDpi]);
 

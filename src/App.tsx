@@ -102,12 +102,14 @@ export default function App() {
 
   // Restore the last workspace, then autosave every change to IndexedDB.
   useEffect(() => {
+    let cancelled = false;
     void Promise.all([readBootQuery(), loadWorkspace()]).then(async ([query, saved]) => {
+      if (cancelled) return;
       const boot = parseBootArgs(query);
       if (saved) useDocStore.getState().restore(saved.tabs, saved.activeId);
       // The IndexedDB mirror survives a cleared localStorage; only a newer copy wins.
       void loadMirroredStamps().then((mirrored) => {
-        if (mirrored) useCustomStampStore.getState().restoreIfNewer(mirrored);
+        if (!cancelled && mirrored) useCustomStampStore.getState().restoreIfNewer(mirrored);
       });
       ready.current = true;
       // Desktop launch contract: a requested paper size, presentation, or print run.
@@ -118,31 +120,44 @@ export default function App() {
       if (boot.fullscreen) useUIStore.getState().setPresentation(true);
       // After the workspace restore, so a file opened from Explorer becomes the active tab.
       await openStartupPdf();
+      if (cancelled) return;
       if (boot.print) void printActiveDocument();
     });
     let timer = 0;
     let pending: { tabs: import("./lib/types").DocumentTab[]; activeId: string } | null = null;
+    // One save at a time: overlapping IndexedDB writes can finish out of order.
+    let flushing: Promise<void> | null = null;
     // Structural changes only: zoom, page and tool updates do not touch `tabs`.
     let lastTabs = useDocStore.getState().tabs;
     let lastActiveId = useDocStore.getState().activeId;
     const flush = (): Promise<void> => {
       window.clearTimeout(timer);
       timer = 0;
-      const value = pending;
-      pending = null;
-      if (!value) return Promise.resolve();
-      return saveWorkspace(value.tabs, value.activeId).then((ok) => {
-        if (ok) {
-          saveFailed.current = false;
-          useUIStore.getState().setAutosaveError(null);
-          return;
+      // Wait for the running write, then drain anything queued behind it.
+      if (flushing) return flushing.then(() => flush());
+      const promise = (async () => {
+        while (pending) {
+          const value = pending;
+          pending = null;
+          const ok = await saveWorkspace(value.tabs, value.activeId);
+          if (ok) {
+            saveFailed.current = false;
+            useUIStore.getState().setAutosaveError(null);
+          } else if (!saveFailed.current) {
+            saveFailed.current = true;
+            useUIStore
+              .getState()
+              .setAutosaveError("Workspace autosave failed — storage may be full. Export a backup.");
+          }
         }
-        if (saveFailed.current) return;
-        saveFailed.current = true;
-        useUIStore
-          .getState()
-          .setAutosaveError("Workspace autosave failed — storage may be full. Export a backup.");
+      })();
+      flushing = promise;
+      void promise.finally(() => {
+        if (flushing === promise) flushing = null;
+        // A change that landed during the last write still needs its own flush.
+        if (pending) void flush();
       });
+      return promise;
     };
     // Save/Ctrl+S commits the new file path to IndexedDB before it returns.
     setAutosaveFlush(flush);
@@ -162,12 +177,24 @@ export default function App() {
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", flush);
     return () => {
+      cancelled = true;
       setAutosaveFlush(null);
       unsubscribe();
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", flush);
     };
+  }, []);
+
+  // Closing with unsaved changes asks the browser/shell to confirm first.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!useDocStore.getState().tabs.some((tab) => tab.dirty)) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
   useEffect(() => {

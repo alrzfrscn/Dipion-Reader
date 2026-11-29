@@ -444,8 +444,15 @@ export function TopBar() {
                     className="max-w-[190px] truncate pl-2.5 pr-1 text-[11.5px] font-medium"
                     style={{ color: selected ? "var(--fg)" : "var(--muted)" }}
                     onClick={() => setActive(tab.id)}
-                    title={tab.title}
+                    title={tab.dirty ? `${tab.title} (unsaved changes)` : tab.title}
                   >
+                    {tab.dirty && (
+                      <span
+                        className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
+                        style={{ background: "var(--accent)" }}
+                        aria-hidden="true"
+                      />
+                    )}
                     {isMarkdownTab(tab) && (
                       <span className="mr-1 rounded bg-[var(--active)] px-1 py-px text-[9px] uppercase text-muted">md</span>
                     )}

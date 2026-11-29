@@ -250,3 +250,24 @@ describe("workspace restore", () => {
     expect(state.page).toBe(1);
   });
 });
+
+describe("unsaved changes", () => {
+  it("marks a real edit dirty and a successful save clean", () => {
+    const tab = tabWith([page("p1")]);
+    useDocStore.setState({ tabs: [tab], activeId: tab.id, page: 1, history: {} });
+
+    // Renaming to the same title is not an edit.
+    useDocStore.getState().renameTab(tab.id, tab.title);
+    expect(useDocStore.getState().tabs[0].dirty).toBeUndefined();
+
+    useDocStore.getState().renameTab(tab.id, "Renamed");
+    expect(useDocStore.getState().tabs[0].dirty).toBe(true);
+
+    useDocStore.getState().markSaved(tab.id);
+    expect(useDocStore.getState().tabs[0].dirty).toBe(false);
+
+    // A duplicate has no path yet, so it is unsaved even when its source is clean.
+    useDocStore.getState().duplicateTab(tab.id);
+    expect(useDocStore.getState().tabs[1].dirty).toBe(true);
+  });
+});

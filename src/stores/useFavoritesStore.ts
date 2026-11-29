@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { PenStyle } from "../lib/annotationTypes";
+import { readStorage, writeStorage } from "../lib/safeStorage";
 import type { ToolId, ToolProps } from "../lib/types";
 
 export interface FavoriteTool {
@@ -27,9 +28,8 @@ export const DEFAULT_FAVORITES: FavoriteTool[] = [
 ];
 
 function readFavorites(): FavoriteTool[] {
-  if (typeof localStorage === "undefined") return DEFAULT_FAVORITES;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = readStorage(KEY);
     if (!raw) return DEFAULT_FAVORITES;
     const parsed = JSON.parse(raw) as FavoriteTool[];
     return Array.isArray(parsed) ? parsed.filter((item) => item?.id && item?.tool && item?.label) : DEFAULT_FAVORITES;
@@ -39,12 +39,7 @@ function readFavorites(): FavoriteTool[] {
 }
 
 function persist(favorites: FavoriteTool[]): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(favorites));
-  } catch {
-    // Quota exceeded: the dock stays usable for this session.
-  }
+  writeStorage(KEY, JSON.stringify(favorites));
 }
 
 interface FavoritesState {

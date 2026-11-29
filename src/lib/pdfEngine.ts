@@ -61,7 +61,11 @@ async function loadPdfjs(): Promise<PdfjsModule> {
       const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
       pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
       return pdfjs;
-    })();
+    })().catch((error) => {
+      // A failed worker load must not poison every later attempt.
+      pdfjsPromise = null;
+      throw error;
+    });
   }
   return pdfjsPromise;
 }
@@ -121,12 +125,19 @@ export async function inspectPdf(bytes: Uint8Array): Promise<InspectedPdf> {
 
 const documentCache = new Map<string, Promise<import("pdfjs-dist").PDFDocumentProxy>>();
 const renderTasks = new WeakMap<HTMLCanvasElement, { cancel: () => void }>();
+const MAX_CANVAS_SIDE = 8192;
+const MAX_CANVAS_PIXELS = 24_000_000;
 
 export function getPdfDocument(url: string) {
   let cached = documentCache.get(url);
   if (!cached) {
-    cached = loadPdfjs().then((pdfjs) => pdfjs.getDocument({ url }).promise);
-    documentCache.set(url, cached);
+    const promise = loadPdfjs().then((pdfjs) => pdfjs.getDocument({ url }).promise);
+    // A failed load must not poison the cache.
+    void promise.catch(() => {
+      if (documentCache.get(url) === promise) documentCache.delete(url);
+    });
+    documentCache.set(url, promise);
+    cached = promise;
   }
   return cached;
 }
@@ -180,7 +191,14 @@ export async function renderPdfPage(
   const doc = await getPdfDocument(url);
   const page = await doc.getPage(pageNumber);
   const base = page.getViewport({ scale: 1 });
-  const pixelRatio = Math.max(1, Math.min(4, quality));
+  let pixelRatio = Math.max(1, Math.min(4, quality));
+  // A huge page at high zoom would allocate a canvas the browser refuses.
+  const limit = Math.min(
+    MAX_CANVAS_SIDE / (cssWidthPx * pixelRatio),
+    MAX_CANVAS_SIDE / (cssHeightPx * pixelRatio),
+    Math.sqrt(MAX_CANVAS_PIXELS / (cssWidthPx * cssHeightPx * pixelRatio * pixelRatio)),
+  );
+  if (limit < 1) pixelRatio *= limit;
   const width = Math.max(1, Math.round(cssWidthPx * pixelRatio));
   const height = Math.max(1, Math.round(cssHeightPx * pixelRatio));
   renderTasks.get(canvas)?.cancel();
@@ -194,20 +212,23 @@ export async function renderPdfPage(
   if (!context) return;
   const task = page.render({ canvas: buffer, viewport });
   renderTasks.set(canvas, task);
+  const wasConnected = canvas.isConnected;
   try {
     await task.promise;
+    // A newer render owns the canvas, or the page scrolled away: drop it.
+    // An offscreen canvas (snapshot export) was never connected and is valid.
+    if ((wasConnected && !canvas.isConnected) || renderTasks.get(canvas) !== task) return;
+    // Resize and blit in one synchronous step, so the old bitmap never disappears.
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d")?.drawImage(buffer, 0, 0);
   } catch {
     // A cancelled render is expected while zooming or switching pages.
-    return;
+  } finally {
+    // Free the backing store even when the render was cancelled.
+    buffer.width = 0;
+    buffer.height = 0;
   }
-  // A newer render owns the canvas now; drop this stale bitmap.
-  if (renderTasks.get(canvas) !== task) return;
-  // Resize and blit in one synchronous step, so the old bitmap never disappears.
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d")?.drawImage(buffer, 0, 0);
-  buffer.width = 0;
-  buffer.height = 0;
 }
 
 export type PersistenceMode = "editable" | "flattened";
