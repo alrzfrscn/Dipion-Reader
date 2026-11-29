@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextMenu } from "./components/ContextMenu";
 import { FavoriteToolsBar } from "./components/FavoriteToolsBar";
@@ -17,7 +17,14 @@ import { parseBootArgs, resolvePaperTarget } from "./lib/bootArgs";
 import { paperTemplates } from "./lib/data";
 import { loadMirroredStamps, useCustomStampStore } from "./lib/customStamps";
 import { readImageFile } from "./lib/raster";
-import { nativeBootQuery, nativeOpenFileListener, nativeStartupFile, type NativeFile } from "./lib/nativeFiles";
+import {
+  nativeBootQuery,
+  nativeCloseRequestedListener,
+  nativeForceClose,
+  nativeOpenFileListener,
+  nativeStartupFile,
+  type NativeFile,
+} from "./lib/nativeFiles";
 import { openDocumentFile, pickAndOpenDocuments } from "./lib/openFiles";
 import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
@@ -91,6 +98,15 @@ async function readBootQuery(): Promise<string> {
   return (await nativeBootQuery()) ?? window.location.search;
 }
 
+/** Destroys the shell window after a native close request, or says why it could not. */
+async function forceCloseWindow(): Promise<void> {
+  try {
+    await nativeForceClose();
+  } catch {
+    useUIStore.getState().setToast("The window could not be closed");
+  }
+}
+
 export default function App() {
   const presentation = useUIStore((state) => state.presentation);
   const setPresentation = useUIStore((state) => state.setPresentation);
@@ -102,6 +118,8 @@ export default function App() {
   const zoomBy = useDocStore((state) => state.zoomBy);
   const setFit = useDocStore((state) => state.setFit);
   const setPage = useDocStore((state) => state.setPage);
+  const dirtyCount = useDocStore((state) => state.tabs.filter((tab) => tab.dirty).length);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const ready = useRef(false);
   const saveFailed = useRef(false);
 
@@ -220,6 +238,30 @@ export default function App() {
     };
   }, []);
 
+  // The shell's X asks here first: no unsaved edits closes at once, otherwise
+  // the window waits behind the confirm dialog.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void nativeCloseRequestedListener(() => {
+      void (async () => {
+        await flushAutosave();
+        if (useDocStore.getState().tabs.some((tab) => tab.dirty)) {
+          setCloseConfirmOpen(true);
+          return;
+        }
+        await forceCloseWindow();
+      })();
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => useUIStore.getState().setToast(null), toastAction ? 10000 : 3500);
@@ -277,6 +319,14 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // The close guard owns the keyboard until it is answered.
+      if (closeConfirmOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setCloseConfirmOpen(false);
+        }
+        return;
+      }
       const pressed = bindingFromEvent(event);
       const action = pressed ? useShortcutStore.getState().resolve().get(normalizeBinding(pressed)) : undefined;
       // The Markdown editor is a textarea, but its save/print/search/palette keys still work.
@@ -465,7 +515,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setFit, setPage, setPaletteOpen, setPresentation, setTool, zoomBy]);
+  }, [setFit, setPage, setPaletteOpen, setPresentation, setTool, zoomBy, closeConfirmOpen]);
 
   return (
     <div className="app-bg flex h-full flex-col overflow-hidden">
@@ -540,6 +590,40 @@ export default function App() {
         </>
       )}
       <ContextMenu />
+      {closeConfirmOpen && (
+        <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]">
+          <div
+            className="glass-strong anim-in w-full max-w-[380px] rounded-2xl p-5"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Unsaved changes"
+          >
+            <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Unsaved changes</h2>
+            <p className="mt-1 text-[12.5px] text-muted">
+              You have unsaved edits in {dirtyCount} {dirtyCount === 1 ? "tab" : "tabs"}.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" className="chip" onClick={() => setCloseConfirmOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="chip"
+                style={{ color: "var(--danger)" }}
+                onClick={() => {
+                  setCloseConfirmOpen(false);
+                  void (async () => {
+                    await flushAutosave();
+                    await forceCloseWindow();
+                  })();
+                }}
+              >
+                Discard and close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {toast && (
         <div className={`fixed bottom-5 left-1/2 z-[160] -translate-x-1/2 ${toastAction ? "pointer-events-auto" : "pointer-events-none"}`}>
           <div className="glass-strong flex items-center gap-2 rounded-xl px-3.5 py-2 text-[11.5px] shadow-lg">

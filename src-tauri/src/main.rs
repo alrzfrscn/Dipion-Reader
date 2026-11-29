@@ -3,6 +3,7 @@
 use base64::Engine;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
@@ -16,6 +17,12 @@ struct NativeFile {
 }
 
 static STARTUP_PDF: Mutex<Option<NativeFile>> = Mutex::new(None);
+
+/// The frontend proves it booted by asking for the boot query. Until then the
+/// window closes on the first `X`, so a broken WebView2 can never trap the user.
+static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
+/// Set by the frontend once it has handled the close request itself.
+static FORCE_CLOSE: AtomicBool = AtomicBool::new(false);
 
 /// Files the user explicitly chose through a dialog or the command line. Every
 /// other path is refused, so a compromised frontend cannot read or write disks.
@@ -123,15 +130,22 @@ fn native_file(path: &Path) -> Result<NativeFile, String> {
 }
 
 /// The first positional argument that names an existing PDF or Markdown file.
-fn find_startup_pdf(args: &[String]) -> Option<NativeFile> {
-    let path = args.iter().find(|arg| {
+/// Relative arguments from a second launch resolve against that launch's cwd.
+fn find_startup_pdf_in(args: &[String], cwd: Option<&Path>) -> Option<NativeFile> {
+    let path = args.iter().find_map(|arg| {
         let lower = arg.to_lowercase();
-        (lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown"))
-            && Path::new(arg).is_file()
+        if !(lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown")) {
+            return None;
+        }
+        let candidate = Path::new(arg);
+        let resolved = match cwd {
+            Some(base) if candidate.is_relative() => base.join(candidate),
+            _ => candidate.to_path_buf(),
+        };
+        resolved.is_file().then_some(resolved)
     })?;
-    let path = Path::new(path);
-    allow_path(path);
-    native_file(path).ok()
+    allow_path(&path);
+    native_file(&path).ok()
 }
 
 /// Hands the file to the first window that asks; later calls see nothing.
@@ -144,7 +158,15 @@ fn get_startup_pdf() -> Option<NativeFile> {
 /// from `setup` instead would race the first load and can leave it blank.
 #[tauri::command]
 fn get_boot_query() -> String {
+    FRONTEND_READY.store(true, Ordering::SeqCst);
     boot_query(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+/// The frontend already asked the user about unsaved edits; destroy the window.
+#[tauri::command]
+fn force_close_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    FORCE_CLOSE.store(true, Ordering::SeqCst);
+    window.destroy().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -301,19 +323,28 @@ fn clear_webview_cache(window: tauri::WebviewWindow) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Ok(mut slot) = STARTUP_PDF.lock() {
-        *slot = find_startup_pdf(&args);
+        *slot = find_startup_pdf_in(&args, None);
     }
 
     tauri::Builder::default()
         // Must be the first plugin: a second launch focuses the running window
         // and hands it the file instead of starting another copy.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-            if let Some(file) = find_startup_pdf(&argv) {
-                let _ = app.emit("pm:open-native-file", file);
+            // `argv` starts with the executable; relative files come from the
+            // second launch's working directory, not this process's.
+            if let Some(file) = find_startup_pdf_in(&argv[1..], Some(Path::new(&cwd))) {
+                match app.get_webview_window("main") {
+                    Some(window) => {
+                        let _ = window.emit("pm:open-native-file", file);
+                    }
+                    None => {
+                        let _ = app.emit("pm:open-native-file", file);
+                    }
+                }
             }
         }))
         .invoke_handler(tauri::generate_handler![
@@ -323,15 +354,26 @@ fn main() {
             pick_save_file,
             read_file_bytes,
             write_file_atomic,
-            clear_webview_cache
+            clear_webview_cache,
+            force_close_window
         ])
+        // Let the frontend decide whether closing would lose edits.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if FRONTEND_READY.load(Ordering::SeqCst) && !FORCE_CLOSE.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.emit("pm:close-requested", ());
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running PDF Master");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::boot_query;
+    use super::{boot_query, find_startup_pdf_in};
+    use std::path::Path;
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -362,5 +404,19 @@ mod tests {
     fn ignores_an_empty_new_value() {
         assert_eq!(boot_query(&args(&["--new=", "--print"])), "print=1");
         assert_eq!(boot_query(&args(&["--new", "", "--print"])), "print=1");
+    }
+
+    #[test]
+    fn resolves_a_relative_startup_file_against_the_launch_cwd() {
+        let dir = std::env::temp_dir().join(format!("pdf-master-startup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.pdf"), b"%PDF-1.4\n").unwrap();
+
+        let found = find_startup_pdf_in(&args(&["notes.pdf"]), Some(&dir)).expect("resolved relative path");
+        assert_eq!(found.name, "notes.pdf");
+        assert_eq!(found.base64, "JVBERi0xLjQK");
+        assert!(Path::new(&found.path).is_file());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

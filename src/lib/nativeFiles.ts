@@ -86,3 +86,33 @@ export async function nativeOpenFileListener(handler: (file: NativeFile) => void
     void invoke("plugin:event|unlisten", { event: "pm:open-native-file", eventId }).catch(() => {});
   };
 }
+
+/**
+ * The shell asks before closing a window with unsaved edits. Returns an unlisten
+ * function, or a no-op outside the shell.
+ */
+export async function nativeCloseRequestedListener(handler: () => void): Promise<() => void> {
+  const internals = bridge();
+  const invoke = internals?.invoke;
+  const transformCallback = internals?.transformCallback;
+  if (!invoke || !transformCallback) return () => {};
+  const id = transformCallback(() => handler());
+  let eventId: number;
+  try {
+    eventId = (await invoke("plugin:event|listen", {
+      event: "pm:close-requested",
+      target: { kind: "WebviewWindow", label: "main" },
+      handler: id,
+    })) as number;
+  } catch {
+    return () => {};
+  }
+  return () => {
+    void invoke("plugin:event|unlisten", { event: "pm:close-requested", eventId }).catch(() => {});
+  };
+}
+
+/** Destroys the window after the user confirmed discarding unsaved edits. */
+export async function nativeForceClose(): Promise<void> {
+  await call<void>("force_close_window");
+}
