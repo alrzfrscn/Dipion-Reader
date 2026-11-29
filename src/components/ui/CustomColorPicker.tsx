@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Pipette } from "lucide-react";
 import { SWATCHES } from "../../lib/presets";
+import { readStorage, writeStorage } from "../../lib/safeStorage";
 
 declare global {
   interface Window {
@@ -63,9 +64,8 @@ export function hsvToHex({ h, s, v }: Hsv): string {
 }
 
 function readRecent(): string[] {
-  if (typeof localStorage === "undefined") return [];
   try {
-    const saved = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as unknown;
+    const saved = JSON.parse(readStorage(RECENT_KEY) ?? "[]") as unknown;
     return Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string") : [];
   } catch {
     return [];
@@ -73,12 +73,7 @@ function readRecent(): string[] {
 }
 
 function saveRecent(colors: string[]): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(colors.slice(0, 8)));
-  } catch {
-    // Storage can be full or disabled; recent colours are only a convenience.
-  }
+  writeStorage(RECENT_KEY, JSON.stringify(colors.slice(0, 8)));
 }
 
 const QUICK = SWATCHES.slice(0, 9);

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { TOOLS } from "./tools";
+import { readStorage, writeStorage } from "./safeStorage";
 import type { ToolId } from "./types";
 
 export type ShortcutAction =
@@ -159,9 +160,8 @@ export function detectConflicts(map: Record<ShortcutAction, string>): ConflictMa
 const STORE_KEY = "pm.shortcuts";
 
 function readShortcuts(): Record<ShortcutAction, string> {
-  if (typeof localStorage === "undefined") return { ...DEFAULT_SHORTCUTS };
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}") as Partial<Record<ShortcutAction, string>>;
+    const saved = JSON.parse(readStorage(STORE_KEY) ?? "{}") as Partial<Record<ShortcutAction, string>>;
     return { ...DEFAULT_SHORTCUTS, ...saved };
   } catch {
     return { ...DEFAULT_SHORTCUTS };
@@ -182,12 +182,12 @@ export const useShortcutStore = create<ShortcutState>((set, get) => ({
   map: readShortcuts(),
   bind: (action, binding) => {
     const map = { ...get().map, [action]: normalizeBinding(binding) };
-    if (typeof localStorage !== "undefined") localStorage.setItem(STORE_KEY, JSON.stringify(map));
+    writeStorage(STORE_KEY, JSON.stringify(map));
     set({ map });
   },
   reset: (action) => {
     const map = action ? { ...get().map, [action]: DEFAULT_SHORTCUTS[action] } : { ...DEFAULT_SHORTCUTS };
-    if (typeof localStorage !== "undefined") localStorage.setItem(STORE_KEY, JSON.stringify(map));
+    writeStorage(STORE_KEY, JSON.stringify(map));
     set({ map });
   },
   replace: (incoming) => {
@@ -196,7 +196,7 @@ export const useShortcutStore = create<ShortcutState>((set, get) => ({
       const binding = incoming[action];
       if (typeof binding === "string" && binding.trim()) map[action] = normalizeBinding(binding);
     }
-    if (typeof localStorage !== "undefined") localStorage.setItem(STORE_KEY, JSON.stringify(map));
+    writeStorage(STORE_KEY, JSON.stringify(map));
     set({ map });
   },
   conflicts: () => detectConflicts(get().map),

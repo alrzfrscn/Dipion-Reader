@@ -110,6 +110,8 @@ interface DocState {
   setMarkdownMode: (tabId: string, mode: MarkdownMode) => void;
   /** Remembers where Save/Ctrl+S writes without asking. */
   setFilePath: (tabId: string, filePath: string) => void;
+  /** A successful save clears the tab's unsaved-changes mark. */
+  markSaved: (tabId: string) => void;
   addBookmark: (title: string) => void;
   restore: (tabs: DocumentTab[], activeId: string) => void;
   pushHistory: (tabId?: string) => void;
@@ -118,6 +120,11 @@ interface DocState {
 }
 
 const HISTORY_LIMIT = 40;
+
+/** Opening a tab remembers where the reader was in the tab it leaves. */
+function rememberPage(state: DocState): Record<string, number> {
+  return state.activeId ? { ...state.pageByTab, [state.activeId]: state.page } : state.pageByTab;
+}
 
 /** Structural history stores page snapshots; every mutation replaces objects, so a shallow copy is enough. */
 function clonePages(pages: DocumentPage[]): DocumentPage[] {
@@ -204,7 +211,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       fitMode: isMarkdownTab(target) ? null : "page",
       zoom: isMarkdownTab(target) ? 1 : 0.8,
       page: activeId === state.activeId ? state.page : state.pageByTab[activeId] ?? 1,
-      pageByTab: state.activeId ? { ...state.pageByTab, [state.activeId]: state.page } : state.pageByTab,
+      pageByTab: rememberPage(state),
     }));
   },
   newTab: (templateId, title, landscape = false) => {
@@ -216,7 +223,13 @@ export const useDocStore = create<DocState>((set, get) => ({
       pageCount: 1,
       pages: [newPage(templateId)],
     };
-    set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, fitMode: "page", page: 1 }));
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeId: tab.id,
+      fitMode: "page",
+      page: 1,
+      pageByTab: rememberPage(state),
+    }));
   },
   duplicateTab: (id) => {
     const source = tabOf(get(), id);
@@ -261,6 +274,8 @@ export const useDocStore = create<DocState>((set, get) => ({
       title: `${source.title} copy`,
       pages: pdf ? pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url: pdf.url } } : page)) : pages,
       pageCount: pages.length,
+      // No path yet, so the copy is unsaved work even when the source was saved.
+      dirty: true,
       ...(pdf ? { pdf } : {}),
     };
     set((state) => ({
@@ -268,13 +283,15 @@ export const useDocStore = create<DocState>((set, get) => ({
       activeId: tab.id,
       fitMode: isMarkdownTab(tab) ? null : "page",
       page: 1,
+      pageByTab: rememberPage(state),
       ...(isMarkdownTab(tab) ? { zoom: 1 } : {}),
     }));
   },
   renameTab: (id, title) => {
     const next = title.trim();
-    if (!next) return;
-    set((state) => ({ tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, title: next } : tab)) }));
+    const tab = get().tabs.find((item) => item.id === id);
+    if (!tab || !next || tab.title === next) return;
+    set((state) => ({ tabs: state.tabs.map((item) => (item.id === id ? { ...item, title: next, dirty: true } : item)) }));
   },
   closeTab: (id) => {
     const { tabs, activeId, history, lastClosedTab, pageByTab } = get();
@@ -379,7 +396,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((current) => ({
       tabs: current.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount({ ...item, templateId, title: item.pdf ? item.title : title, landscape }, pages)
+          ? withPageCount({ ...item, templateId, title: item.pdf ? item.title : title, landscape, dirty: true }, pages)
           : item,
       ),
       fitMode: "page",
@@ -391,7 +408,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     if (!tab || tab.pdf || isMarkdownTab(tab)) return;
     get().pushHistory(tab.id);
     set((state) => ({
-      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...item, landscape } : item)),
+      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...item, landscape, dirty: true } : item)),
       fitMode: "page",
     }));
   },
@@ -427,7 +444,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount(withRemappedBookmarks(item, pages, { kind: "add", index: at }), pages)
+          ? { ...withPageCount(withRemappedBookmarks(item, pages, { kind: "add", index: at }), pages), dirty: true }
           : item,
       ),
       page: at + 1,
@@ -457,7 +474,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount(withRemappedBookmarks(item, pages, { kind: "duplicate", index: sourceIndex }), pages)
+          ? { ...withPageCount(withRemappedBookmarks(item, pages, { kind: "duplicate", index: sourceIndex }), pages), dirty: true }
           : item,
       ),
       page: sourceIndex + 2,
@@ -474,7 +491,9 @@ export const useDocStore = create<DocState>((set, get) => ({
         ? { ...page, rotation: (((page.rotation + delta) % 360 + 360) % 360) as DocumentPage["rotation"] }
         : page,
     );
-    set((state) => ({ tabs: state.tabs.map((item) => (item.id === tab.id ? withPageCount(item, pages) : item)) }));
+    set((state) => ({
+      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...withPageCount(item, pages), dirty: true } : item)),
+    }));
   },
   reorderPage: (from, to) => {
     const tab = tabOf(get());
@@ -486,7 +505,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount(withRemappedBookmarks(item, pages, { kind: "reorder", from, to }), pages)
+          ? { ...withPageCount(withRemappedBookmarks(item, pages, { kind: "reorder", from, to }), pages), dirty: true }
           : item,
       ),
       page: to + 1,
@@ -503,7 +522,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount(withRemappedBookmarks(item, pages, { kind: "delete", index: target }), pages)
+          ? { ...withPageCount(withRemappedBookmarks(item, pages, { kind: "delete", index: target }), pages), dirty: true }
           : item,
       ),
       page: clamp(get().page, 1, pages.length),
@@ -520,7 +539,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount(withRemappedBookmarks(item, pages, { kind: "delete-range", from, to }), pages)
+          ? { ...withPageCount(withRemappedBookmarks(item, pages, { kind: "delete-range", from, to }), pages), dirty: true }
           : item,
       ),
       page: clamp(get().page, 1, pages.length),
@@ -536,7 +555,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount(withRemappedBookmarks(item, pages, { kind: "delete-range", from: 0, to: to - 1 }), pages)
+          ? { ...withPageCount(withRemappedBookmarks(item, pages, { kind: "delete-range", from: 0, to: to - 1 }), pages), dirty: true }
           : item,
       ),
       page: 1,
@@ -545,7 +564,7 @@ export const useDocStore = create<DocState>((set, get) => ({
 
   setPages: (tabId, pages) => {
     set((state) => ({
-      tabs: state.tabs.map((item) => (item.id === tabId ? withPageCount(item, pages) : item)),
+      tabs: state.tabs.map((item) => (item.id === tabId ? { ...withPageCount(item, pages), dirty: true } : item)),
       page: clamp(get().page, 1, pages.length),
     }));
   },
@@ -553,7 +572,10 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({
       tabs: state.tabs.map((item) =>
         item.id === tabId
-          ? withPageCount(item, item.pages.map((page, pageIndex) => (pageIndex === index ? { ...page, ...patch } : page)))
+          ? {
+              ...withPageCount(item, item.pages.map((page, pageIndex) => (pageIndex === index ? { ...page, ...patch } : page))),
+              dirty: true,
+            }
           : item,
       ),
     }));
@@ -611,7 +633,14 @@ export const useDocStore = create<DocState>((set, get) => ({
         ...(filePath ? { filePath } : {}),
       };
       if (purePaper) URL.revokeObjectURL(url);
-      set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, page: 1, fitMode: "page", zoom: 0.8 }));
+      set((state) => ({
+        tabs: [...state.tabs, tab],
+        activeId: tab.id,
+        page: 1,
+        fitMode: "page",
+        zoom: 0.8,
+        pageByTab: rememberPage(state),
+      }));
       if (handle) rememberSaveHandle(tab.id, "editable", handle);
     } catch (error) {
       if (url) URL.revokeObjectURL(url);
@@ -641,12 +670,26 @@ export const useDocStore = create<DocState>((set, get) => ({
       ...markdownTab(content, markdownTitle(title), fileName),
       ...(filePath ? { filePath } : {}),
     };
-    set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, page: 1, fitMode: null, zoom: 1 }));
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeId: tab.id,
+      page: 1,
+      fitMode: null,
+      zoom: 1,
+      pageByTab: rememberPage(state),
+    }));
     if (handle) rememberSaveHandle(tab.id, "markdown", handle);
   },
   newMarkdownTab: (title = "Untitled") => {
     const tab = markdownTab(`# ${title}\n\n`, title, undefined, "split");
-    set((state) => ({ tabs: [...state.tabs, tab], activeId: tab.id, page: 1, fitMode: null, zoom: 1 }));
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeId: tab.id,
+      page: 1,
+      fitMode: null,
+      zoom: 1,
+      pageByTab: rememberPage(state),
+    }));
   },
   updateMarkdownContent: (tabId, content, recordHistory = true) => {
     const tab = tabOf(get(), tabId);
@@ -660,7 +703,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     }
     set((state) => ({
       tabs: state.tabs.map((item) =>
-        item.id === tab.id && item.markdown ? { ...item, markdown: { ...item.markdown, content } } : item,
+        item.id === tab.id && item.markdown ? { ...item, markdown: { ...item.markdown, content }, dirty: true } : item,
       ),
     }));
   },
@@ -674,6 +717,12 @@ export const useDocStore = create<DocState>((set, get) => ({
   setFilePath: (tabId, filePath) => {
     set((state) => ({
       tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, filePath } : tab)),
+    }));
+  },
+  markSaved: (tabId) => {
+    if (!get().tabs.some((tab) => tab.id === tabId && tab.dirty)) return;
+    set((state) => ({
+      tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, dirty: false } : tab)),
     }));
   },
 
@@ -691,7 +740,9 @@ export const useDocStore = create<DocState>((set, get) => ({
     };
     set({
       tabs: state.tabs.map((item) =>
-        item.id === tab.id && item.pdf ? { ...item, pdf: { ...item.pdf, bookmarks: [...item.pdf.bookmarks, bookmark] } } : item,
+        item.id === tab.id && item.pdf
+          ? { ...item, pdf: { ...item.pdf, bookmarks: [...item.pdf.bookmarks, bookmark] }, dirty: true }
+          : item,
       ),
     });
   },
@@ -754,7 +805,9 @@ export const useDocStore = create<DocState>((set, get) => ({
       if (!entry || previous === undefined) return;
       set({
         tabs: state.tabs.map((item) =>
-          item.id === tab.id && item.markdown ? { ...item, markdown: { ...item.markdown, content: previous } } : item,
+          item.id === tab.id && item.markdown
+            ? { ...item, markdown: { ...item.markdown, content: previous }, dirty: true }
+            : item,
         ),
         history: {
           ...state.history,
@@ -772,7 +825,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     const previous = entry?.past[entry.past.length - 1];
     if (!entry || !previous) return;
     set({
-      tabs: state.tabs.map((item) => (item.id === tab.id ? withPageCount(item, previous) : item)),
+      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...withPageCount(item, previous), dirty: true } : item)),
       history: {
         ...state.history,
         [tab.id]: { past: entry.past.slice(0, -1), future: [clonePages(tab.pages), ...entry.future] },
@@ -790,7 +843,9 @@ export const useDocStore = create<DocState>((set, get) => ({
       if (!entry || next === undefined) return;
       set({
         tabs: state.tabs.map((item) =>
-          item.id === tab.id && item.markdown ? { ...item, markdown: { ...item.markdown, content: next } } : item,
+          item.id === tab.id && item.markdown
+            ? { ...item, markdown: { ...item.markdown, content: next }, dirty: true }
+            : item,
         ),
         history: {
           ...state.history,
@@ -808,7 +863,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     const next = entry?.future[0];
     if (!entry || !next) return;
     set({
-      tabs: state.tabs.map((item) => (item.id === tab.id ? withPageCount(item, next) : item)),
+      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...withPageCount(item, next), dirty: true } : item)),
       history: {
         ...state.history,
         [tab.id]: { past: [...entry.past, clonePages(tab.pages)], future: entry.future.slice(1) },

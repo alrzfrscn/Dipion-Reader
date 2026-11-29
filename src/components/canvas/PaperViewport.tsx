@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FilePlus, FileText, FolderOpen, Image as ImageIcon, MoveHorizontal, Play, Scan, Search, Settings } from "lucide-react";
 import { clamp, clampPan, getWorkspaceInsets, PX_PER_MM, workspaceSafeArea, type PanOffset } from "../../lib/paper";
 import { CANVAS_TOUCH_ACTION, pansFromBackground } from "../../lib/canvasInput";
@@ -15,11 +15,15 @@ import { useUIStore, type GridStyle } from "../../stores/useUIStore";
 import type { DocumentPage, DocumentTab, ToolId } from "../../lib/types";
 import { isMarkdownTab } from "../../lib/types";
 import { EmptyWorkspace } from "../EmptyWorkspace";
-import { MarkdownViewport } from "../MarkdownViewport";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { CropOverlay } from "./CropOverlay";
 import { PaperSheet } from "./PaperSheet";
 import { PdfBackground } from "./PdfBackground";
+
+// KaTeX and the Markdown engine stay out of the PDF-only startup bundle.
+const MarkdownViewport = lazy(() =>
+  import("../MarkdownViewport").then((module) => ({ default: module.MarkdownViewport })),
+);
 
 const ROW_GAP_PX = 20;
 
@@ -282,7 +286,12 @@ export function PaperViewport() {
   const activeId = useDocStore((state) => state.activeId);
   const tab = tabs.find((item) => item.id === activeId) ?? tabs[0];
   if (!tab) return <EmptyWorkspace />;
-  if (isMarkdownTab(tab)) return <MarkdownViewport tab={tab} />;
+  if (isMarkdownTab(tab))
+    return (
+      <Suspense fallback={null}>
+        <MarkdownViewport tab={tab} />
+      </Suspense>
+    );
   return <PaperViewportBody key={tab.id} tab={tab} />;
 }
 
@@ -331,6 +340,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollFrame = useRef(0);
   const pageRefs = useRef(new Map<number, HTMLDivElement>());
   const zoomAnchorRef = useRef<{
     pageIndex: number;
@@ -799,6 +809,17 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     if (best !== useDocStore.getState().page) useDocStore.setState({ page: best });
   };
 
+  // Measuring every page per scroll event stalls a long document; once a frame is enough.
+  const onScroll = () => {
+    if (scrollFrame.current) return;
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = 0;
+      scrollToCenterPage();
+    });
+  };
+
+  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (pinching.current) return;
     // Empty space beside a page is never a drawing surface: it always pans.
@@ -957,7 +978,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           // Chromium drops a scroll container's right padding when content
           // overflows, so the rails live on the inner canvas, not here.
           style={{ padding: 0 }}
-          onScroll={scrollToCenterPage}
+          onScroll={onScroll}
         >
           <div
             className="doc-canvas"

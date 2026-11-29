@@ -188,6 +188,9 @@ export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = fals
     saved = result.saved;
     if (result.saved) {
       if (mode === "editable") {
+        const current = useDocStore.getState().tabs.find((item) => item.id === tab.id);
+        // An edit made while the export ran is not in the file just written.
+        if (current?.pages === tab.pages) useDocStore.getState().markSaved(tab.id);
         if (result.path) useDocStore.getState().setFilePath(tab.id, result.path);
       } else if (result.path) {
         nativeTargets.set(key, result.path);
@@ -232,6 +235,9 @@ export async function saveMarkdownDocument(alwaysAsk = false): Promise<void> {
     });
     saved = result.saved;
     if (result.saved) {
+      const current = useDocStore.getState().tabs.find((item) => item.id === tab.id);
+      // An edit made while the write ran is not in the file just written.
+      if (current?.markdown?.content === tab.markdown.content) useDocStore.getState().markSaved(tab.id);
       if (result.path) useDocStore.getState().setFilePath(tab.id, result.path);
     }
     const label = alwaysAsk ? `Saved to ${result.path ?? name}` : `Saved ${name}`;

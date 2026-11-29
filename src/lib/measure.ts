@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Pt } from "./annotationTypes";
+import { readStorage, writeStorage } from "./safeStorage";
 
 export type MeasureMode = "distance" | "perimeter" | "area" | "angle";
 export type MeasureUnit = "mm" | "cm" | "m" | "in" | "ft";
@@ -114,9 +115,8 @@ const SCALES_KEY = "pm.measure.scales";
 const ACTIVE_KEY = "pm.measure.scale";
 
 function readScales(): MeasurementScale[] {
-  if (typeof localStorage === "undefined") return [];
   try {
-    const parsed = JSON.parse(localStorage.getItem(SCALES_KEY) ?? "[]") as MeasurementScale[];
+    const parsed = JSON.parse(readStorage(SCALES_KEY) ?? "[]") as MeasurementScale[];
     return Array.isArray(parsed) ? parsed.filter((scale) => scale && scale.denominator > 0) : [];
   } catch {
     return [];
@@ -124,8 +124,7 @@ function readScales(): MeasurementScale[] {
 }
 
 function readActive(): string {
-  if (typeof localStorage === "undefined") return PRESET_SCALES[0].id;
-  return localStorage.getItem(ACTIVE_KEY) ?? PRESET_SCALES[0].id;
+  return readStorage(ACTIVE_KEY) ?? PRESET_SCALES[0].id;
 }
 
 interface ScaleState {
@@ -144,21 +143,21 @@ export const useScaleStore = create<ScaleState>((set, get) => ({
   activeId: readActive(),
   addCustom: (scale) => {
     const custom = [...get().custom.filter((item) => item.id !== scale.id), scale];
-    if (typeof localStorage !== "undefined") localStorage.setItem(SCALES_KEY, JSON.stringify(custom));
+    writeStorage(SCALES_KEY, JSON.stringify(custom));
     set({ custom, activeId: scale.id });
-    if (typeof localStorage !== "undefined") localStorage.setItem(ACTIVE_KEY, scale.id);
+    writeStorage(ACTIVE_KEY, scale.id);
   },
   setActive: (activeId) => {
-    if (typeof localStorage !== "undefined") localStorage.setItem(ACTIVE_KEY, activeId);
+    writeStorage(ACTIVE_KEY, activeId);
     set({ activeId });
   },
   restore: (custom, activeId) => {
     const valid = custom.filter((scale) => scale?.id && scale.denominator > 0);
-    if (typeof localStorage !== "undefined") localStorage.setItem(SCALES_KEY, JSON.stringify(valid));
+    writeStorage(SCALES_KEY, JSON.stringify(valid));
     const nextActive = activeId && [...PRESET_SCALES, ...valid].some((scale) => scale.id === activeId)
       ? activeId
       : PRESET_SCALES[0].id;
-    if (typeof localStorage !== "undefined") localStorage.setItem(ACTIVE_KEY, nextActive);
+    writeStorage(ACTIVE_KEY, nextActive);
     set({ custom: valid, activeId: nextActive });
   },
   all: () => [...PRESET_SCALES, ...get().custom],

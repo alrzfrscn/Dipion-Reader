@@ -61,6 +61,14 @@ describe("renderMarkdown", () => {
     expect(html).toContain("$not math$");
   });
 
+  it("protects formula internals from Markdown emphasis and leaves code alone", () => {
+    const html = renderMarkdown("Value $a_b * c$ and escaped \\$5.\n\n```\n$x$\n```\n");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain("$x$");
+    expect(html).toContain("$5");
+    expect(html).not.toContain("<em>");
+  });
+
   it("sanitizes scripts, event handlers and javascript links", () => {
     const html = renderMarkdown(
       '<script>alert(1)</script>\n\n<img src="x" onerror="alert(1)">\n\n[click](javascript:alert(1))\n',
@@ -83,6 +91,23 @@ describe("extractMarkdownHeadings", () => {
       [4, "Bold title", "bold-title"],
     ]);
     expect(headings[1].line).toBe(7);
+  });
+
+  it("collects H5 and H6 so rendered heading ids stay aligned", () => {
+    const headings = extractMarkdownHeadings("# One\n\n##### Five\n\n###### Six\n\n## Two\n");
+    expect(headings.map((heading) => [heading.level, heading.id])).toEqual([
+      [1, "one"],
+      [5, "five"],
+      [6, "six"],
+      [2, "two"],
+    ]);
+
+    const doc = new DOMParser().parseFromString(renderMarkdown("# One\n\n##### Five\n\n## Two\n"), "text/html");
+    expect([...doc.querySelectorAll("h1,h2,h5")].map((heading) => `${heading.tagName}:${heading.id}`)).toEqual([
+      "H1:one",
+      "H5:five",
+      "H2:two",
+    ]);
   });
 });
 

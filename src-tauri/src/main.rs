@@ -62,12 +62,18 @@ fn boot_query(args: &[String]) -> String {
     let mut query: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
-        let trimmed = args[index].trim_start_matches('-');
-        let (name, inline) = match trimmed.split_once(['=', ':']) {
+        // Windows launchers use `/flag` as well as `--flag`.
+        let trimmed = args[index].trim_start_matches(['-', '/']);
+        let (raw_name, inline) = match trimmed.split_once(['=', ':']) {
             Some((name, value)) => (name, Some(value.to_string())),
             None => (trimmed, None),
         };
-        match name.to_lowercase().as_str() {
+        let lower = raw_name.to_ascii_lowercase();
+        let (name, negated) = match lower.strip_prefix("no-") {
+            Some(rest) => (rest.to_string(), true),
+            None => (lower, false),
+        };
+        match name.as_str() {
             "new" => {
                 let value = match inline {
                     Some(value) => Some(value),
@@ -82,7 +88,7 @@ fn boot_query(args: &[String]) -> String {
                 }
             }
             "fullscreen" | "print" => {
-                let on = inline.map(|value| value != "0").unwrap_or(true);
+                let on = !negated && inline.as_deref().map(is_on).unwrap_or(true);
                 if on {
                     query.push(format!("{name}=1"));
                 }
@@ -92,6 +98,14 @@ fn boot_query(args: &[String]) -> String {
         index += 1;
     }
     query.join("&")
+}
+
+/// A flag with no value is on; `0`, `false`, `off` and `no` switch it off.
+fn is_on(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
 }
 
 fn native_file(path: &Path) -> Result<NativeFile, String> {
@@ -133,124 +147,147 @@ fn get_boot_query() -> String {
 }
 
 #[tauri::command]
-fn pick_open_files() -> Vec<String> {
-    rfd::FileDialog::new()
-        .add_filter("PDF and Markdown", &["pdf", "md", "markdown"])
-        .pick_files()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|path| {
-            allow_path(&path);
-            path.to_string_lossy().to_string()
-        })
-        .collect()
+async fn pick_open_files(window: tauri::WebviewWindow) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .add_filter("PDF and Markdown", &["pdf", "md", "markdown"])
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| {
+                allow_path(&path);
+                path.to_string_lossy().to_string()
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-fn pick_save_file(default_name: String, kind: String) -> Option<String> {
-    let (label, extension) = if kind == "markdown" {
-        ("Markdown document", "md")
-    } else {
-        ("PDF document", "pdf")
-    };
-    let mut path = rfd::FileDialog::new()
-        .add_filter(label, &[extension])
-        .set_file_name(default_name)
-        .save_file()?;
-    if path.extension().is_none() {
-        path.set_extension(extension);
-    }
-    allow_path(&path);
-    Some(path.to_string_lossy().to_string())
+async fn pick_save_file(
+    window: tauri::WebviewWindow,
+    default_name: String,
+    kind: String,
+) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (label, extension) = if kind == "markdown" {
+            ("Markdown document", "md")
+        } else {
+            ("PDF document", "pdf")
+        };
+        let mut path = rfd::FileDialog::new()
+            .set_parent(&window)
+            .add_filter(label, &[extension])
+            .set_file_name(default_name)
+            .save_file()?;
+        if path.extension().is_none() {
+            path.set_extension(extension);
+        }
+        allow_path(&path);
+        Some(path.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
-fn read_file_bytes(path: String) -> Result<NativeFile, String> {
-    if !is_path_allowed(Path::new(&path)) {
-        return Err("Access denied: file was not selected by the user".into());
-    }
-    native_file(Path::new(&path))
+async fn read_file_bytes(path: String) -> Result<NativeFile, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !is_path_allowed(Path::new(&path)) {
+            return Err("Access denied: file was not selected by the user".into());
+        }
+        native_file(Path::new(&path))
+    })
+    .await
+    .map_err(|error| format!("File read task failed: {error}"))?
 }
 
 /// Replaces `path` through a flushed temp sibling, so a crash never leaves a
 /// half-written PDF at the real path and a full disk never truncates it.
 #[tauri::command]
-fn write_file_atomic(path: String, base64: String) -> Result<u64, String> {
-    if !is_path_allowed(Path::new(&path)) {
-        return Err("Access denied: file was not selected by the user".into());
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64.as_bytes())
-        .map_err(|error| format!("Invalid base64 payload: {error}"))?;
-    let target = PathBuf::from(&path);
-    if path.to_lowercase().ends_with(".pdf") {
-        if bytes.is_empty() {
-            return Err("Refusing to write an empty PDF".into());
+async fn write_file_atomic(path: String, base64: String) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !is_path_allowed(Path::new(&path)) {
+            return Err("Access denied: file was not selected by the user".into());
         }
-        if !bytes.starts_with(b"%PDF-") {
-            return Err("Refusing to write a file that is not a PDF".into());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64.as_bytes())
+            .map_err(|error| format!("Invalid base64 payload: {error}"))?;
+        let target = PathBuf::from(&path);
+        if path.to_lowercase().ends_with(".pdf") {
+            if bytes.is_empty() {
+                return Err("Refusing to write an empty PDF".into());
+            }
+            if !bytes.starts_with(b"%PDF-") {
+                return Err("Refusing to write a file that is not a PDF".into());
+            }
         }
-    }
-    // A stale temp from a crashed run of this PID must not be reused.
-    let mut temp_name = target.as_os_str().to_owned();
-    temp_name.push(format!(".pdfmaster.{}.tmp", std::process::id()));
-    let temp = PathBuf::from(temp_name);
-    {
-        use std::io::Write;
-        let mut file =
-            std::fs::File::create(&temp).map_err(|error| format!("Could not create {}: {error}", temp.display()))?;
-        file.write_all(&bytes)
-            .map_err(|error| format!("Could not write {}: {error}", temp.display()))?;
-        file.flush()
-            .map_err(|error| format!("Could not flush {}: {error}", temp.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("Could not sync {}: {error}", temp.display()))?;
-    }
-    let written = std::fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
-    if written != bytes.len() as u64 {
+        // A stale temp from a crashed run of this PID must not be reused.
+        let mut temp_name = target.as_os_str().to_owned();
+        temp_name.push(format!(".pdfmaster.{}.tmp", std::process::id()));
+        let temp = PathBuf::from(temp_name);
+        {
+            use std::io::Write;
+            let mut file =
+                std::fs::File::create(&temp).map_err(|error| format!("Could not create {}: {error}", temp.display()))?;
+            file.write_all(&bytes)
+                .map_err(|error| format!("Could not write {}: {error}", temp.display()))?;
+            file.flush()
+                .map_err(|error| format!("Could not flush {}: {error}", temp.display()))?;
+            file.sync_all()
+                .map_err(|error| format!("Could not sync {}: {error}", temp.display()))?;
+        }
+        let written = std::fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
+        if written != bytes.len() as u64 {
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!("Could not write {} completely", temp.display()));
+        }
+        // Windows refuses to rename over a target a viewer or antivirus holds open
+        // for a moment, so retry briefly before falling back to a direct overwrite.
+        let mut last_error = None;
+        for _ in 0..6 {
+            match std::fs::rename(&temp, &target) {
+                Ok(()) => return Ok(bytes.len() as u64),
+                Err(error) => last_error = Some(error),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let fallback = (|| -> Result<(), String> {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&target)
+                .map_err(|error| format!("Could not open {}: {error}", target.display()))?;
+            file.write_all(&bytes)
+                .map_err(|error| format!("Could not write {}: {error}", target.display()))?;
+            file.flush()
+                .map_err(|error| format!("Could not flush {}: {error}", target.display()))?;
+            file.sync_all()
+                .map_err(|error| format!("Could not sync {}: {error}", target.display()))?;
+            Ok(())
+        })();
+        if let Err(error) = fallback {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
         let _ = std::fs::remove_file(&temp);
-        return Err(format!("Could not write {} completely", temp.display()));
-    }
-    // Windows refuses to rename over a target a viewer or antivirus holds open
-    // for a moment, so retry briefly before falling back to a direct overwrite.
-    let mut last_error = None;
-    for _ in 0..6 {
-        match std::fs::rename(&temp, &target) {
-            Ok(()) => return Ok(bytes.len() as u64),
-            Err(error) => last_error = Some(error),
+        let replaced = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+        if replaced != bytes.len() as u64 {
+            return Err(format!(
+                "Could not replace {}: {}",
+                target.display(),
+                last_error.map(|error| error.to_string()).unwrap_or_default()
+            ));
         }
-        std::thread::sleep(std::time::Duration::from_millis(40));
-    }
-    let fallback = (|| -> Result<(), String> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&target)
-            .map_err(|error| format!("Could not open {}: {error}", target.display()))?;
-        file.write_all(&bytes)
-            .map_err(|error| format!("Could not write {}: {error}", target.display()))?;
-        file.flush()
-            .map_err(|error| format!("Could not flush {}: {error}", target.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("Could not sync {}: {error}", target.display()))?;
-        Ok(())
-    })();
-    if let Err(error) = fallback {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error);
-    }
-    let _ = std::fs::remove_file(&temp);
-    let replaced = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
-    if replaced != bytes.len() as u64 {
-        return Err(format!(
-            "Could not replace {}: {}",
-            target.display(),
-            last_error.map(|error| error.to_string()).unwrap_or_default()
-        ));
-    }
-    Ok(bytes.len() as u64)
+        Ok(bytes.len() as u64)
+    })
+    .await
+    .map_err(|error| format!("File write task failed: {error}"))?
 }
 
 /// Last-resort recovery for a stuck WebView2 profile: the boot guard calls this
@@ -278,4 +315,40 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDF Master");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::boot_query;
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn builds_the_frontend_query() {
+        assert_eq!(
+            boot_query(&args(&["--new", "A4 Landscape", "--fullscreen", "--print"])),
+            "new=A4+Landscape&fullscreen=1&print=1"
+        );
+    }
+
+    #[test]
+    fn accepts_slash_flags_and_off_values() {
+        assert_eq!(
+            boot_query(&args(&["/new:A4", "/fullscreen=false", "/print=0"])),
+            "new=A4"
+        );
+        assert_eq!(
+            boot_query(&args(&["--FULLSCREEN", "--no-print"])),
+            "fullscreen=1"
+        );
+        assert_eq!(boot_query(&args(&["--fullscreen=off", "--print=NO"])), "");
+    }
+
+    #[test]
+    fn ignores_an_empty_new_value() {
+        assert_eq!(boot_query(&args(&["--new=", "--print"])), "print=1");
+        assert_eq!(boot_query(&args(&["--new", "", "--print"])), "print=1");
+    }
 }

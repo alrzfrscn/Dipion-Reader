@@ -1,7 +1,7 @@
 import "katex/dist/katex.min.css";
 import DOMPurify from "dompurify";
 import katex from "katex";
-import { marked, type Token } from "marked";
+import { marked } from "marked";
 import { PDFDocument } from "pdf-lib";
 import { rasterizeHtml } from "./raster";
 import type { ThemeName } from "./types";
@@ -9,7 +9,6 @@ import type { ThemeName } from "./types";
 /** Inline/block math is parked behind private-use markers while marked parses. */
 const MATH_START = "\uE000";
 const MATH_END = "\uE001";
-const MATH_PATTERN = /\$\$([\s\S]+?)\$\$|(?<![\\$])\$(?!\$)([^$\n]+?)\$(?!\$)/g;
 
 interface MathFormula {
   tex: string;
@@ -27,15 +26,6 @@ export interface MarkdownHeading {
 export interface MarkdownStats {
   words: number;
   minutes: number;
-}
-
-interface WalkableToken {
-  type: string;
-  text?: string;
-  tokens?: WalkableToken[];
-  items?: WalkableToken[];
-  header?: WalkableToken[][];
-  rows?: WalkableToken[][];
 }
 
 /** Strips inline Markdown markers so an id and a sidebar title read the same. */
@@ -98,7 +88,7 @@ export function extractMarkdownHeadings(content: string): MarkdownHeading[] {
       continue;
     }
     if (fence) continue;
-    const match = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line);
+    const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (!match) continue;
     const title = stripInlineMarkdown(match[2]);
     if (!title) continue;
@@ -142,32 +132,113 @@ export function markdownStats(content: string): MarkdownStats {
   return { words, minutes: Math.max(1, Math.round(words / 220)) };
 }
 
-function replaceMath(text: string, formulas: MathFormula[]): string {
-  return text.replace(MATH_PATTERN, (match, displayTex: string | undefined, inlineTex: string | undefined) => {
-    const tex = (displayTex ?? inlineTex ?? "").trim();
-    if (!tex) return match;
-    const index = formulas.length;
-    formulas.push({ tex, display: displayTex !== undefined });
-    return `${MATH_START}${index}${MATH_END}`;
-  });
-}
-
-/** Walks marked's inline text tokens; code and raw HTML are never touched. */
-function walkTokens(tokens: WalkableToken[], replace: (text: string) => string): void {
-  for (const token of tokens) {
-    if (token.type === "code" || token.type === "codespan" || token.type === "html") continue;
-    if (token.type === "text" && typeof token.text === "string") {
-      token.text = replace(token.text);
+function findInlineMathEnd(text: string, from: number): number {
+  for (let index = from; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\n") return -1;
+    if (char === "\\") {
+      index += 1;
       continue;
     }
-    if (Array.isArray(token.tokens)) walkTokens(token.tokens, replace);
-    if (Array.isArray(token.items)) walkTokens(token.items, replace);
-    for (const cell of [
-      ...(Array.isArray(token.header) ? token.header : []),
-      ...(Array.isArray(token.rows) ? token.rows : []),
-    ].flat())
-      walkTokens([cell], replace);
+    if (char === "$" && text[index + 1] !== "$") return index;
   }
+  return -1;
+}
+
+/**
+ * Parks `$…$` and `$$…$$` behind private-use markers before marked runs, so
+ * underscores and asterisks inside a formula are never read as emphasis.
+ * Fenced blocks, inline code and `\$` stay literal.
+ */
+function extractMathFromMarkdown(markdown: string): { content: string; formulas: MathFormula[] } {
+  const formulas: MathFormula[] = [];
+  let content = "";
+  let fence: { char: string; length: number } | null = null;
+  let inlineTicks = 0;
+  let lineStart = true;
+  let index = 0;
+
+  const push = (tex: string, display: boolean) => {
+    formulas.push({ tex: tex.trim(), display });
+    content += `${MATH_START}${formulas.length - 1}${MATH_END}`;
+  };
+
+  while (index < markdown.length) {
+    if (lineStart && inlineTicks === 0) {
+      const newline = markdown.indexOf("\n", index);
+      const end = newline === -1 ? markdown.length : newline;
+      const line = markdown.slice(index, end);
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      if (marker && (!fence || (marker[1][0] === fence.char && marker[1].length >= fence.length))) {
+        fence = fence ? null : { char: marker[1][0], length: marker[1].length };
+        content += line + (newline === -1 ? "" : "\n");
+        index = newline === -1 ? end : end + 1;
+        continue;
+      }
+    }
+    if (fence) {
+      const newline = markdown.indexOf("\n", index);
+      const end = newline === -1 ? markdown.length : newline;
+      content += markdown.slice(index, end) + (newline === -1 ? "" : "\n");
+      index = newline === -1 ? end : end + 1;
+      continue;
+    }
+
+    const char = markdown[index];
+    if (char === "`") {
+      let run = 1;
+      while (markdown[index + run] === "`") run += 1;
+      if (inlineTicks === 0) inlineTicks = run;
+      else if (run === inlineTicks) inlineTicks = 0;
+      content += markdown.slice(index, index + run);
+      index += run;
+      lineStart = false;
+      continue;
+    }
+    if (inlineTicks > 0) {
+      content += char;
+      lineStart = char === "\n";
+      index += 1;
+      continue;
+    }
+    if (char === "\\" && index + 1 < markdown.length) {
+      content += markdown.slice(index, index + 2);
+      lineStart = markdown[index + 1] === "\n";
+      index += 2;
+      continue;
+    }
+    if (char === "$" && markdown[index - 1] !== "$") {
+      if (markdown[index + 1] === "$") {
+        const close = markdown.indexOf("$$", index + 2);
+        if (close !== -1) {
+          const tex = markdown.slice(index + 2, close);
+          if (tex.trim()) {
+            push(tex, true);
+            index = close + 2;
+            lineStart = false;
+            continue;
+          }
+        }
+      } else {
+        const close = findInlineMathEnd(markdown, index + 1);
+        if (close !== -1) {
+          const tex = markdown.slice(index + 1, close);
+          if (tex.trim()) {
+            push(tex, false);
+            index = close + 1;
+            lineStart = false;
+            continue;
+          }
+        }
+      }
+    }
+
+    content += char;
+    lineStart = char === "\n";
+    index += 1;
+  }
+
+  return { content, formulas };
 }
 
 const PURIFY_CONFIG = {
@@ -209,11 +280,9 @@ const PURIFY_CONFIG = {
  * checkboxes addressable by index, and every heading id matching the outline.
  */
 export function renderMarkdown(content: string): string {
-  const formulas: MathFormula[] = [];
-  const tokens = marked.lexer(content, { gfm: true }) as unknown as WalkableToken[];
-  walkTokens(tokens, (text) => replaceMath(text, formulas));
-
-  const parsed = marked.parser(tokens as unknown as Token[], { gfm: true });
+  const { content: source, formulas } = extractMathFromMarkdown(content);
+  const tokens = marked.lexer(source, { gfm: true });
+  const parsed = marked.parser(tokens, { gfm: true });
   let html = DOMPurify.sanitize(parsed, PURIFY_CONFIG);
 
   html = html.replace(new RegExp(`${MATH_START}(\\d+)${MATH_END}`, "g"), (_match, index: string) => {
@@ -223,6 +292,9 @@ export function renderMarkdown(content: string): string {
       displayMode: formula.display,
       throwOnError: false,
       strict: false,
+      trust: false,
+      maxExpand: 1000,
+      maxSize: 50,
     });
   });
 
@@ -230,11 +302,24 @@ export function renderMarkdown(content: string): string {
 
   const doc = new DOMParser().parseFromString(html, "text/html");
   const headings = extractMarkdownHeadings(content);
-  const used = new Map<string, number>();
-  [...doc.body.querySelectorAll("h1,h2,h3,h4,h5,h6")].forEach((heading, index) => {
+  const usedExtra = new Map<string, number>();
+  const taken = new Set(headings.map((heading) => heading.id));
+  let sourceIndex = 0;
+  [...doc.body.querySelectorAll("h1,h2,h3,h4,h5,h6")].forEach((heading) => {
     heading.setAttribute("dir", "auto");
-    if (headings[index]) heading.id = headings[index].id;
-    else if (!heading.id) heading.id = uniqueSlug(heading.textContent ?? "", used);
+    // H1–H6 share one outline, so an ATX heading's id matches the sidebar.
+    const source = headings[sourceIndex];
+    sourceIndex += 1;
+    if (source) {
+      heading.id = source.id;
+      return;
+    }
+    // Headings marked creates outside the line scanner (blockquote, setext).
+    const text = heading.textContent ?? "";
+    let id = uniqueSlug(text, usedExtra);
+    while (taken.has(id)) id = uniqueSlug(text, usedExtra);
+    heading.id = id;
+    taken.add(id);
   });
 
   for (const element of doc.body.querySelectorAll("p,li,blockquote,th,td")) element.setAttribute("dir", "auto");
@@ -413,7 +498,7 @@ export async function exportMarkdownToPdf(
   const direction = isPredominantlyRtl(probe.textContent ?? "") ? "rtl" : "ltr";
 
   const host = document.createElement("div");
-  host.style.cssText = `position:fixed;left:-20000px;top:0;width:${PAGE_WIDTH_PX}px;box-sizing:border-box;`;
+  host.style.cssText = `position:fixed;left:-20000px;top:0;width:${PAGE_WIDTH_PX}px;padding:${PAGE_MARGIN_PX}px;box-sizing:border-box;`;
   host.innerHTML = `<style>${pdfCss()}</style><div class="md-pdf" dir="${direction}">${content}</div>`;
   document.body.appendChild(host);
 
@@ -425,6 +510,12 @@ export async function exportMarkdownToPdf(
     let current: string[] = [];
     let used = 0;
 
+    // Margins sit outside getBoundingClientRect but still consume page height.
+    const blockHeight = (element: HTMLElement): number => {
+      const style = window.getComputedStyle(element);
+      return element.getBoundingClientRect().height + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+    };
+
     const flush = () => {
       if (current.length === 0) return;
       pages.push(current);
@@ -434,7 +525,7 @@ export async function exportMarkdownToPdf(
     const place = (html: string, height: number, force = false) => {
       // shortcut: a single block taller than one page overflows its page rather
       // than splitting; tables are the exception and are split by row below.
-      if (!force && used > 0 && used + height > pageHeight && height <= pageHeight) flush();
+      if (!force && used > 0 && used + height > pageHeight) flush();
       current.push(html);
       used += height;
     };
@@ -442,13 +533,17 @@ export async function exportMarkdownToPdf(
     const blocks = [...(body?.children ?? [])] as HTMLElement[];
     for (let index = 0; index < blocks.length; index += 1) {
       const element = blocks[index];
-      const height = element.getBoundingClientRect().height;
+      const height = blockHeight(element);
 
       if (element.tagName === "TABLE" && bodyRows(element as HTMLTableElement).length > 0) {
         const table = element as HTMLTableElement;
+        const tableMargin = parseFloat(window.getComputedStyle(table).marginBottom) || 0;
         const rows = bodyRows(table);
-        const headHeight = table.tHead?.getBoundingClientRect().height ?? 0;
+        const headHeight = (table.tHead?.getBoundingClientRect().height ?? 0) + tableMargin;
         const rowHeights = rows.map((row) => row.getBoundingClientRect().height);
+        // A table header alone at the foot of a page is worse than starting it
+        // fresh: move it down when the header plus its first row cannot fit.
+        if (used > 0 && used + headHeight + (rowHeights[0] ?? 0) > pageHeight) flush();
         const chunks = splitTablePages(table, rowHeights, headHeight, pageHeight, pageHeight - used);
         chunks.forEach((chunk, chunkIndex) => {
           if (chunkIndex > 0) flush();
@@ -461,7 +556,7 @@ export async function exportMarkdownToPdf(
       // when the block that follows cannot fit next to it.
       if (/^H[1-4]$/.test(element.tagName)) {
         const next = blocks[index + 1];
-        const nextHeight = next ? next.getBoundingClientRect().height : 0;
+        const nextHeight = next ? blockHeight(next) : 0;
         if (used > 0 && next && used + height + nextHeight > pageHeight) flush();
       }
       place(element.outerHTML, height);

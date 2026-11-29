@@ -208,6 +208,8 @@ export interface DocumentTab {
   markdown?: MarkdownDocument;
   /** Real disk path of the opened/saved file; absent until a native save picks one. */
   filePath?: string;
+  /** Changes since the last successful save; cleared by `markSaved`. */
+  dirty?: boolean;
 }
 
 export function isMarkdownTab(

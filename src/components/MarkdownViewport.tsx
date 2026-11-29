@@ -116,53 +116,6 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
     [clearMarks, focusMark],
   );
 
-  // The reader DOM is replaced on every edit; re-apply an open search to it.
-  useEffect(() => {
-    const active = searchRef.current;
-    if (active) applySearch(active.query, active.wholeWord, false);
-  }, [html, applySearch]);
-
-  useEffect(() => {
-    const onSearch = (event: Event) => {
-      const detail = (event as CustomEvent<{ query: string; wholeWord?: boolean }>).detail;
-      const query = detail?.query ?? "";
-      searchRef.current = query ? { query, wholeWord: Boolean(detail.wholeWord) } : null;
-      applySearch(query, Boolean(detail?.wholeWord));
-    };
-    const onGoto = (event: Event) => {
-      const detail = (event as CustomEvent<{ index: number }>).detail;
-      focusMark(detail?.index ?? 0);
-    };
-    const onHeading = (event: Event) => {
-      const id = (event as CustomEvent<{ id: string }>).detail?.id;
-      if (!id) return;
-      const target = articleRef.current?.querySelector<HTMLElement>(`[id="${id}"]`);
-      target?.scrollIntoView({ block: "start", behavior: "smooth" });
-    };
-    window.addEventListener("pm:md-search", onSearch);
-    window.addEventListener("pm:md-search-goto", onGoto);
-    window.addEventListener("pm:md-goto-heading", onHeading);
-    return () => {
-      window.removeEventListener("pm:md-search", onSearch);
-      window.removeEventListener("pm:md-search-goto", onGoto);
-      window.removeEventListener("pm:md-goto-heading", onHeading);
-    };
-  }, [applySearch, focusMark]);
-
-  // The editor grows with its content inside an LTR scroll host, so the
-  // scrollbar stays on the right even when the text itself is RTL.
-  useLayoutEffect(() => {
-    const node = editorRef.current;
-    if (!node) return;
-    const grow = () => {
-      node.style.height = "auto";
-      node.style.height = `${node.scrollHeight}px`;
-    };
-    grow();
-    window.addEventListener("resize", grow);
-    return () => window.removeEventListener("resize", grow);
-  }, [markdown?.content, markdown?.mode]);
-
   /** Resolves a TOC link to its heading, tolerating ZWNJ and `--` in old links. */
   const scrollToAnchor = useCallback((raw: string) => {
     const article = articleRef.current;
@@ -183,6 +136,51 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
     target.classList.add("md-anchor-focus");
     window.setTimeout(() => target.classList.remove("md-anchor-focus"), 1400);
   }, []);
+
+  // The reader DOM is replaced on every edit; re-apply an open search to it.
+  useEffect(() => {
+    const active = searchRef.current;
+    if (active) applySearch(active.query, active.wholeWord, false);
+  }, [html, applySearch]);
+
+  useEffect(() => {
+    const onSearch = (event: Event) => {
+      const detail = (event as CustomEvent<{ query: string; wholeWord?: boolean }>).detail;
+      const query = detail?.query ?? "";
+      searchRef.current = query ? { query, wholeWord: Boolean(detail.wholeWord) } : null;
+      applySearch(query, Boolean(detail?.wholeWord));
+    };
+    const onGoto = (event: Event) => {
+      const detail = (event as CustomEvent<{ index: number }>).detail;
+      focusMark(detail?.index ?? 0);
+    };
+    const onHeading = (event: Event) => {
+      const id = (event as CustomEvent<{ id: string }>).detail?.id;
+      if (id) scrollToAnchor(id);
+    };
+    window.addEventListener("pm:md-search", onSearch);
+    window.addEventListener("pm:md-search-goto", onGoto);
+    window.addEventListener("pm:md-goto-heading", onHeading);
+    return () => {
+      window.removeEventListener("pm:md-search", onSearch);
+      window.removeEventListener("pm:md-search-goto", onGoto);
+      window.removeEventListener("pm:md-goto-heading", onHeading);
+    };
+  }, [applySearch, focusMark, scrollToAnchor]);
+
+  // The editor grows with its content inside an LTR scroll host, so the
+  // scrollbar stays on the right even when the text itself is RTL.
+  useLayoutEffect(() => {
+    const node = editorRef.current;
+    if (!node) return;
+    const grow = () => {
+      node.style.height = "auto";
+      node.style.height = `${node.scrollHeight}px`;
+    };
+    grow();
+    window.addEventListener("resize", grow);
+    return () => window.removeEventListener("resize", grow);
+  }, [markdown?.content, markdown?.mode]);
 
   if (!markdown) return null;
 
@@ -209,6 +207,10 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
         }
         return;
       }
+      // A relative, mailto or file link must not replace the desktop shell.
+      event.preventDefault();
+      useUIStore.getState().setToast("Only web links and in-page headings open from here");
+      return;
     }
 
     const copy = target.closest<HTMLButtonElement>(".md-copy");

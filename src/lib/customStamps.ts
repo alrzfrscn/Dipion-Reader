@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { stampById, userStamps } from "./data";
+import { readStorage, writeStorage } from "./safeStorage";
 
 /** A snapshot or converted selection saved as a reusable raster stamp. */
 export interface CustomStamp {
@@ -37,9 +38,8 @@ function validStamps(stamps: unknown[]): CustomStamp[] {
 }
 
 function readLibrary(): StampLibrary {
-  if (typeof localStorage === "undefined") return { updatedAt: EPOCH, stamps: [] };
   try {
-    const parsed = JSON.parse(localStorage.getItem(KEY) ?? "null") as unknown;
+    const parsed = JSON.parse(readStorage(KEY) ?? "null") as unknown;
     // Files written before the envelope are a bare array.
     if (Array.isArray(parsed)) return { updatedAt: EPOCH, stamps: validStamps(parsed) };
     if (parsed && typeof parsed === "object" && Array.isArray((parsed as StampLibrary).stamps)) {
@@ -151,12 +151,7 @@ export async function loadMirroredStamps(): Promise<StampLibrary | null> {
 }
 
 function persist(library: StampLibrary): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(library));
-  } catch {
-    // Quota exceeded: the stamp stays usable for this session.
-  }
+  writeStorage(KEY, JSON.stringify(library));
 }
 
 interface CustomStampState {

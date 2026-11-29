@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { MeasureUnit } from "./measure";
+import { readStorage, writeStorage } from "./safeStorage";
 
 export type SnapshotDpi = 72 | 150 | 300;
 
@@ -17,9 +18,8 @@ const PREFS_KEY = "pm.prefs";
 const DEFAULTS: Prefs = { scratchOut: false, measureUnit: "mm", snapshotDpi: 150, touchDrawEnabled: false };
 
 function readPrefs(): Prefs {
-  if (typeof localStorage === "undefined") return DEFAULTS;
   try {
-    return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>) };
+    return { ...DEFAULTS, ...(JSON.parse(readStorage(PREFS_KEY) ?? "{}") as Partial<Prefs>) };
   } catch {
     return DEFAULTS;
   }
@@ -41,12 +41,12 @@ export const usePrefsStore = create<PrefState>((set, get) => ({
       snapshotDpi: next.snapshotDpi,
       touchDrawEnabled: next.touchDrawEnabled,
     };
-    if (typeof localStorage !== "undefined") localStorage.setItem(PREFS_KEY, JSON.stringify(value));
+    writeStorage(PREFS_KEY, JSON.stringify(value));
     set(patch);
   },
   replace: (prefs) => {
     const value: Prefs = { ...DEFAULTS, ...prefs };
-    if (typeof localStorage !== "undefined") localStorage.setItem(PREFS_KEY, JSON.stringify(value));
+    writeStorage(PREFS_KEY, JSON.stringify(value));
     set(value);
   },
 }));
