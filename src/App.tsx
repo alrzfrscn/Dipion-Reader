@@ -618,7 +618,7 @@ export default function App() {
                   })();
                 }}
               >
-                Discard and close
+                Close without saving
               </button>
             </div>
           </div>

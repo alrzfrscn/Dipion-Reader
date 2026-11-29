@@ -61,6 +61,12 @@ describe("renderMarkdown", () => {
     expect(html).toContain("$not math$");
   });
 
+  it("keeps currency amounts as prose instead of inline math", () => {
+    const html = renderMarkdown("Costs $5 and $2 today");
+    expect(html).not.toContain('class="katex"');
+    expect(renderMarkdown("$x_1 + x_2$")).toContain('class="katex"');
+  });
+
   it("protects formula internals from Markdown emphasis and leaves code alone", () => {
     const html = renderMarkdown("Value $a_b * c$ and escaped \\$5.\n\n```\n$x$\n```\n");
     expect(html).toContain('class="katex"');
