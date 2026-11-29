@@ -1228,6 +1228,9 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const edit = textEdit;
     if (!edit) return;
     setTextEdit(null);
+    // The editor can outlive a scroll to another page; a commit always lands
+    // on the page the editor was opened for.
+    if (useDocStore.getState().page !== pageIndex + 1) useDocStore.setState({ page: pageIndex + 1 });
     const draftValue = { ...edit.draft, text };
     if (!text.trim()) {
       if (!edit.isNew) useAnnotationStore.getState().update([draftValue.id], { text: "" });
@@ -1265,6 +1268,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const current = formulaEdit;
     if (!current) return;
     setFormulaEdit(null);
+    // Same as commitText: never write the formula to whichever page is on screen.
+    if (useDocStore.getState().page !== pageIndex + 1) useDocStore.setState({ page: pageIndex + 1 });
     const base: FormulaAnnotation = {
       ...current.annotation,
       latex: draftValue.latex,

@@ -336,7 +336,7 @@ fn main() {
             }
             // `argv` starts with the executable; relative files come from the
             // second launch's working directory, not this process's.
-            if let Some(file) = find_startup_pdf_in(&argv[1..], Some(Path::new(&cwd))) {
+            if let Some(file) = find_startup_pdf_in(argv.get(1..).unwrap_or(&[]), Some(Path::new(&cwd))) {
                 match app.get_webview_window("main") {
                     Some(window) => {
                         let _ = window.emit("pm:open-native-file", file);

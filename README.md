@@ -13,7 +13,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # type-check + production bundle in dist/
 npm run preview    # serve dist/ on http://localhost:4173
-npm test           # 220 unit tests
+npm test           # 224 unit tests
 ```
 
 Requires Node 20+ (developed on Node 26, Windows 11).
@@ -250,10 +250,10 @@ Version 1 backups (tabs only) still import; missing stores are left untouched.
 | Check | Command | Result |
 |---|---|---|
 | Type-check | `npx tsc -b` | clean |
-| Unit tests | `npm test` | 23 files, 220 tests passing |
-| Production build | `npm run build` | clean, no warnings, 1.01 s |
+| Unit tests | `npm test` | 23 files, 224 tests passing |
+| Production build | `npm run build` | clean, no warnings, 1.22 s |
 | Tauri shell | `cargo check` (in `src-tauri`) | `Finished dev profile` |
-| Rust unit tests | `cargo test` (in `src-tauri`) | 3 tests passing |
+| Rust unit tests | `cargo test` (in `src-tauri`) | 4 tests passing |
 | Headless E2E | Chromium via Playwright | 28/28 checks, 0 console/page errors |
 
 The E2E pass covers: PWA manifest, drawing ink, selection → save as stamp, stamp-tool switch, v2 backup export, backup import restoring stamps/scales/shortcuts/preferences/theme, `Ctrl+P` firing print, `@media print` hiding the chrome, `?new=Letter+Landscape&fullscreen=1` boot, and `?print=1`.

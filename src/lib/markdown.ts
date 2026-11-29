@@ -223,7 +223,9 @@ function extractMathFromMarkdown(markdown: string): { content: string; formulas:
         const close = findInlineMathEnd(markdown, index + 1);
         if (close !== -1) {
           const tex = markdown.slice(index + 1, close);
-          if (tex.trim()) {
+          // `$5 and $2` is prose, not math: an inline formula never starts or
+          // ends with whitespace.
+          if (tex.trim().length > 0 && !/^\s/.test(tex) && !/\s$/.test(tex)) {
             push(tex, false);
             index = close + 1;
             lineStart = false;

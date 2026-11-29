@@ -172,11 +172,11 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
             </span>
           ) : (
             <span
-              className="block"
+              className="absolute left-1/2 top-1/2 block"
               style={{
                 width: naturalWidth,
                 height: naturalHeight,
-                transform: `rotate(${page.rotation}deg) scale(${fit})`,
+                transform: `translate(-50%, -50%) rotate(${page.rotation}deg) scale(${fit})`,
                 transformOrigin: "center",
               }}
             >
@@ -185,9 +185,9 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
           )
         ) : (
           <span
+            className="absolute left-1/2 top-1/2 block"
             style={{
-              display: "block",
-              transform: `rotate(${page.rotation}deg) scale(${fit})`,
+              transform: `translate(-50%, -50%) rotate(${page.rotation}deg) scale(${fit})`,
               transformOrigin: "center",
             }}
           >
