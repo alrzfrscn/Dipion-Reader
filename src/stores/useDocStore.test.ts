@@ -181,7 +181,41 @@ describe("page reordering", () => {
   });
 });
 
+describe("duplicating a tab", () => {
+  it("drops the original file path so Ctrl+S cannot overwrite it", () => {
+    const source: DocumentTab = { ...tabWith([page("p1")]), filePath: "C:\\docs\\original.pdf" };
+    useDocStore.setState({ tabs: [source], activeId: source.id, page: 1, history: {}, lastClosedTab: null });
+
+    useDocStore.getState().duplicateTab(source.id);
+
+    const state = useDocStore.getState();
+    const copy = state.tabs.find((tab) => tab.id === state.activeId);
+    expect(copy?.title).toBe("Bookmarks copy");
+    expect(copy?.filePath).toBeUndefined();
+    expect(source.filePath).toBe("C:\\docs\\original.pdf");
+  });
+});
+
 describe("workspace restore", () => {
+  it("accepts an empty workspace without an active tab", () => {
+    useDocStore.setState({
+      tabs: [tabWith([page("p1")])],
+      activeId: "doc-bookmarks",
+      page: 2,
+      history: {},
+      lastClosedTab: null,
+    });
+
+    expect(() => useDocStore.getState().restore([], "")).not.toThrow();
+
+    const state = useDocStore.getState();
+    expect(state.tabs).toEqual([]);
+    expect(state.activeId).toBe("");
+    expect(state.page).toBe(1);
+    expect(state.fitMode).toBeNull();
+    expect(state.zoom).toBe(1);
+  });
+
   it("starts a clean history instead of keeping undo entries for dead pages", () => {
     const previous: DocumentTab = {
       id: "doc-previous",

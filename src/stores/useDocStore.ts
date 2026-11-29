@@ -244,8 +244,10 @@ export const useDocStore = create<DocState>((set, get) => ({
           })),
         }
       : null;
+    // A duplicate is a new document: Ctrl+S on it must never overwrite the original file.
+    const { filePath: _discardedPath, ...sourceWithoutPath } = source;
     const tab: DocumentTab = {
-      ...source,
+      ...sourceWithoutPath,
       id: makeId("doc"),
       title: `${source.title} copy`,
       pages: pdf ? pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url: pdf.url } } : page)) : pages,
@@ -692,10 +694,10 @@ export const useDocStore = create<DocState>((set, get) => ({
     const activeTab = restored.find((tab) => tab.id === activeId) ?? restored[0];
     set({
       tabs: restored,
-      activeId: activeTab.id,
+      activeId: activeTab?.id ?? "",
       page: 1,
-      fitMode: isMarkdownTab(activeTab) ? null : "page",
-      zoom: isMarkdownTab(activeTab) ? 1 : 0.8,
+      fitMode: !activeTab || isMarkdownTab(activeTab) ? null : "page",
+      zoom: !activeTab || isMarkdownTab(activeTab) ? 1 : 0.8,
       history: {},
       lastClosedTab: null,
       lastError: null,

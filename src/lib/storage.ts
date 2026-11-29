@@ -135,6 +135,8 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
     }
   }
   const meta: WorkspaceMeta = { version: 2, savedAt: new Date().toISOString(), activeId, tabIds };
+  const prunedTabs: string[] = [];
+  const prunedBlobs: string[] = [];
   const ok = await new Promise<boolean>((resolve) => {
     const transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
     const tabStore = transaction.objectStore(STORE_NAME);
@@ -146,7 +148,7 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
       for (const key of tabKeys.result) {
         if (typeof key === "string" && key !== KEY && !tabIds.includes(key)) {
           tabStore.delete(key);
-          savedTabRefs.delete(key);
+          prunedTabs.push(key);
         }
       }
     };
@@ -160,7 +162,7 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
       for (const key of blobKeys.result) {
         if (typeof key === "string" && !tabIds.includes(key)) {
           blobStore.delete(key);
-          savedBlobs.delete(key);
+          prunedBlobs.push(key);
         }
       }
     };
@@ -172,6 +174,8 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
   if (ok) {
     for (const tab of tabs) savedTabRefs.set(tab.id, tab);
     for (const [id, bytes] of blobs) savedBlobs.set(id, bytes);
+    for (const key of prunedTabs) savedTabRefs.delete(key);
+    for (const key of prunedBlobs) savedBlobs.delete(key);
   }
   return ok;
 }
@@ -207,8 +211,8 @@ async function attachPdfBytes(db: IDBDatabase, tabs: DocumentTab[]): Promise<Doc
 export async function loadWorkspace(): Promise<SavedWorkspaceRecord | null> {
   const db = await openDb();
   if (!db) return null;
-  const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
-  const meta = await requestValue<WorkspaceMeta | SavedWorkspaceRecord>(store, KEY);
+  const metaTx = db.transaction(STORE_NAME, "readonly");
+  const meta = await requestValue<WorkspaceMeta | SavedWorkspaceRecord>(metaTx.objectStore(STORE_NAME), KEY);
   if (!meta) {
     db.close();
     return null;
@@ -218,13 +222,17 @@ export async function loadWorkspace(): Promise<SavedWorkspaceRecord | null> {
     // A workspace written before per-tab records.
     tabs = meta.tabs;
   } else {
-    tabs = [];
-    for (const id of (meta as WorkspaceMeta).tabIds) {
-      const tab = await requestValue<DocumentTab>(store, id);
-      if (tab) tabs.push(tab);
+    const ids = Array.isArray((meta as WorkspaceMeta).tabIds) ? (meta as WorkspaceMeta).tabIds : [];
+    if (ids.length === 0) {
+      db.close();
+      return { version: meta.version, savedAt: meta.savedAt, activeId: "", tabs: [] };
     }
+    // Issue every get in one turn: an IndexedDB transaction dies across awaits.
+    const tabStore = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+    const fetched = await Promise.all(ids.map((id) => requestValue<DocumentTab>(tabStore, id)));
+    tabs = fetched.filter((tab): tab is DocumentTab => Boolean(tab));
   }
-  const withBytes = await attachPdfBytes(db, tabs);
+  const withBytes = tabs.length > 0 ? await attachPdfBytes(db, tabs) : tabs;
   db.close();
   if (withBytes.length === 0) return null;
   for (const tab of withBytes) savedTabRefs.set(tab.id, tab);

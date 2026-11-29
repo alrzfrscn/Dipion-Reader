@@ -966,6 +966,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     if (current.kind === "move") {
       const dx = point[0] - current.last[0];
       const dy = point[1] - current.last[1];
+      if (Math.hypot(dx, dy) <= 0.01 || locked) return;
       if (!current.pushed) {
         useDocStore.getState().pushHistory(tabId);
         current.pushed = true;
@@ -1095,16 +1096,17 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   };
 
   const onHandleDown = (handle: HandleId, event: React.PointerEvent) => {
-    if (!bounds || chosen.length === 0) return;
+    if (!bounds || chosen.length === 0 || locked) return;
     const point = toMm(event.clientX, event.clientY);
     const svg = svgRef.current;
     svg?.setPointerCapture(event.pointerId);
+    const initial = structuredClone(chosen.filter((annotation) => !annotation.locked));
     if (handle === "rotate") {
       const center: Pt = [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
       const angle = (Math.atan2(point[1] - center[1], point[0] - center[0]) * 180) / Math.PI;
-      interaction.current = { kind: "rotate", center, startAngle: angle, initial: structuredClone(chosen), pushed: false };
+      interaction.current = { kind: "rotate", center, startAngle: angle, initial, pushed: false };
     } else {
-      interaction.current = { kind: "scale", handle, box: bounds, initial: structuredClone(chosen), pushed: false };
+      interaction.current = { kind: "scale", handle, box: bounds, initial, pushed: false };
     }
   };
 
@@ -1128,6 +1130,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   };
 
   const onAction = (action: SelectionAction) => {
+    const lockedActions: SelectionAction[] = ["delete", "front", "back", "rotate", "flip-h", "flip-v"];
+    if (locked && lockedActions.includes(action)) return;
     const store = useAnnotationStore.getState();
     const center: Pt = bounds ? [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2] : [0, 0];
     if (action === "style") useUIStore.getState().openToolPopover();
@@ -1468,8 +1472,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         {
           label: "Clear Page Annotations",
           icon: Eraser,
-          disabled: page.annotations.length === 0,
-          onSelect: () => state.mutate(() => []),
+          disabled: page.annotations.every((annotation) => annotation.locked),
+          onSelect: () => state.mutate((list) => list.filter((annotation) => annotation.locked)),
         },
         "divider",
         { label: "Fit to Page", icon: Scan, onSelect: () => doc.setFit("page") },
@@ -1524,8 +1528,15 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           const point = toMm(event.clientX, event.clientY);
           const hit = [...page.annotations]
             .reverse()
-            .find((annotation) => !annotation.hidden && (annotation.type === "text" || annotation.type === "formula") && hitTest(annotation, point));
+            .find(
+              (annotation) =>
+                !annotation.hidden &&
+                !annotation.locked &&
+                (annotation.type === "text" || annotation.type === "formula") &&
+                hitTest(annotation, point),
+            );
           if (!hit) return;
+          event.stopPropagation();
           if (hit.type === "text") setTextEdit({ draft: hit, isNew: false });
           else if (hit.type === "formula") setFormulaEdit({ annotation: hit, anchor: { x: event.clientX, y: event.clientY } });
         }}

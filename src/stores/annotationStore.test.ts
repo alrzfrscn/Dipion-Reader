@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { PenAnnotation, ShapeAnnotation, ShapeType } from "../lib/annotationTypes";
 import { annotationBounds } from "../lib/annotationGeometry";
-import { useAnnotationStore, selectionForAnnotation } from "./useAnnotationStore";
+import { useAnnotationStore, applySelectionTransform, selectionForAnnotation } from "./useAnnotationStore";
 import { newPage, useDocStore } from "./useDocStore";
 import type { DocumentTab } from "../lib/types";
 
@@ -57,6 +57,11 @@ function annotations() {
   const state = useDocStore.getState();
   const tab = state.tabs.find((item) => item.id === state.activeId);
   return tab?.pages[state.page - 1].annotations ?? [];
+}
+
+function startOf(id: string): [number, number] {
+  const annotation = annotations().find((item) => item.id === id);
+  return annotation?.type === "shape" ? annotation.start : [-1, -1];
 }
 
 describe("annotation store", () => {
@@ -194,5 +199,73 @@ describe("annotation store", () => {
     expect(copies[0].groupId).toBeTruthy();
     expect(copies[0].groupId).toBe(copies[1].groupId);
     expect(copies[0].groupId).not.toBe(original);
+  });
+
+  it("transforms only selected unlocked annotations", () => {
+    useAnnotationStore.getState().addMany([
+      shape("a1", 10, 10),
+      { ...shape("a2", 40, 40), locked: true },
+      shape("a3", 70, 70),
+    ]);
+    useAnnotationStore.getState().select(["a1", "a2"]);
+
+    applySelectionTransform("translate", { dx: 5, dy: 7 });
+    expect(startOf("a1")).toEqual([15, 17]);
+    expect(startOf("a2")).toEqual([40, 40]);
+    expect(startOf("a3")).toEqual([70, 70]);
+
+    applySelectionTransform("rotate", { origin: [0, 0], degrees: 90 });
+    expect(startOf("a1")).not.toEqual([15, 17]);
+    expect(startOf("a2")).toEqual([40, 40]);
+    expect(startOf("a3")).toEqual([70, 70]);
+
+    applySelectionTransform("flip", { origin: [0, 0], axis: "h" });
+    const [flippedX, flippedY] = startOf("a1");
+    expect(flippedX).toBeCloseTo(17);
+    expect(flippedY).toBeCloseTo(15);
+    expect(startOf("a2")).toEqual([40, 40]);
+    expect(startOf("a3")).toEqual([70, 70]);
+
+    useAnnotationStore.getState().transform((annotation) => ({ ...annotation, opacity: 0.5 }));
+    const [first, second, third] = annotations();
+    expect(first.opacity).toBe(0.5);
+    expect(second.opacity).toBe(1);
+    expect(third.opacity).toBe(1);
+  });
+
+  it("ignores style updates on locked annotations but still unlocks them", () => {
+    useAnnotationStore.getState().addMany([shape("a1"), { ...shape("a2"), locked: true }]);
+    useAnnotationStore.getState().update(["a1", "a2"], { opacity: 0.5 });
+    expect(annotations().find((annotation) => annotation.id === "a1")?.opacity).toBe(0.5);
+    expect(annotations().find((annotation) => annotation.id === "a2")?.opacity).toBe(1);
+
+    useAnnotationStore.getState().update(["a2"], { locked: false });
+    useAnnotationStore.getState().update(["a2"], { opacity: 0.5 });
+    expect(annotations().find((annotation) => annotation.id === "a2")?.opacity).toBe(0.5);
+  });
+
+  it("keeps locked annotations through nudge, align, z-order and delete", () => {
+    useAnnotationStore.getState().addMany([
+      shape("a1", 10, 10),
+      { ...shape("a2", 40, 40), locked: true },
+      shape("a3", 70, 70),
+    ]);
+    useAnnotationStore.getState().select(["a1", "a2", "a3"]);
+
+    useAnnotationStore.getState().nudge(2, 3);
+    expect(startOf("a2")).toEqual([40, 40]);
+
+    useAnnotationStore.getState().align("left");
+    expect(startOf("a2")).toEqual([40, 40]);
+
+    useAnnotationStore.getState().bringToFront();
+    expect(annotations().map((annotation) => annotation.id)).toEqual(["a2", "a1", "a3"]);
+
+    useAnnotationStore.getState().sendToBack();
+    expect(annotations().map((annotation) => annotation.id)).toEqual(["a1", "a3", "a2"]);
+
+    useAnnotationStore.getState().deleteSelection();
+    expect(annotations().map((annotation) => annotation.id)).toEqual(["a2"]);
+    expect(useAnnotationStore.getState().selection).toEqual(["a2"]);
   });
 });

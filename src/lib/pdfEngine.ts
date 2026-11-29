@@ -36,6 +36,7 @@ import type { LineStyleName } from "./types";
 export const PT_PER_MM = 72 / 25.4;
 export const SIDECAR_KEY = "PDFMasterAnnotations";
 const SIDECAR_PREFIX = "pm1:";
+const STAMP_URL_PREFIXES = ["data:image/", "blob:", "/assets/"];
 
 export interface PdfOutlineEntry {
   title: string;
@@ -267,7 +268,16 @@ export function decodeSidecar(value: string): SerializedDocument | null {
   try {
     const json = new TextDecoder().decode(base64ToBytes(value.slice(SIDECAR_PREFIX.length)));
     const parsed = JSON.parse(json) as SerializedDocument;
-    return (parsed.version === 1 || parsed.version === 2) && Array.isArray(parsed.pages) ? parsed : null;
+    if (!((parsed.version === 1 || parsed.version === 2) && Array.isArray(parsed.pages))) return null;
+    // A sidecar may come from an untrusted PDF; stamps may only point at local images.
+    for (const page of parsed.pages) {
+      for (const annotation of page.annotations) {
+        if (annotation.type !== "stamp") continue;
+        const imageUrl = annotation.imageUrl;
+        if (imageUrl && !STAMP_URL_PREFIXES.some((prefix) => imageUrl.startsWith(prefix))) delete annotation.imageUrl;
+      }
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -397,8 +407,6 @@ function rotatedLowerLeft(
   const center: Pt = [box.xMm + box.widthMm / 2, box.yMm + box.heightMm / 2];
   return toPdfPoint(rotateMm([box.xMm, box.yMm + box.heightMm], center, rotation), heightMm);
 }
-
-const STAMP_URL_PREFIXES = ["data:image/", "blob:", "/assets/"];
 
 /** An annotation keeps no copy when its library stamp still resolves. */
 function stampImageUrl(annotation: Extract<Annotation, { type: "stamp" }>): string | undefined {
@@ -666,12 +674,12 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
 }
 
 async function formulaImage(context: DrawContext, annotation: FormulaAnnotation): Promise<PDFImage | null> {
-  const key = `${annotation.latex}::${annotation.fontSizePt}`;
+  const key = `${annotation.latex}::${annotation.fontSizePt}::${annotation.color}::${Math.round(annotation.widthMm * 10)}x${Math.round(annotation.heightMm * 10)}`;
   let pending = context.formulas.get(key);
   if (!pending) {
     const widthPx = Math.max(48, Math.ceil(annotation.widthMm * 8));
     const heightPx = Math.max(24, Math.ceil(annotation.heightMm * 8));
-    const fontSizePx = Math.max(8, annotation.fontSizePt * 2);
+    const fontSizePx = Math.max(8, annotation.fontSizePt * PT_TO_MM * 8);
     pending = latexToPng(annotation.latex, fontSizePx, widthPx, heightPx, annotation.color).then((raster) =>
       raster ? context.pdf.embedPng(raster.dataUrl) : null,
     );

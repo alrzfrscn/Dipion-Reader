@@ -1,5 +1,5 @@
 import type { TextAnnotation } from "../../lib/annotationTypes";
-import { layoutText, measureTextWidthMm, PT_TO_MM, TEXT_PADDING_MM, textFontCss } from "../../lib/textLayout";
+import { layoutText, measureTextWidthMm, PT_TO_MM, TEXT_PADDING_MM, textFontFamily } from "../../lib/textLayout";
 
 /** Vector text box: shared by the canvas and (mirrored in pdf-lib) the export. */
 export function TextView({ annotation }: { annotation: TextAnnotation }) {
@@ -51,8 +51,10 @@ export function TextView({ annotation }: { annotation: TextAnnotation }) {
               x={x}
               y={baseline}
               fontSize={size}
+              fontWeight={annotation.bold ? 700 : 400}
+              fontStyle={annotation.italic ? "italic" : "normal"}
               fill={annotation.textColor}
-              style={{ fontFamily: textFontCss(annotation.fontFamily, annotation.bold, annotation.italic), whiteSpace: "pre" }}
+              style={{ fontFamily: textFontFamily(annotation.fontFamily), whiteSpace: "pre" }}
             >
               {line.text}
             </text>

@@ -45,7 +45,7 @@ export function FormulaView({ annotation }: { annotation: FormulaAnnotation }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            fontSize: `${fontSizeMm}mm`,
+            fontSize: `${fontSizeMm}px`,
             color: annotation.color,
             lineHeight: 1.15,
           }}

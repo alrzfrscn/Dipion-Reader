@@ -159,7 +159,7 @@ function EraserPanel({ count }: { count: number }) {
         type="button"
         className="chip h-7 justify-center"
         disabled={count === 0}
-        onClick={() => useAnnotationStore.getState().mutate(() => [])}
+        onClick={() => useAnnotationStore.getState().mutate((list) => list.filter((annotation) => annotation.locked))}
       >
         <Trash2 size={12} /> Clear all
       </button>

@@ -174,6 +174,37 @@ describe("PDF engine", () => {
     expect(decoded?.pages[0].annotations[0]).toMatchObject({ id: "shape-1", shapeType: "rectangle" });
   });
 
+  it("drops a remote stamp image URL from the sidecar", () => {
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 0 as const,
+      widthMm: 210,
+      heightMm: 297,
+    };
+    const remote = decodeSidecar(
+      encodeSidecar({
+        version: 2,
+        title: "Remote",
+        savedAt: new Date().toISOString(),
+        pages: [{ ...page, annotations: [{ ...stamp, imageUrl: "https://evil.example/x.png" }] }],
+      }),
+    );
+    const annotation = remote?.pages[0].annotations[0];
+    expect(annotation).toMatchObject({ id: "stamp-1", stampId: "test" });
+    expect(annotation).not.toHaveProperty("imageUrl");
+
+    const local = decodeSidecar(
+      encodeSidecar({
+        version: 2,
+        title: "Local",
+        savedAt: new Date().toISOString(),
+        pages: [{ ...page, annotations: [stamp] }],
+      }),
+    );
+    expect(local?.pages[0].annotations[0]).toMatchObject({ imageUrl: PNG });
+  });
+
   it("exports a vector PDF with an editable sidecar", async () => {
     const bytes = await exportPdf(input("editable"));
     const pdf = await PDFDocument.load(bytes);
