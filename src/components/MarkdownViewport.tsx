@@ -219,7 +219,7 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
       if (pre) {
         void navigator.clipboard?.writeText(pre.textContent ?? "");
         const label = copy.querySelector("span") ?? copy;
-        label.textContent = "Copied!";
+        label.textContent = "Copied";
         window.setTimeout(() => {
           label.textContent = "Copy";
         }, 1200);

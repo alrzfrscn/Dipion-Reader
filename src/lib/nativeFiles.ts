@@ -8,6 +8,7 @@ export interface NativeFile {
 
 interface TauriInternals {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+  transformCallback?: (callback: (event: { payload: NativeFile }) => void) => number;
 }
 
 function bridge(): TauriInternals | undefined {
@@ -57,4 +58,31 @@ export async function nativePickSaveFile(defaultName: string, kind: "pdf" | "mar
 /** Overwrites `path` through a temp sibling, never exposing a half-written PDF. */
 export async function nativeWriteFile(path: string, bytes: Uint8Array): Promise<number> {
   return call<number>("write_file_atomic", { path, base64: bytesToBase64(bytes) });
+}
+
+/**
+ * A file handed over by a second desktop launch. Returns an unlisten function,
+ * or a no-op outside the shell.
+ */
+export async function nativeOpenFileListener(handler: (file: NativeFile) => void): Promise<() => void> {
+  const internals = bridge();
+  const invoke = internals?.invoke;
+  const transformCallback = internals?.transformCallback;
+  if (!invoke || !transformCallback) return () => {};
+  const id = transformCallback((event) => {
+    if (event?.payload?.base64) handler(event.payload);
+  });
+  let eventId: number;
+  try {
+    eventId = (await invoke("plugin:event|listen", {
+      event: "pm:open-native-file",
+      target: { kind: "WebviewWindow", label: "main" },
+      handler: id,
+    })) as number;
+  } catch {
+    return () => {};
+  }
+  return () => {
+    void invoke("plugin:event|unlisten", { event: "pm:open-native-file", eventId }).catch(() => {});
+  };
 }

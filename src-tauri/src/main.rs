@@ -4,10 +4,11 @@ use base64::Engine;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use tauri::{Emitter, Manager};
 
 /// One file the frontend opened or saved, with the real path so Ctrl+S can
 /// overwrite that file instead of asking again.
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 struct NativeFile {
     path: String,
     name: String,
@@ -304,6 +305,17 @@ fn main() {
     }
 
     tauri::Builder::default()
+        // Must be the first plugin: a second launch focuses the running window
+        // and hands it the file instead of starting another copy.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Some(file) = find_startup_pdf(&argv) {
+                let _ = app.emit("pm:open-native-file", file);
+            }
+        }))
         .invoke_handler(tauri::generate_handler![
             get_startup_pdf,
             get_boot_query,

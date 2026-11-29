@@ -25,7 +25,8 @@ export function StampLibrary() {
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.01em]">Stamp library</h2>
             <p className="mt-0.5 text-[11px] text-muted">
-              {stamps.length} factory stamps · {userStamps.length} stamps from your PDF Annotator Tools folder
+              {stamps.length} built-in stamps
+              {userStamps.length > 0 ? ` · ${userStamps.length} imported stamps` : ""}
             </p>
           </div>
           <button type="button" className="icon-btn" aria-label="Close stamp library" onClick={() => setLibraryOpen(false)}>

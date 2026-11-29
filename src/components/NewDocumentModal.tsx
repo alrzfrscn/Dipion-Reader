@@ -145,8 +145,7 @@ export function NewDocumentModal() {
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.01em]">New document</h2>
             <p className="mt-0.5 text-[11px] text-muted">
-              {paperTemplates.length} parametric paper recipes migrated from PAStyleTemplates.xml — every line is drawn as
-              vector, not bitmap.
+              {paperTemplates.length} parametric vector paper styles.
             </p>
           </div>
           <button type="button" className="icon-btn" aria-label="Close" onClick={close}>

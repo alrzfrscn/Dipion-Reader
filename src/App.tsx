@@ -17,9 +17,9 @@ import { parseBootArgs, resolvePaperTarget } from "./lib/bootArgs";
 import { paperTemplates } from "./lib/data";
 import { loadMirroredStamps, useCustomStampStore } from "./lib/customStamps";
 import { readImageFile } from "./lib/raster";
-import { nativeBootQuery, nativeStartupFile } from "./lib/nativeFiles";
+import { nativeBootQuery, nativeOpenFileListener, nativeStartupFile, type NativeFile } from "./lib/nativeFiles";
 import { openDocumentFile, pickAndOpenDocuments } from "./lib/openFiles";
-import { printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
+import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
 import { base64ToBytes } from "./lib/base64";
@@ -66,19 +66,24 @@ const DOCUMENT_ACTIONS = new Set([
 ]);
 
 /**
- * A `.pdf` opened from Windows Explorer reaches the Rust shell as a positional
- * argument; it reads the file once and this bridge turns it into a tab that
- * keeps the real path, so Ctrl+S overwrites that file instead of asking again.
+ * A `.pdf`/`.md` opened from Windows Explorer reaches the Rust shell as a
+ * positional argument; the shell reads it once and this bridge turns it into a
+ * tab that keeps the real path, so Ctrl+S overwrites that file instead of
+ * asking again. A second desktop launch hands its file over the same way.
  */
-async function openStartupPdf(): Promise<void> {
-  const pdf = await nativeStartupFile();
-  if (!pdf?.base64) return;
-  const bytes = base64ToBytes(pdf.base64);
-  if (/\.(md|markdown)$/i.test(pdf.name)) {
-    useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), pdf.name, pdf.path);
+async function openNativeFile(file: NativeFile): Promise<void> {
+  if (!file.base64) return;
+  const bytes = base64ToBytes(file.base64);
+  if (/\.(md|markdown)$/i.test(file.name)) {
+    useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), file.name, file.path);
     return;
   }
-  await useDocStore.getState().openPdfBytes(bytes, pdf.name, pdf.path);
+  await useDocStore.getState().openPdfBytes(bytes, file.name, file.path);
+}
+
+async function openStartupPdf(): Promise<void> {
+  const file = await nativeStartupFile();
+  if (file) await openNativeFile(file);
 }
 
 /** `--new` / `--print` / `--fullscreen` from the shell, or the URL query in a browser. */
@@ -189,12 +194,30 @@ export default function App() {
   // Closing with unsaved changes asks the browser/shell to confirm first.
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      // Pending autosaves flush even when the window closes without a prompt.
+      void flushAutosave();
       if (!useDocStore.getState().tabs.some((tab) => tab.dirty)) return;
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  // A second desktop launch opens its file here instead of a second process.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let cancelled = false;
+    void nativeOpenFileListener((file) => {
+      void openNativeFile(file).catch(() => useUIStore.getState().setToast("That file could not be opened"));
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
   }, []);
 
   useEffect(() => {

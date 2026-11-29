@@ -69,7 +69,8 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
 
   const customIds = useMemo(() => new Set(customStamps.map((stamp) => stamp.id)), [customStamps]);
 
-  const items = useMemo(() => {    const needle = query.trim().toLowerCase();
+  const items = useMemo(() => {
+    const needle = query.trim().toLowerCase();
     const source =
       group === "user"
         ? USER_ITEMS
@@ -149,9 +150,11 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
         <button type="button" className="chip" aria-pressed={group === "custom"} onClick={() => setGroup("custom")}>
           Custom <span className="opacity-60">{customStamps.length}</span>
         </button>
-        <button type="button" className="chip" aria-pressed={group === "user"} onClick={() => setGroup("user")}>
-          My stamps <span className="opacity-60">{userStamps.length}</span>
-        </button>
+        {userStamps.length > 0 && (
+          <button type="button" className="chip" aria-pressed={group === "user"} onClick={() => setGroup("user")}>
+            My stamps <span className="opacity-60">{userStamps.length}</span>
+          </button>
+        )}
         {groups.map((entry) => (
           <button
             key={entry.slug}
@@ -244,8 +247,9 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
 
       {library && (
         <p className="text-[10.5px] leading-relaxed text-muted">
-          {stamps.length} factory stamps migrated · 3 recipes have no recoverable bitmap and keep their vector ink for
-          Phase 3 · {userStamps.length} from your Tools folder · {customStamps.length} saved from snapshots.
+          {stamps.length} built-in stamps
+          {userStamps.length > 0 ? ` · ${userStamps.length} imported stamps` : ""} · {customStamps.length} saved from
+          snapshots.
         </p>
       )}
     </div>
