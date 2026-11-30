@@ -4,8 +4,8 @@ import { stampById, userStampById } from "../lib/stampCatalog";
 import { resolveStamp } from "../lib/customStamps";
 import { PX_PER_MM } from "../lib/paper";
 import { pageSizeMm, pageTemplate } from "../lib/pageUtils";
-import { renderPdfPage, cancelPdfRender, cleanupPdfPageIfIdle } from "../lib/pdfEngine";
-import { captureRegion } from "../lib/raster";
+import { renderPdfPage, cancelPdfRender, cleanupPdfPageIfIdle, exportInputFromTab, exportPdf, releasePdfDocument } from "../lib/pdfEngine";
+import { downloadUrl } from "../lib/download";
 import { SHAPE_LABEL, type Annotation } from "../lib/annotationTypes";
 import type { DocumentPage, DocumentTab } from "../lib/types";
 import { isMarkdownTab } from "../lib/types";
@@ -40,30 +40,32 @@ function EmptyState({ Icon, title, body }: { Icon: typeof FileText; title: strin
 }
 
 async function exportPagePng(tab: DocumentTab, index: number): Promise<void> {
-  const doc = useDocStore.getState();
-  const page = doc.tabs.find((item) => item.id === tab.id)?.pages[index];
+  const page = useDocStore.getState().tabs.find((item) => item.id === tab.id)?.pages[index];
   if (!page) return;
-  // A page that is not on screen has no DOM to capture, so navigate to it first.
-  doc.setPage(index + 1);
-  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  const element = document.querySelector<HTMLElement>(`[data-page-index="${index}"] .page-paper`);
   const size = pageSizeMm(tab, page);
-  const image = await captureRegion(element, { x: 0, y: 0, width: size.widthMm, height: size.heightMm }, 200, {
-    pageWidthMm: size.widthMm,
-    pageHeightMm: size.heightMm,
-    pdfPage: page.pdf,
-    renderPage: renderPdfPage,
-  });
-  if (!image) {
-    useUIStore.getState().setToast("That page could not be captured");
-    return;
+  // The raster follows the page as displayed: crop first, then the tab's quarter turn.
+  const base = page.cropBox ?? { widthMm: size.widthMm, heightMm: size.heightMm };
+  const quarterTurn = page.rotation === 90 || page.rotation === 270;
+  const widthMm = quarterTurn ? base.heightMm : base.widthMm;
+  const heightMm = quarterTurn ? base.widthMm : base.heightMm;
+  const canvas = document.createElement("canvas");
+  let url: string | undefined;
+  try {
+    const input = await exportInputFromTab(tab, "flattened");
+    const bytes = await exportPdf({ ...input, title: `${tab.title} page ${index + 1}`, pages: [input.pages[index]] });
+    url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
+    await renderPdfPage(url, 1, canvas, widthMm * PX_PER_MM, heightMm * PX_PER_MM, 200 / 96);
+    downloadUrl(canvas.toDataURL("image/png"), `page-${index + 1}.png`);
+  } catch {
+    useUIStore.getState().setToast("That page could not be exported");
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    if (url) {
+      releasePdfDocument(url);
+      URL.revokeObjectURL(url);
+    }
   }
-  const anchor = document.createElement("a");
-  anchor.href = image.dataUrl;
-  anchor.download = `page-${index + 1}.png`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
 }
 
 /** Thumbnail raster queue: a 600-page strip must not ask the worker for 600 rasters. */

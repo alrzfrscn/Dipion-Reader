@@ -10,17 +10,20 @@ import {
   PDFOperatorNames,
   PDFString,
   StandardFonts,
+  degrees,
   type PDFObject,
 } from "pdf-lib";
 import {
   combinePdfs,
   decodeSidecar,
+  displayRectToUser,
   encodeSidecar,
   exportInputFromTab,
   exportPdf,
   loadAndStripSidecar,
   loadSidecar,
   mergeSidecarPages,
+  sourcePageMatrix,
   stripBakedInkStreams,
   type PdfExportInput,
 } from "./pdfEngine";
@@ -497,6 +500,85 @@ describe("PDF engine", () => {
       .node.CropBox()
       ?.asRectangle();
     expect(restored).toMatchObject({ x: 30, y: 40, width: 400, height: 500 });
+  });
+
+  it("maps display space back to user space for every source rotation", () => {
+    const crop = { x: 30, y: 40, width: 400, height: 500 };
+    expect(sourcePageMatrix(0, crop)).toEqual([1, 0, 0, 1, 30, 40]);
+    expect(sourcePageMatrix(90, crop)).toEqual([0, 1, -1, 0, 430, 40]);
+    expect(sourcePageMatrix(180, crop)).toEqual([-1, 0, 0, -1, 430, 540]);
+    expect(sourcePageMatrix(270, crop)).toEqual([0, -1, 1, 0, 30, 540]);
+    expect(sourcePageMatrix(-90, crop)).toEqual([0, -1, 1, 0, 30, 540]);
+  });
+
+  it("maps a display crop through the source rotation", () => {
+    const matrix = sourcePageMatrix(90, { x: 30, y: 40, width: 400, height: 500 });
+    expect(displayRectToUser(10, 20, 100, 150, matrix)).toEqual([260, 50, 150, 100]);
+  });
+
+  it("wraps annotations in the source rotation matrix and transforms the crop", async () => {
+    const source = await PDFDocument.create();
+    const sourcePage = source.addPage([595.28, 841.89]);
+    sourcePage.setCropBox(30, 40, 400, 500);
+    sourcePage.setRotation(degrees(90));
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 0 as const,
+      widthMm: 210,
+      heightMm: 297,
+      pdfPageIndex: 1,
+      cropBox: { xMm: 10, yMm: 20, widthMm: 100, heightMm: 80 },
+      annotations: [rectangle],
+    };
+    const bytes = await exportPdf({
+      title: "Rotated source",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [page],
+    });
+    const pdf = await PDFDocument.load(bytes);
+    expect(await decodedContents(pdf, 0)).toContain("0 1 -1 0 430 40 cm");
+    const crop = pdf.getPage(0).node.CropBox()?.asRectangle();
+    expect(crop?.x).toBeCloseTo(86.69, 1);
+    expect(crop?.y).toBeCloseTo(68.35, 1);
+    expect(crop?.width).toBeCloseTo(226.77, 1);
+    expect(crop?.height).toBeCloseTo(283.46, 1);
+    expect(pdf.getPage(0).getRotation().angle).toBe(90);
+  });
+
+  it("keeps an unrotated, unshifted page's annotation stream free of a matrix", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]);
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 0 as const,
+      widthMm: 210,
+      heightMm: 297,
+      pdfPageIndex: 1,
+      annotations: [rectangle],
+    };
+    const bytes = await exportPdf({ title: "Identity", mode: "editable", sourceBytes: await source.save(), pages: [page] });
+    const content = await decodedContents(await PDFDocument.load(bytes), 0);
+    expect(content).not.toMatch(/\b(?:0 1 -1 0|-1 0 0 -1|0 -1 1 0)\b/);
+  });
+
+  it("does not add a content stream to an unannotated rotated page", async () => {
+    const source = await PDFDocument.create();
+    const sourcePage = source.addPage([595.28, 841.89]);
+    sourcePage.drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    sourcePage.setRotation(degrees(90));
+    const sourceBytes = await source.save();
+    const bytes = await exportPdf({
+      title: "Rotated empty",
+      mode: "flattened",
+      sourceBytes,
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [] },
+      ],
+    });
+    expect(contentsOf(await PDFDocument.load(bytes), 0)).toHaveLength(1);
   });
 
   it("keeps original page content when stripping baked ink", async () => {

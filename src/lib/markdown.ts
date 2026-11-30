@@ -4,7 +4,6 @@ import katex from "katex";
 import { marked } from "marked";
 import { PDFDocument } from "pdf-lib";
 import { rasterizeHtml } from "./raster";
-import type { ThemeName } from "./types";
 
 /** Inline/block math is parked behind private-use markers while marked parses. */
 const MATH_START = "\uE000";
@@ -487,11 +486,7 @@ export function splitTablePages(
  * Converts rendered Markdown to a paginated A4 PDF. Pages are rasterised at 2×
  * so Persian shaping, tables and formulas keep the reader's exact look.
  */
-export async function exportMarkdownToPdf(
-  title: string,
-  renderedHtml: string,
-  _theme: ThemeName,
-): Promise<Uint8Array> {
+export async function exportMarkdownToPdf(title: string, renderedHtml: string): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
   pdf.setTitle(title);
 

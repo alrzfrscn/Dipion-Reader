@@ -18,7 +18,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { exportMarkdownAsPdf, printActiveDocument, saveActiveDocument, saveMarkdownDocument } from "../lib/save";
+import { exportMarkdownAsPdf, printActiveDocument, printCurrentPage, saveActiveDocument, saveMarkdownDocument } from "../lib/save";
 import { pickAndOpenDocuments } from "../lib/openFiles";
 import { isMarkdownTab, type DocumentTab, type MarkdownDocument, type MarkdownMode } from "../lib/types";
 import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
@@ -422,7 +422,7 @@ export function TopBar() {
                     disabled={!hasTab}
                     onClick={() => {
                       setFilesOpen(false);
-                      window.print();
+                      void printCurrentPage();
                     }}
                   />
                 </>

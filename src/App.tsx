@@ -336,20 +336,44 @@ export default function App() {
         }
         return;
       }
+      // An editor or menu that already handled this key must not also trigger a
+      // global action. Ctrl/⌘ zoom is exempt: the capture listener above only
+      // stops the WebView's own zoom and expects the app to act on it.
+      if (event.defaultPrevented && !event.ctrlKey && !event.metaKey) return;
       const pressed = bindingFromEvent(event);
       const action = pressed ? useShortcutStore.getState().resolve().get(normalizeBinding(pressed)) : undefined;
       // The Markdown editor is a textarea, but its save/print/search/palette keys still work.
       const markdownEditor =
         event.target instanceof HTMLTextAreaElement && event.target.getAttribute("aria-label") === "Markdown editor";
+      const ui = useUIStore.getState();
+      const modalOpen =
+        ui.paletteOpen ||
+        ui.libraryOpen ||
+        ui.settingsOpen ||
+        ui.newDocOpen ||
+        Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+      // Escape must work from a modal's own search field, before the typing guard.
+      if (event.key === "Escape" && modalOpen) {
+        event.preventDefault();
+        if (ui.paletteOpen) ui.setPaletteOpen(false);
+        else if (ui.libraryOpen) ui.setLibraryOpen(false);
+        else if (ui.settingsOpen) ui.setSettingsOpen(false);
+        else if (ui.newDocOpen) ui.setNewDocOpen(false);
+        return;
+      }
       if (isTyping(event.target) && !(markdownEditor && ["save", "print", "search", "palette"].includes(action ?? ""))) return;
       const annotations = useAnnotationStore.getState();
       if (action && DOCUMENT_ACTIONS.has(action) && useDocStore.getState().tabs.length === 0) return;
       const activeState = useDocStore.getState();
       const markdownActive = isMarkdownTab(activeState.tabs.find((item) => item.id === activeState.activeId));
-      const modalOpen = (() => {
-        const ui = useUIStore.getState();
-        return ui.paletteOpen || ui.libraryOpen || ui.settingsOpen || ui.newDocOpen;
-      })();
+      // A modal owns the keyboard; only the palette shortcut may still toggle it.
+      if (modalOpen) {
+        if (action === "palette") {
+          event.preventDefault();
+          ui.setPaletteOpen(!ui.paletteOpen);
+        }
+        return;
+      }
 
       switch (action) {
         case "palette":

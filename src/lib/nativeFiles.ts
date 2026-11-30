@@ -18,7 +18,7 @@ interface InvokeOptions {
 
 interface TauriInternals {
   invoke?: (command: string, args?: unknown, options?: InvokeOptions) => Promise<unknown>;
-  transformCallback?: (callback: (event: { payload: NativeFileMeta }) => void) => number;
+  transformCallback?: (callback: (event: { payload: unknown }) => void) => number;
 }
 
 function bridge(): TauriInternals | undefined {
@@ -114,22 +114,17 @@ export function nativePdfUrl(id: string): string {
   return pmpdfUrl(id);
 }
 
-/**
- * A file handed over by a second desktop launch. Returns an unlisten function,
- * or a no-op outside the shell.
- */
-export async function nativeOpenFileListener(handler: (file: NativeFileMeta) => void): Promise<() => void> {
+/** Subscribes to one shell event; returns an unlisten function, or a no-op outside the shell. */
+async function nativeEventListener(event: string, handler: (payload: unknown) => void): Promise<() => void> {
   const internals = bridge();
   const invoke = internals?.invoke;
   const transformCallback = internals?.transformCallback;
   if (!invoke || !transformCallback) return () => {};
-  const id = transformCallback((event) => {
-    if (event?.payload?.id) handler(event.payload);
-  });
+  const id = transformCallback((message) => handler(message?.payload));
   let eventId: number;
   try {
     eventId = (await invoke("plugin:event|listen", {
-      event: "pm:open-native-file",
+      event,
       target: { kind: "WebviewWindow", label: "main" },
       handler: id,
     })) as number;
@@ -137,8 +132,19 @@ export async function nativeOpenFileListener(handler: (file: NativeFileMeta) => 
     return () => {};
   }
   return () => {
-    void invoke("plugin:event|unlisten", { event: "pm:open-native-file", eventId }).catch(() => {});
+    void invoke("plugin:event|unlisten", { event, eventId }).catch(() => {});
   };
+}
+
+/**
+ * A file handed over by a second desktop launch. Returns an unlisten function,
+ * or a no-op outside the shell.
+ */
+export async function nativeOpenFileListener(handler: (file: NativeFileMeta) => void): Promise<() => void> {
+  return nativeEventListener("pm:open-native-file", (payload) => {
+    const file = payload as NativeFileMeta | undefined;
+    if (file?.id) handler(file);
+  });
 }
 
 /**
@@ -146,24 +152,7 @@ export async function nativeOpenFileListener(handler: (file: NativeFileMeta) => 
  * function, or a no-op outside the shell.
  */
 export async function nativeCloseRequestedListener(handler: () => void): Promise<() => void> {
-  const internals = bridge();
-  const invoke = internals?.invoke;
-  const transformCallback = internals?.transformCallback;
-  if (!invoke || !transformCallback) return () => {};
-  const id = transformCallback(() => handler());
-  let eventId: number;
-  try {
-    eventId = (await invoke("plugin:event|listen", {
-      event: "pm:close-requested",
-      target: { kind: "WebviewWindow", label: "main" },
-      handler: id,
-    })) as number;
-  } catch {
-    return () => {};
-  }
-  return () => {
-    void invoke("plugin:event|unlisten", { event: "pm:close-requested", eventId }).catch(() => {});
-  };
+  return nativeEventListener("pm:close-requested", () => handler());
 }
 
 /** Destroys the window after the user confirmed discarding unsaved edits. */

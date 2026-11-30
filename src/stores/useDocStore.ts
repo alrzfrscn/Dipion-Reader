@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { DEFAULT_TEMPLATE_ID, paperById } from "../lib/data";
 import { scaleAnnotation } from "../lib/annotationGeometry";
+import type { Annotation } from "../lib/annotationTypes";
 import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
@@ -25,6 +26,23 @@ const MILLIMETER_TEMPLATE_ID = "paper-103";
 export function makeId(prefix: string): string {
   const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
   return `${prefix}-${random}`;
+}
+
+/** Copies annotations as independent objects with fresh ids; one map keeps groups shared. */
+export function cloneAnnotationsWithNewIds(
+  annotations: Annotation[],
+  groups = new Map<string, string>(),
+): Annotation[] {
+  return annotations.map((annotation) => {
+    const copy = structuredClone(annotation);
+    copy.id = makeId("a");
+    if (annotation.groupId) {
+      const groupId = groups.get(annotation.groupId) ?? makeId("g");
+      groups.set(annotation.groupId, groupId);
+      copy.groupId = groupId;
+    }
+    return copy;
+  });
 }
 
 export function newPage(templateId: string, annotations: DocumentPage["annotations"] = []): DocumentPage {
@@ -320,15 +338,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       const copy = structuredClone(page);
       copy.id = makeId("page");
       pageIds.set(page.id, copy.id);
-      copy.annotations = copy.annotations.map((annotation) => {
-        const next = { ...annotation, id: makeId("a") };
-        if (annotation.groupId) {
-          const groupId = groups.get(annotation.groupId) ?? makeId("g");
-          groups.set(annotation.groupId, groupId);
-          next.groupId = groupId;
-        }
-        return next;
-      });
+      copy.annotations = cloneAnnotationsWithNewIds(page.annotations, groups);
       return copy;
     });
     // A shared object URL would be revoked while the other tab still shows it.
@@ -537,15 +547,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     const copy = structuredClone(source);
     copy.id = makeId("page");
     const groups = new Map<string, string>();
-    copy.annotations = copy.annotations.map((annotation) => {
-      const next = { ...annotation, id: makeId("a") };
-      if (annotation.groupId) {
-        const groupId = groups.get(annotation.groupId) ?? makeId("g");
-        groups.set(annotation.groupId, groupId);
-        next.groupId = groupId;
-      }
-      return next;
-    });
+    copy.annotations = cloneAnnotationsWithNewIds(source.annotations, groups);
     const pages = [...tab.pages];
     pages.splice(sourceIndex + 1, 0, copy);
     set((state) => ({

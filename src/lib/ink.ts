@@ -479,18 +479,6 @@ export function isRealPen(pointerType: string, pressure: number): boolean {
   return pointerType === "pen" && pressure > 0 && pressure !== 0.5;
 }
 
-export function pointerPressure(
-  pointerType: string,
-  pressure: number,
-  previous: Pt | null,
-  next: Pt,
-  elapsedMs: number,
-  prevPressure = 0.5,
-): number {
-  if (isRealPen(pointerType, pressure)) return Math.min(1, pressure);
-  return pressureFromVelocity(previous, next, elapsedMs, prevPressure);
-}
-
 export interface InkPressureSample {
   pointerType: string;
   pressure: number;

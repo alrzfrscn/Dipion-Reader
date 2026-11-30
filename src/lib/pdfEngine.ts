@@ -34,6 +34,7 @@ import type { ExportAssets } from "./pdfAssets";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { sanitizeAnnotation } from "./annotationSanitize";
 import { nativeReadFile } from "./nativeFiles";
+import { downloadBlob } from "./download";
 import { createRenderQueue } from "./renderQueue";
 import { normalizeSearchText } from "./searchText";
 import type { LineStyleName } from "./types";
@@ -1827,6 +1828,56 @@ function writeOutlines(pdf: PDFDocument, bookmarks: PdfBookmark[] | undefined): 
 }
 
 /**
+ * Maps display space (source `/Rotate` applied, crop origin at 0,0) to the
+ * page's user space. `[a b c d e f]` is the PDF `cm` order.
+ */
+export type PdfMatrix = [number, number, number, number, number, number];
+
+export function sourcePageMatrix(
+  rotation: number,
+  crop: { x: number; y: number; width: number; height: number },
+): PdfMatrix {
+  const angle = ((rotation % 360) + 360) % 360;
+  const { x, y, width, height } = crop;
+  switch (angle) {
+    case 90:
+      return [0, 1, -1, 0, x + width, y];
+    case 180:
+      return [-1, 0, 0, -1, x + width, y + height];
+    case 270:
+      return [0, -1, 1, 0, x, y + height];
+    default:
+      return [1, 0, 0, 1, x, y];
+  }
+}
+
+/** Axis-aligned user-space rectangle covering a display-space rectangle. */
+export function displayRectToUser(
+  left: number,
+  bottom: number,
+  width: number,
+  height: number,
+  matrix: PdfMatrix,
+): [number, number, number, number] {
+  const [a, b, c, d, e, f] = matrix;
+  const corners: [number, number][] = [
+    [left, bottom],
+    [left + width, bottom],
+    [left, bottom + height],
+    [left + width, bottom + height],
+  ];
+  const xs = corners.map(([x, y]) => a * x + c * y + e);
+  const ys = corners.map(([x, y]) => b * x + d * y + f);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  return [minX, minY, Math.max(...xs) - minX, Math.max(...ys) - minY];
+}
+
+function isIdentityMatrix(matrix: PdfMatrix): boolean {
+  return matrix[0] === 1 && matrix[1] === 0 && matrix[2] === 0 && matrix[3] === 1 && matrix[4] === 0 && matrix[5] === 0;
+}
+
+/**
  * Applies tab-side settings and annotations to one output page and records
  * what a reopen needs in order to undo them.
  */
@@ -1845,6 +1896,10 @@ async function applyExportPage(
   let addedRotation: number | undefined;
   let appliedCropBox = false;
   let sourceCropBox: [number, number, number, number] | undefined;
+  // Capture the source page's own view before the tab rotation is added: the
+  // annotations live in that display space, so the content needs its inverse.
+  const sourceRotation = fromPdf ? ((page.getRotation().angle % 360) + 360) % 360 : 0;
+  const matrix = fromPdf ? sourcePageMatrix(sourceRotation, page.getCropBox()) : null;
   if (pageInput.rotation) {
     page.setRotation(degrees((page.getRotation().angle + pageInput.rotation) % 360));
     addedRotation = pageInput.rotation;
@@ -1862,15 +1917,25 @@ async function applyExportPage(
       appliedCropBox = true;
     }
     const crop = pageInput.cropBox;
-    page.setCropBox(
-      crop.xMm * PT_PER_MM,
-      (pageInput.heightMm - crop.yMm - crop.heightMm) * PT_PER_MM,
-      crop.widthMm * PT_PER_MM,
-      crop.heightMm * PT_PER_MM,
-    );
+    let x = crop.xMm * PT_PER_MM;
+    let y = (pageInput.heightMm - crop.yMm - crop.heightMm) * PT_PER_MM;
+    let width = crop.widthMm * PT_PER_MM;
+    let height = crop.heightMm * PT_PER_MM;
+    if (matrix) [x, y, width, height] = displayRectToUser(x, y, width, height, matrix);
+    page.setCropBox(x, y, width, height);
   }
 
   const cleanStreamCount = fromPdf ? contentStreamCount(page) : undefined;
+  const wrapInSourceSpace = Boolean(matrix && pageInput.annotations.length > 0 && !isIdentityMatrix(matrix));
+  if (wrapInSourceSpace && matrix) {
+    page.pushOperators(PDFOperator.of(PDFOperatorNames.PushGraphicsState));
+    page.pushOperators(
+      PDFOperator.of(
+        PDFOperatorNames.ConcatTransformationMatrix,
+        matrix.map((value) => PDFNumber.of(value)),
+      ),
+    );
+  }
   for (let annotationIndex = 0; annotationIndex < pageInput.annotations.length; annotationIndex += 1) {
     try {
       await drawAnnotation(
@@ -1891,6 +1956,7 @@ async function applyExportPage(
       // One unencodable annotation must never abort the whole save or print.
     }
   }
+  if (wrapInSourceSpace) page.pushOperators(PDFOperator.of(PDFOperatorNames.PopGraphicsState));
   // Editable pages bake their ink for other viewers, inside a stream a reopen strips.
   if (!flatten && fromPdf && pageInput.annotations.length > 0) {
     markInkStream(pdf, page, cleanStreamCount ?? 0);
@@ -2126,13 +2192,9 @@ export async function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode
 }
 
 export function downloadPdf(bytes: Uint8Array, filename: string, mime = "application/pdf"): void {
-  const blob = new Blob([new Uint8Array(bytes)], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = mime === "application/pdf" && !/\.pdf$/i.test(filename) ? `${filename}.pdf` : filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  downloadBlob(
+    new Uint8Array(bytes),
+    mime === "application/pdf" && !/\.pdf$/i.test(filename) ? `${filename}.pdf` : filename,
+    mime,
+  );
 }
