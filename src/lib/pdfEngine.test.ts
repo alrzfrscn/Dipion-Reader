@@ -747,6 +747,34 @@ describe("PDF engine", () => {
     expect(fromPdf.pdf).toEqual(source.pdf);
   });
 
+  it("reopens a mixed-size page with the size saved in its sidecar", () => {
+    const source: DocumentPage = {
+      id: "p2",
+      templateId: "paper-000",
+      rotation: 0,
+      annotations: [],
+      pdf: { url: "blob:mixed", pageNumber: 2, widthMm: 210, heightMm: 297 },
+    };
+    const [page] = mergeSidecarPages([source], {
+      version: 2,
+      title: "Mixed",
+      savedAt: new Date().toISOString(),
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 148,
+          heightMm: 210,
+          pdfPageIndex: 2,
+          sourceKind: "pdf" as const,
+          annotations: [],
+        },
+      ],
+    });
+    expect(page.pdf).toMatchObject({ widthMm: 148, heightMm: 210, pageNumber: 2 });
+  });
+
   it("re-exports PDF-backed pages without duplicating them", async () => {
     const base = await exportPdf(input("flattened"));
     const bytes = await exportPdf({
@@ -769,6 +797,40 @@ describe("PDF engine", () => {
     expect(pdf.getPageCount()).toBe(1);
     const sidecar = await loadSidecar(bytes);
     expect(sidecar?.pages[0].pdfPageIndex).toBe(1);
+  });
+
+  it("uses the source page size for a mixed-size page that was never visited", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]);
+    source.addPage([419.53, 595.28]);
+    const sourceBytes = await source.save();
+    const pages = [
+      {
+        templateId: "paper-000",
+        landscape: false,
+        rotation: 0 as const,
+        widthMm: 210,
+        heightMm: 297,
+        pdfPageIndex: 1,
+        annotations: [],
+      },
+      {
+        templateId: "paper-000",
+        landscape: false,
+        rotation: 0 as const,
+        widthMm: 210,
+        heightMm: 297,
+        pdfPageIndex: 2,
+        annotations: [],
+        cropBox: { xMm: 0, yMm: 0, widthMm: 100, heightMm: 100 },
+      },
+    ];
+
+    const bytes = await exportPdf({ title: "Mixed size", mode: "editable", sourceBytes, pages });
+    const out = await PDFDocument.load(bytes);
+    const crop = out.getPage(1).node.CropBox()?.asRectangle();
+
+    expect(crop?.y).toBeCloseTo((210 - 100) * (72 / 25.4), 5);
   });
 
   it("exports a landscape page with a landscape MediaBox", async () => {

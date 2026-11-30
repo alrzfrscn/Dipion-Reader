@@ -77,27 +77,22 @@ async function loadPdfjs(): Promise<PdfjsModule> {
  */
 export async function inspectPdf(url: string): Promise<InspectedPdf> {
   const doc = await getPdfDocument(url);
+  if (doc.numPages === 0) return { pages: [], bookmarks: [] };
+  // Opening must stay instant on a 700-page book: read page 1 only and reuse
+  // its size everywhere. Real sizes are reconciled lazily as pages render.
   const pages: InspectedPdf["pages"] = [];
-  // Bounded batches keep 500-page documents snappy without flooding the worker.
-  const BATCH = 16;
-  for (let start = 0; start < doc.numPages; start += BATCH) {
-    const end = Math.min(doc.numPages, start + BATCH);
-    await Promise.all(
-      Array.from({ length: end - start }, async (_, offset) => {
-        const index = start + offset;
-        const page = await doc.getPage(index + 1);
-        try {
-          const viewport = page.getViewport({ scale: 1 });
-          pages[index] = {
-            widthMm: (viewport.width * 25.4) / 72,
-            heightMm: (viewport.height * 25.4) / 72,
-          };
-        } finally {
-          page.cleanup();
-        }
-      }),
-    );
+  const first = await doc.getPage(1);
+  let size = { widthMm: 210, heightMm: 297 };
+  try {
+    const viewport = first.getViewport({ scale: 1 });
+    size = {
+      widthMm: (viewport.width * 25.4) / 72,
+      heightMm: (viewport.height * 25.4) / 72,
+    };
+  } finally {
+    first.cleanup();
   }
+  for (let index = 0; index < doc.numPages; index += 1) pages[index] = { ...size };
   const bookmarks: PdfOutlineEntry[] = [];
   const outline = await doc.getOutline();
   const walk = async (items: Awaited<ReturnType<typeof doc.getOutline>>, depth: number) => {
@@ -127,12 +122,35 @@ const documentCache = new Map<string, Promise<PdfDocument>>();
 const renderTasks = new WeakMap<HTMLCanvasElement, { cancel: () => void }>();
 const MAX_CANVAS_SIDE = 8192;
 const MAX_CANVAS_PIXELS = 8_000_000;
+/** Let PDF.js downscale oversized embedded images in the worker (4M RGBA px). */
+const CANVAS_MAX_AREA_BYTES = 16_000_000;
 const MAX_CACHED_PAGES = 6;
 /** Idle window and render count that trigger a PDF.js worker cache purge. */
 const DOC_CLEANUP_IDLE_MS = 600;
 const DOC_CLEANUP_RENDER_THRESHOLD = 12;
+/** A long continuous scroll purges earlier, before RAM and GPU memory pile up. */
+const DOC_CLEANUP_FORCE_THRESHOLD = 10;
+/** How recently a scroll event must have fired for the forced checkpoint. */
+const DOC_SCROLL_ACTIVE_MS = 200;
+
+/** Last scroll frame per document, so a mid-scroll cleanup can trigger itself. */
+const lastScrollAt = new Map<string, number>();
+/** Pending `active === 0` waiters, one list per URL. */
+const idleWaiters = new Map<string, (() => void)[]>();
+
+/** Called by the viewport on each scroll frame. */
+export function markPdfScrollActivity(url: string): void {
+  lastScrollAt.set(url, Date.now());
+}
 
 const pageKey = (url: string, pageNumber: number) => `${url}#${pageNumber}`;
+
+/** Registered by the document store so a lazily opened page can fix its size. */
+type PdfPageSizeHook = (url: string, pageNumber: number, widthMm: number, heightMm: number) => void;
+let pdfPageSizeHook: PdfPageSizeHook | null = null;
+export function setPdfPageSizeHook(hook: PdfPageSizeHook | null): void {
+  pdfPageSizeHook = hook;
+}
 /** Max two pdf.js rasters at once; the newest scroll target starts first. */
 const renderQueue = createRenderQueue(2);
 /** Renders currently drawing a page; cleanup must wait for them. */
@@ -187,25 +205,32 @@ function scheduleDocCleanup(url: string): void {
   }, DOC_CLEANUP_IDLE_MS);
 }
 
+async function purgeDocumentCaches(url: string): Promise<void> {
+  const cache = pageCache.get(url);
+  if (cache) {
+    for (const pageNumber of [...cache.order]) {
+      if ((mountedPages.get(pageKey(url, pageNumber)) ?? 0) > 0) continue;
+      const page = cache.pages.get(pageNumber);
+      cache.pages.delete(pageNumber);
+      const at = cache.order.indexOf(pageNumber);
+      if (at >= 0) cache.order.splice(at, 1);
+      if (page) cleanupPageIfIdle(url, pageNumber, page);
+    }
+  }
+  // Use the cached document only: a tab closed mid-cleanup must not be reopened.
+  const cached = documentCache.get(url);
+  if (!cached) return;
+  const doc = await cached;
+  await doc.cleanup(true);
+}
+
 async function cleanDocumentIfIdle(url: string): Promise<void> {
   const state = documentRenderState(url);
   if (state.cleaning || state.active > 0 || state.queued > 0) return;
   if (state.rendered < DOC_CLEANUP_RENDER_THRESHOLD) return;
   state.rendered = 0;
   const work = (async () => {
-    const cache = pageCache.get(url);
-    if (cache) {
-      for (const pageNumber of [...cache.order]) {
-        if ((mountedPages.get(pageKey(url, pageNumber)) ?? 0) > 0) continue;
-        const page = cache.pages.get(pageNumber);
-        cache.pages.delete(pageNumber);
-        const at = cache.order.indexOf(pageNumber);
-        if (at >= 0) cache.order.splice(at, 1);
-        if (page) cleanupPageIfIdle(url, pageNumber, page);
-      }
-    }
-    const doc = await getPdfDocument(url);
-    await doc.cleanup(true);
+    await purgeDocumentCaches(url);
   })();
   // New renders wait on this gate: PDF.js forbids cleanup during a render.
   state.cleaning = work;
@@ -217,6 +242,52 @@ async function cleanDocumentIfIdle(url: string): Promise<void> {
     state.cleaning = null;
   }
   scheduleDocCleanup(url);
+}
+
+/** Resolve once no render is drawing this document; no polling. */
+function waitForNoActiveRenders(url: string, state: DocumentRenderState): Promise<void> {
+  if (state.active === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const list = idleWaiters.get(url) ?? [];
+    list.push(resolve);
+    idleWaiters.set(url, list);
+  });
+}
+
+function releaseIdleWaiters(url: string, state: DocumentRenderState): void {
+  if (state.active > 0) return;
+  const list = idleWaiters.get(url);
+  if (!list) return;
+  idleWaiters.delete(url);
+  for (const resolve of list) resolve();
+}
+
+/**
+ * Mid-scroll checkpoint: after enough painted pages, gate new jobs, let the
+ * current ones finish, then purge. Started after the render count is released,
+ * never from inside a queue slot, so it cannot deadlock.
+ */
+function maybeForceDocCleanup(url: string): void {
+  const state = documentRenderState(url);
+  if (state.cleaning || state.rendered < DOC_CLEANUP_FORCE_THRESHOLD) return;
+  if (Date.now() - (lastScrollAt.get(url) ?? 0) > DOC_SCROLL_ACTIVE_MS) return;
+  const work = (async () => {
+    await waitForNoActiveRenders(url, state);
+    try {
+      await purgeDocumentCaches(url);
+    } finally {
+      state.rendered = 0;
+    }
+  })();
+  // Gate queued jobs before the first await, exactly like the idle cleanup.
+  state.cleaning = work;
+  void work
+    .catch(() => {
+      // Cleanup is best effort; rendering resumes from a cold cache.
+    })
+    .finally(() => {
+      if (state.cleaning === work) state.cleaning = null;
+    });
 }
 
 /** True for the native range-backed URLs, including duplicate-tab `?copy=` variants. */
@@ -236,8 +307,14 @@ export function getPdfDocument(url: string) {
       // URLs already hold their bytes and must keep the default loading mode.
       pdfjs.getDocument(
         isStreamingPdfUrl(url)
-          ? { url, disableAutoFetch: true, disableStream: false, rangeChunkSize: 65536 }
-          : { url },
+          ? {
+              url,
+              disableAutoFetch: true,
+              disableStream: false,
+              rangeChunkSize: 65536,
+              canvasMaxAreaInBytes: CANVAS_MAX_AREA_BYTES,
+            }
+          : { url, canvasMaxAreaInBytes: CANVAS_MAX_AREA_BYTES },
       ).promise,
     );
     // A failed load must not poison the cache.
@@ -317,11 +394,23 @@ async function getCachedPdfPage(url: string, pageNumber: number): Promise<PdfPag
   const doc = await getPdfDocument(url);
   const cache = documentPageCache(url);
   let page = cache.pages.get(pageNumber);
+  let loaded = false;
   if (!page) {
-    const loaded = await doc.getPage(pageNumber);
+    const loadedPage = await doc.getPage(pageNumber);
     // A concurrent caller may have inserted the same proxy while we awaited.
-    page = cache.pages.get(pageNumber) ?? loaded;
+    page = cache.pages.get(pageNumber) ?? loadedPage;
+    loaded = page === loadedPage;
     cache.pages.set(pageNumber, page);
+  }
+  // Mixed-size books lie about later pages until one is opened. Report the real
+  // size once, so layout and export stop using page 1's guess.
+  if (loaded && pageNumber > 1) {
+    try {
+      const viewport = page.getViewport({ scale: 1 });
+      pdfPageSizeHook?.(url, pageNumber, (viewport.width * 25.4) / 72, (viewport.height * 25.4) / 72);
+    } catch {
+      // A size hint is best effort; rendering still works with the guess.
+    }
   }
   pendingCleanup.delete(pageKey(url, pageNumber));
   touchPage(cache, pageNumber);
@@ -360,6 +449,12 @@ export function releasePdfDocument(url: string): void {
   if (renderState) {
     cancelScheduledDocCleanup(renderState);
     documentRenders.delete(url);
+  }
+  lastScrollAt.delete(url);
+  const waiters = idleWaiters.get(url);
+  if (waiters) {
+    idleWaiters.delete(url);
+    for (const resolve of waiters) resolve();
   }
   pageCache.delete(url);
   const cached = documentCache.get(url);
@@ -458,6 +553,9 @@ export async function renderPdfPage(
         } finally {
           state.active -= 1;
           if (painted) state.rendered += 1;
+          releaseIdleWaiters(url, state);
+          // Started only after the count is released; it never runs in this slot.
+          if (painted) maybeForceDocCleanup(url);
           scheduleDocCleanup(url);
         }
       },
@@ -1520,6 +1618,11 @@ export function mergeSidecarPages(pages: DocumentPage[], sidecar: SerializedDocu
     // so a missing pdfPageIndex still means paper.
     const paper = saved.sourceKind ? saved.sourceKind === "paper" : !saved.pdfPageIndex;
     if (paper) return { ...merged, templateId: saved.templateId || page.templateId, pdf: undefined };
+    // The sidecar remembers each page's real size; reopening must not wait for
+    // every mixed-size page to be rendered before the layout is right.
+    if (page.pdf && saved.widthMm > 0 && saved.heightMm > 0) {
+      return { ...merged, pdf: { ...page.pdf, widthMm: saved.widthMm, heightMm: saved.heightMm } };
+    }
     return merged;
   });
 }
@@ -1783,6 +1886,18 @@ export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets
       source = await PDFDocument.load(input.sourceBytes, { updateMetadata: false, ignoreEncryption: true });
     } catch {
       throw new Error("Source PDF bytes are unavailable or unreadable");
+    }
+    // A page that was never opened still carries page 1's guessed size. Use the
+    // real CropBox (swapped for a quarter turn) so crops and ink land correctly.
+    const toMm = (pt: number) => Math.round((pt / PT_PER_MM) * 100) / 100;
+    for (const pageInput of input.pages) {
+      if (pageInput.pdfPageIndex === undefined) continue;
+      const sourcePage = source.getPage(pageInput.pdfPageIndex - 1);
+      const box = sourcePage.getCropBox();
+      const angle = ((sourcePage.getRotation().angle % 360) + 360) % 360;
+      const quarterTurn = angle === 90 || angle === 270;
+      pageInput.widthMm = toMm(quarterTurn ? box.height : box.width);
+      pageInput.heightMm = toMm(quarterTurn ? box.width : box.height);
     }
   }
 

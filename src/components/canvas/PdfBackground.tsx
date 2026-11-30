@@ -8,11 +8,15 @@ interface Props {
   widthMm: number;
   heightMm: number;
   zoom: number;
+  /** True during a fast fling: paper frames are enough until it slows. */
+  deferRender: boolean;
 }
 
 /** Rasterises a source PDF page at the current zoom; the vector ink layer stays on top. */
-export const PdfBackground = memo(function PdfBackground({ page, widthMm, heightMm, zoom }: Props) {
+export const PdfBackground = memo(function PdfBackground({ page, widthMm, heightMm, zoom, deferRender }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const lastRenderedKey = useRef("");
+  const wasDeferred = useRef(false);
   // Quarter steps keep zoom smooth without flooring at 2x on fit-to-page.
   const renderQuality = Math.min(
     2.5,
@@ -40,17 +44,36 @@ export const PdfBackground = memo(function PdfBackground({ page, widthMm, height
     let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas || !page.url) return;
-    const timer = window.setTimeout(() => {
-      if (cancelled) return;
-      void renderPdfPage(page.url, page.pageNumber, canvas, widthMm * PX_PER_MM, heightMm * PX_PER_MM, renderQuality);
-    }, 120);
+    const key = `${page.url}|${page.pageNumber}|${widthMm}|${heightMm}|${renderQuality}`;
+    const recovering = wasDeferred.current && !deferRender;
+    wasDeferred.current = deferRender;
+    // A fling already has the paper frame; starting rasters now would only
+    // spawn throwaway work that is cancelled before it paints.
+    if (deferRender) {
+      cancelPdfRender(canvas);
+      return;
+    }
+    // Coming back from a fling is the destination: no debounce, and a canvas
+    // already showing this page must not be rendered twice.
+    if (recovering && canvas.width > 0 && lastRenderedKey.current === key) return;
+    const timer = window.setTimeout(
+      () => {
+        if (cancelled) return;
+        void renderPdfPage(page.url, page.pageNumber, canvas, widthMm * PX_PER_MM, heightMm * PX_PER_MM, renderQuality).then(
+          () => {
+            if (!cancelled) lastRenderedKey.current = key;
+          },
+        );
+      },
+      recovering ? 0 : 50,
+    );
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       // Rapid scrolling unmounts the row: stop the worker before its buffer grows.
       cancelPdfRender(canvas);
     };
-  }, [page.url, page.pageNumber, widthMm, heightMm, renderQuality]);
+  }, [page.url, page.pageNumber, widthMm, heightMm, renderQuality, deferRender]);
 
   // CSS size always follows the .page-paper box; only the raster resolution is quantised.
   return <canvas ref={canvasRef} className="absolute inset-0 block h-full w-full" aria-label={`PDF page ${page.pageNumber}`} />;

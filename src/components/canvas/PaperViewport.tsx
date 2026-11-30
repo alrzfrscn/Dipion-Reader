@@ -4,6 +4,7 @@ import { clamp, clampPan, getWorkspaceInsets, PX_PER_MM, workspaceSafeArea, type
 import { measureRows, rowAt, visibleRows } from "../../lib/pageLayout";
 import { CANVAS_TOUCH_ACTION, pansFromBackground } from "../../lib/canvasInput";
 import { pageSizeMm, pageTemplate } from "../../lib/pageUtils";
+import { markPdfScrollActivity } from "../../lib/pdfEngine";
 import { addImageStamp } from "../../lib/images";
 import { openDocumentFile, pickAndOpenDocuments } from "../../lib/openFiles";
 import { readImageFile } from "../../lib/raster";
@@ -134,6 +135,7 @@ interface PageViewProps {
   activeTool: ToolId;
   active: boolean;
   touchScroll: boolean;
+  deferRender: boolean;
   register: (index: number, node: HTMLDivElement | null) => void;
   onActivate: (index: number) => void;
 }
@@ -154,6 +156,7 @@ const PageView = memo(function PageView({
   activeTool,
   active,
   touchScroll,
+  deferRender,
   register,
   onActivate,
 }: PageViewProps) {
@@ -216,7 +219,13 @@ const PageView = memo(function PageView({
           <div className="relative h-full w-full" style={{ clipPath, overflow: "hidden" }}>
             {page.pdf ? (
               <div className="relative h-full w-full overflow-hidden" style={{ background: "var(--paper)" }}>
-                <PdfBackground page={page.pdf} widthMm={widthMm} heightMm={heightMm} zoom={scale} />
+                <PdfBackground
+                  page={page.pdf}
+                  widthMm={widthMm}
+                  heightMm={heightMm}
+                  zoom={scale}
+                  deferRender={deferRender}
+                />
               </div>
             ) : (
               <PaperSheet template={template} landscape={landscape} aux={auxLines} shadow={false} />
@@ -358,6 +367,9 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   const [scrollerWidth, setScrollerWidth] = useState(0);
   const [scrollerHeight, setScrollerHeight] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
+  const [deferPdfRender, setDeferPdfRender] = useState(false);
+  const scrollSample = useRef({ at: 0, top: 0 });
+  const deferTimer = useRef(0);
 
   /** Rendered size of one row at `scale`; rows of mixed page sizes differ. */
   const rowMetrics = (row: number[], scale: number) => {
@@ -942,12 +954,44 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
       const element = scrollRef.current;
-      if (element) setScrollTop(element.scrollTop);
+      if (element) {
+        const top = element.scrollTop;
+        setScrollTop(top);
+        if (continuous && tab.pdf?.url) markPdfScrollActivity(tab.pdf.url);
+        if (continuous) {
+          const now = performance.now();
+          const sample = scrollSample.current;
+          const dt = now - sample.at;
+          if (Date.now() < programmaticScrollUntil.current) {
+            scrollSample.current = { at: now, top };
+          } else {
+            // Above ~2.5 viewport heights per second the pages are a blur:
+            // leave paper frames and start rasters once the fling slows.
+            const fast =
+              dt > 0 && dt < 250 && Math.abs(top - sample.top) / dt > (element.clientHeight * 2.5) / 1000;
+            scrollSample.current = { at: now, top };
+            if (fast) {
+              setDeferPdfRender(true);
+              if (deferTimer.current) window.clearTimeout(deferTimer.current);
+              deferTimer.current = window.setTimeout(() => {
+                deferTimer.current = 0;
+                setDeferPdfRender(false);
+              }, 120);
+            }
+          }
+        }
+      }
       scrollToCenterPage();
     });
   };
 
-  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(scrollFrame.current);
+      if (deferTimer.current) window.clearTimeout(deferTimer.current);
+    },
+    [],
+  );
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (pinching.current) return;
@@ -1023,6 +1067,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           activeTool={activeTool}
           active={pageNumber - 1 === index}
           touchScroll={!touchDrawEnabled}
+          deferRender={deferPdfRender}
           register={registerPage}
           onActivate={activate}
         />
