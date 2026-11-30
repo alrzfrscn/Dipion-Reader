@@ -173,7 +173,7 @@ export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = fals
   ui.setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
   let saved = false;
   try {
-    const bytes = await exportPdf(exportInputFromTab(tab, mode));
+    const bytes = await exportPdf(await exportInputFromTab(tab, mode));
     const name = fileName(tab.title, mode);
     const key = handleKey(tab.id, mode);
     const result = await writeFile({
@@ -292,7 +292,7 @@ export async function printActiveDocument(): Promise<void> {
   }
   ui.setSaving(true);
   try {
-    const bytes = await exportPdf(exportInputFromTab(tab, "flattened"));
+    const bytes = await exportPdf(await exportInputFromTab(tab, "flattened"));
     const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
     const frame = document.createElement("iframe");
     frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";

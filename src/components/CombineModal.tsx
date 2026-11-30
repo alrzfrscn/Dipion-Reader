@@ -97,7 +97,7 @@ export function CombineModal({ open, onClose }: Props) {
       // Exported in the exact user-ordered OPEN TABS sequence.
       for (const id of order.tabIds) {
         const tab = liveTabs.find((item) => item.id === id);
-        if (tab) parts.push(await exportPdf(exportInputFromTab(tab, "flattened")));
+        if (tab) parts.push(await exportPdf(await exportInputFromTab(tab, "flattened")));
       }
       // Then every file in the exact user-ordered PDF FILES sequence.
       for (const id of order.fileIds) {

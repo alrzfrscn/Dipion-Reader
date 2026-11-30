@@ -613,7 +613,7 @@ describe("PDF engine", () => {
       pages: edited,
       pdf: { url: "blob:test", name: "mixed.pdf", pageCount: edited.length, bytes: clean, bookmarks: [] },
     };
-    const second = await exportPdf(exportInputFromTab(tab, "editable"));
+    const second = await exportPdf(await exportInputFromTab(tab, "editable"));
     const secondSidecar = await loadSidecar(second);
     expect(secondSidecar?.pages.map((entry) => entry.sourceKind)).toEqual(["pdf", "pdf", "paper"]);
     expect(secondSidecar?.pages[0].annotations.map((annotation) => annotation.id)).toEqual(["pen-1", "marker-1", "pen-2"]);
@@ -845,7 +845,7 @@ describe("PDF engine", () => {
     expect((await loadSidecar(await exportPdf({ ...input("flattened"), bookmarks })))?.bookmarks).toBeUndefined();
   });
 
-  it("maps a tab to export input, keeping crop boxes and PDF page indices", () => {
+  it("maps a tab to export input, keeping crop boxes and PDF page indices", async () => {
     const tab: DocumentTab = {
       id: "doc-tab",
       title: "Tab",
@@ -870,7 +870,7 @@ describe("PDF engine", () => {
       ],
     };
 
-    const result = exportInputFromTab(tab, "editable");
+    const result = await exportInputFromTab(tab, "editable");
 
     expect(result.title).toBe("Tab");
     expect(result.sourceBytes).toBeUndefined();

@@ -1,22 +1,61 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use base64::Engine;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use tauri::http::{header, Method, Response, StatusCode};
 use tauri::{Emitter, Manager};
 
-/// One file the frontend opened or saved, with the real path so Ctrl+S can
-/// overwrite that file instead of asking again.
+/// One file the frontend opened or saved. The id is the only handle the webview
+/// may use to read bytes; the path is returned for Ctrl+S and for display.
 #[derive(Clone, serde::Serialize)]
-struct NativeFile {
+#[serde(rename_all = "camelCase")]
+struct NativeFileMeta {
+    id: String,
     path: String,
     name: String,
-    base64: String,
+    size: u64,
+    has_sidecar: bool,
 }
 
-static STARTUP_PDF: Mutex<Option<NativeFile>> = Mutex::new(None);
+#[derive(Clone)]
+struct FileEntry {
+    /// The real path the user opened. It is what Ctrl+S overwrites.
+    path: PathBuf,
+    /// The file actually served for `id`. It becomes a snapshot after a save so
+    /// the PDF.js document keeps reading the bytes its xref table was built from.
+    backing: PathBuf,
+}
+
+struct FileRegistry {
+    next_id: u64,
+    /// Files the user explicitly chose through a dialog or the command line.
+    paths: HashSet<PathBuf>,
+    entries: HashMap<String, FileEntry>,
+    /// Paths the user has opened before, so a restored workspace tab can be
+    /// re-registered after a restart without accepting arbitrary paths.
+    known: Vec<PathBuf>,
+    known_file: Option<PathBuf>,
+    snapshots: HashSet<PathBuf>,
+}
+
+impl FileRegistry {
+    fn new() -> Self {
+        Self {
+            next_id: 0,
+            paths: HashSet::new(),
+            entries: HashMap::new(),
+            known: Vec::new(),
+            known_file: None,
+            snapshots: HashSet::new(),
+        }
+    }
+}
+
+static REGISTRY: OnceLock<Mutex<FileRegistry>> = OnceLock::new();
+static STARTUP_PDF: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// The frontend proves it booted by asking for the boot query. Until then the
 /// window closes on the first `X`, so a broken WebView2 can never trap the user.
@@ -24,30 +63,73 @@ static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
 /// Set by the frontend once it has handled the close request itself.
 static FORCE_CLOSE: AtomicBool = AtomicBool::new(false);
 
-/// Files the user explicitly chose through a dialog or the command line. Every
-/// other path is refused, so a compromised frontend cannot read or write disks.
-static ALLOWED_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// Saves one file suffix for temp and snapshot siblings; concurrent writes must
+/// never pick the same name.
+static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn allowed_paths() -> &'static Mutex<HashSet<PathBuf>> {
-    ALLOWED_PATHS.get_or_init(|| Mutex::new(HashSet::new()))
+const SIDECAR_MARKER: &[u8] = b"PDFMasterAnnotations";
+const KNOWN_LIMIT: usize = 500;
+
+fn registry() -> &'static Mutex<FileRegistry> {
+    REGISTRY.get_or_init(|| Mutex::new(FileRegistry::new()))
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Comparable form of a path: canonical, without Windows' verbatim prefix and
+/// case-insensitive there, because the same file reached the app in different
+/// spellings (dialog vs. restored workspace) must stay one allowed path.
+fn path_key(path: &Path) -> String {
+    let normalized = normalize_path(path);
+    let text = normalized.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    path_key(left) == path_key(right)
+}
+
+fn remember_known(registry: &mut FileRegistry, path: &Path) {
+    if !registry.known.contains(&path.to_path_buf()) {
+        registry.known.push(path.to_path_buf());
+    }
+    while registry.known.len() > KNOWN_LIMIT {
+        registry.known.remove(0);
+    }
+    if let Some(file) = &registry.known_file {
+        let _ = write_known_file(file, &registry.known);
+    }
+}
+
 fn allow_path(path: &Path) {
-    if let Ok(mut set) = allowed_paths().lock() {
-        set.insert(normalize_path(path));
-        set.insert(path.to_path_buf());
+    if let Ok(mut registry) = registry().lock() {
+        registry.paths.insert(normalize_path(path));
+        registry.paths.insert(path.to_path_buf());
+        remember_known(&mut registry, &normalize_path(path));
     }
 }
 
 fn is_path_allowed(path: &Path) -> bool {
-    let normalized = normalize_path(path);
-    allowed_paths()
+    registry()
         .lock()
-        .map(|set| set.contains(&normalized) || set.contains(path))
+        .map(|registry| registry.paths.iter().any(|allowed| same_path(allowed, path)))
+        .unwrap_or(false)
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            let extension = extension.to_ascii_lowercase();
+            extension == "md" || extension == "markdown"
+        })
         .unwrap_or(false)
 }
 
@@ -62,6 +144,49 @@ fn encode(value: &str) -> String {
             other => format!("%{other:02X}"),
         })
         .collect()
+}
+
+/// Strict RFC 3986 component encoding (`encodeURIComponent` compatible): spaces
+/// are `%20` and a literal `+` stays a `+`.
+fn encode_component(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strict RFC 3986 decoding; `+` is a literal plus, never a space.
+fn decode_component(value: &str) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'%' {
+            decoded.push(bytes[index]);
+            index += 1;
+            continue;
+        }
+        if index + 2 >= bytes.len() {
+            return Err("Malformed percent escape".into());
+        }
+        let high = hex_value(bytes[index + 1]).ok_or("Malformed percent escape")?;
+        let low = hex_value(bytes[index + 2]).ok_or("Malformed percent escape")?;
+        decoded.push(high * 16 + low);
+        index += 3;
+    }
+    String::from_utf8(decoded).map_err(|error| format!("Path is not valid UTF-8: {error}"))
 }
 
 /// Maps `--new "A4 Landscape" --fullscreen --print` onto the same query contract
@@ -116,22 +241,84 @@ fn is_on(value: &str) -> bool {
     )
 }
 
-fn native_file(path: &Path) -> Result<NativeFile, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+/// Streams the sidecar marker instead of loading a 70 MB PDF into memory.
+fn contains_marker<R: Read>(mut reader: R, chunk_size: usize) -> std::io::Result<bool> {
+    let mut buffer = vec![0u8; chunk_size.max(SIDECAR_MARKER.len())];
+    let mut carry: Vec<u8> = Vec::new();
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(false);
+        }
+        let mut window = Vec::with_capacity(carry.len() + read);
+        window.extend_from_slice(&carry);
+        window.extend_from_slice(&buffer[..read]);
+        if window.windows(SIDECAR_MARKER.len()).any(|value| value == SIDECAR_MARKER) {
+            return Ok(true);
+        }
+        let keep = (SIDECAR_MARKER.len() - 1).min(window.len());
+        carry = window[window.len() - keep..].to_vec();
+    }
+}
+
+fn scan_sidecar(path: &Path) -> bool {
+    if is_markdown(path) {
+        return false;
+    }
+    std::fs::File::open(path)
+        .and_then(|file| contains_marker(std::io::BufReader::new(file), 1024 * 1024))
+        .unwrap_or(false)
+}
+
+fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("Could not read {}: {error}", path.display()))?;
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .ok_or_else(|| format!("{} has no file name", path.display()))?;
-    Ok(NativeFile {
+    let has_sidecar = scan_sidecar(path);
+    let id = {
+        let mut registry = registry()
+            .lock()
+            .map_err(|_| "File registry is unavailable".to_string())?;
+        registry.next_id += 1;
+        let id = format!("file-{}", registry.next_id);
+        registry.entries.insert(
+            id.clone(),
+            FileEntry {
+                path: path.to_path_buf(),
+                backing: path.to_path_buf(),
+            },
+        );
+        id
+    };
+    Ok(NativeFileMeta {
+        id,
         path: path.to_string_lossy().to_string(),
         name,
-        base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        size: metadata.len(),
+        has_sidecar,
     })
+}
+
+fn registered_backing(id: &str) -> Option<PathBuf> {
+    registry()
+        .lock()
+        .ok()?
+        .entries
+        .get(id)
+        .map(|entry| entry.backing.clone())
+}
+
+fn read_registered(id: &str) -> Result<Vec<u8>, String> {
+    let path = registered_backing(id).ok_or_else(|| "Unknown file id".to_string())?;
+    std::fs::read(&path).map_err(|error| format!("Could not read {}: {error}", path.display()))
 }
 
 /// The first positional argument that names an existing PDF or Markdown file.
 /// Relative arguments from a second launch resolve against that launch's cwd.
-fn find_startup_pdf_in(args: &[String], cwd: Option<&Path>) -> Option<NativeFile> {
+fn find_startup_pdf_in(args: &[String], cwd: Option<&Path>) -> Option<PathBuf> {
     let path = args.iter().find_map(|arg| {
         let lower = arg.to_lowercase();
         if !(lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown")) {
@@ -145,13 +332,17 @@ fn find_startup_pdf_in(args: &[String], cwd: Option<&Path>) -> Option<NativeFile
         resolved.is_file().then_some(resolved)
     })?;
     allow_path(&path);
-    native_file(&path).ok()
+    Some(path)
 }
 
 /// Hands the file to the first window that asks; later calls see nothing.
 #[tauri::command]
-fn get_startup_pdf() -> Option<NativeFile> {
-    STARTUP_PDF.lock().ok().and_then(|mut slot| slot.take())
+async fn get_startup_pdf() -> Option<NativeFileMeta> {
+    let path = STARTUP_PDF.lock().ok().and_then(|mut slot| slot.take())?;
+    tauri::async_runtime::spawn_blocking(move || native_meta(&path).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The boot query is read by the frontend once it mounts. Navigating the window
@@ -170,7 +361,7 @@ fn force_close_window(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn pick_open_files(window: tauri::WebviewWindow) -> Vec<String> {
+async fn pick_open_files(window: tauri::WebviewWindow) -> Vec<NativeFileMeta> {
     tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
             .set_parent(&window)
@@ -178,9 +369,9 @@ async fn pick_open_files(window: tauri::WebviewWindow) -> Vec<String> {
             .pick_files()
             .unwrap_or_default()
             .into_iter()
-            .map(|path| {
+            .filter_map(|path| {
                 allow_path(&path);
-                path.to_string_lossy().to_string()
+                native_meta(&path).ok()
             })
             .collect()
     })
@@ -217,100 +408,232 @@ async fn pick_save_file(
 }
 
 #[tauri::command]
-async fn read_file_bytes(path: String) -> Result<NativeFile, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        if !is_path_allowed(Path::new(&path)) {
-            return Err("Access denied: file was not selected by the user".into());
+async fn read_file_raw(id: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || read_registered(&id).map(tauri::ipc::Response::new))
+        .await
+        .map_err(|error| format!("File read task failed: {error}"))?
+}
+
+fn sibling_path(target: &Path, suffix: &str) -> PathBuf {
+    let sequence = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = target.as_os_str().to_owned();
+    name.push(format!(
+        ".pdfmaster.{}.{}.{suffix}",
+        std::process::id(),
+        sequence
+    ));
+    PathBuf::from(name)
+}
+
+fn snapshot_open_files(target: &Path) -> Result<(), String> {
+    if !target.is_file() {
+        return Ok(());
+    }
+    // Only ids still reading the live file need a snapshot; one already backed
+    // by an earlier save keeps those bytes for the life of its document.
+    let referenced = registry()
+        .lock()
+        .map(|registry| {
+            registry
+                .entries
+                .values()
+                .any(|entry| same_path(&entry.path, target) && same_path(&entry.backing, target))
+        })
+        .unwrap_or(false);
+    if !referenced {
+        return Ok(());
+    }
+    let snapshot = sibling_path(target, "snap");
+    if std::fs::hard_link(target, &snapshot).is_err() {
+        std::fs::copy(target, &snapshot).map_err(|error| {
+            format!(
+                "Could not preserve the open document while saving {}: {error}",
+                target.display()
+            )
+        })?;
+    }
+    let mut registry = registry()
+        .lock()
+        .map_err(|_| "File registry is unavailable".to_string())?;
+    let mut used = false;
+    for entry in registry.entries.values_mut() {
+        if same_path(&entry.path, target) && same_path(&entry.backing, target) {
+            entry.backing = snapshot.clone();
+            used = true;
         }
-        native_file(Path::new(&path))
-    })
-    .await
-    .map_err(|error| format!("File read task failed: {error}"))?
+    }
+    if used {
+        registry.snapshots.insert(snapshot);
+    } else {
+        drop(registry);
+        let _ = std::fs::remove_file(&snapshot);
+    }
+    Ok(())
 }
 
 /// Replaces `path` through a flushed temp sibling, so a crash never leaves a
 /// half-written PDF at the real path and a full disk never truncates it.
+fn write_atomic(target: &Path, bytes: &[u8]) -> Result<u64, String> {
+    let is_pdf = target
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    if is_pdf {
+        if bytes.is_empty() {
+            return Err("Refusing to write an empty PDF".into());
+        }
+        if !bytes.starts_with(b"%PDF-") {
+            return Err("Refusing to write a file that is not a PDF".into());
+        }
+    }
+    let temp = sibling_path(target, "tmp");
+    {
+        let mut file = std::fs::File::create(&temp)
+            .map_err(|error| format!("Could not create {}: {error}", temp.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("Could not write {}: {error}", temp.display()))?;
+        file.flush()
+            .map_err(|error| format!("Could not flush {}: {error}", temp.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not sync {}: {error}", temp.display()))?;
+    }
+    let written = std::fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
+    if written != bytes.len() as u64 {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("Could not write {} completely", temp.display()));
+    }
+    // Before a save replaces the target, open ids move to an untouched snapshot
+    // so their xref tables and annotation-free bytes stay valid.
+    if let Err(error) = snapshot_open_files(target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    // Windows refuses to rename over a target a viewer or antivirus holds open
+    // for a moment. Retry, then fail: truncating the original is never allowed.
+    let mut last_error = None;
+    for _ in 0..6 {
+        match std::fs::rename(&temp, target) {
+            Ok(()) => return Ok(bytes.len() as u64),
+            Err(error) => last_error = Some(error),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    let _ = std::fs::remove_file(&temp);
+    Err(format!(
+        "Could not replace {}: {}",
+        target.display(),
+        last_error.map(|error| error.to_string()).unwrap_or_default()
+    ))
+}
+
 #[tauri::command]
-async fn write_file_atomic(path: String, base64: String) -> Result<u64, String> {
+async fn write_file_atomic(request: tauri::ipc::Request<'_>) -> Result<u64, String> {
+    let encoded = request
+        .headers()
+        .get("x-file-path")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| "Missing x-file-path header".to_string())?
+        .to_string();
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected a raw byte payload".into()),
+    };
+    let path = decode_component(&encoded)?;
     tauri::async_runtime::spawn_blocking(move || {
-        if !is_path_allowed(Path::new(&path)) {
+        let target = PathBuf::from(&path);
+        if !is_path_allowed(&target) {
             return Err("Access denied: file was not selected by the user".into());
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(base64.as_bytes())
-            .map_err(|error| format!("Invalid base64 payload: {error}"))?;
-        let target = PathBuf::from(&path);
-        if path.to_lowercase().ends_with(".pdf") {
-            if bytes.is_empty() {
-                return Err("Refusing to write an empty PDF".into());
-            }
-            if !bytes.starts_with(b"%PDF-") {
-                return Err("Refusing to write a file that is not a PDF".into());
-            }
-        }
-        // A stale temp from a crashed run of this PID must not be reused.
-        let mut temp_name = target.as_os_str().to_owned();
-        temp_name.push(format!(".pdfmaster.{}.tmp", std::process::id()));
-        let temp = PathBuf::from(temp_name);
-        {
-            use std::io::Write;
-            let mut file =
-                std::fs::File::create(&temp).map_err(|error| format!("Could not create {}: {error}", temp.display()))?;
-            file.write_all(&bytes)
-                .map_err(|error| format!("Could not write {}: {error}", temp.display()))?;
-            file.flush()
-                .map_err(|error| format!("Could not flush {}: {error}", temp.display()))?;
-            file.sync_all()
-                .map_err(|error| format!("Could not sync {}: {error}", temp.display()))?;
-        }
-        let written = std::fs::metadata(&temp).map(|meta| meta.len()).unwrap_or(0);
-        if written != bytes.len() as u64 {
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!("Could not write {} completely", temp.display()));
-        }
-        // Windows refuses to rename over a target a viewer or antivirus holds open
-        // for a moment, so retry briefly before falling back to a direct overwrite.
-        let mut last_error = None;
-        for _ in 0..6 {
-            match std::fs::rename(&temp, &target) {
-                Ok(()) => return Ok(bytes.len() as u64),
-                Err(error) => last_error = Some(error),
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        }
-        let fallback = (|| -> Result<(), String> {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&target)
-                .map_err(|error| format!("Could not open {}: {error}", target.display()))?;
-            file.write_all(&bytes)
-                .map_err(|error| format!("Could not write {}: {error}", target.display()))?;
-            file.flush()
-                .map_err(|error| format!("Could not flush {}: {error}", target.display()))?;
-            file.sync_all()
-                .map_err(|error| format!("Could not sync {}: {error}", target.display()))?;
-            Ok(())
-        })();
-        if let Err(error) = fallback {
-            let _ = std::fs::remove_file(&temp);
-            return Err(error);
-        }
-        let _ = std::fs::remove_file(&temp);
-        let replaced = std::fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
-        if replaced != bytes.len() as u64 {
-            return Err(format!(
-                "Could not replace {}: {}",
-                target.display(),
-                last_error.map(|error| error.to_string()).unwrap_or_default()
-            ));
-        }
-        Ok(bytes.len() as u64)
+        write_atomic(&target, &bytes)
     })
     .await
     .map_err(|error| format!("File write task failed: {error}"))?
+}
+
+/// The frontend no longer needs the file (all tabs sharing the id are gone).
+#[tauri::command]
+fn release_native_file(id: String) {
+    let Ok(mut registry) = registry().lock() else {
+        return;
+    };
+    let Some(entry) = registry.entries.remove(&id) else {
+        return;
+    };
+    if entry.backing != entry.path
+        && !registry
+            .entries
+            .values()
+            .any(|other| other.backing == entry.backing)
+    {
+        registry.snapshots.remove(&entry.backing);
+        let _ = std::fs::remove_file(&entry.backing);
+    }
+}
+
+fn cleanup_snapshots() {
+    let Ok(mut registry) = registry().lock() else {
+        return;
+    };
+    for entry in registry.entries.values() {
+        if entry.backing != entry.path {
+            let _ = std::fs::remove_file(&entry.backing);
+        }
+    }
+    registry.entries.clear();
+    registry.snapshots.clear();
+}
+
+fn read_known_file(file: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(file)
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .filter_map(|line| decode_component(line).ok())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_known_file(file: &Path, paths: &[PathBuf]) -> std::io::Result<()> {
+    let text = paths
+        .iter()
+        .map(|path| encode_component(&path.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(file, text)
+}
+
+fn restore_candidate(path: &Path, known: &[PathBuf]) -> Option<PathBuf> {
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())?;
+    if !matches!(extension.as_str(), "pdf" | "md" | "markdown") {
+        return None;
+    }
+    known.iter().any(|item| same_path(item, path)).then_some(path.to_path_buf())
+}
+
+#[tauri::command]
+async fn restore_native_file(path: String) -> Option<NativeFileMeta> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let candidate = PathBuf::from(path);
+        let allowed = {
+            let registry = registry().lock().ok()?;
+            restore_candidate(&candidate, &registry.known)
+        }?;
+        allow_path(&allowed);
+        native_meta(&allowed).ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Last-resort recovery for a stuck WebView2 profile: the boot guard calls this
@@ -320,13 +643,149 @@ fn clear_webview_cache(window: tauri::WebviewWindow) -> Result<(), String> {
     window.clear_all_browsing_data().map_err(|error| error.to_string())
 }
 
+#[derive(Debug, PartialEq)]
+enum RangeRequest {
+    Full,
+    Partial(u64, u64),
+    Unsatisfiable,
+}
+
+fn parse_range(header: &str, len: u64) -> RangeRequest {
+    let Some((unit, spec)) = header.split_once('=') else {
+        return RangeRequest::Full;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return RangeRequest::Full;
+    }
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return RangeRequest::Full;
+    }
+    if let Some(suffix) = spec.strip_prefix('-') {
+        let Ok(count) = suffix.parse::<u64>() else {
+            return RangeRequest::Full;
+        };
+        if count == 0 {
+            return RangeRequest::Full;
+        }
+        if len == 0 {
+            return RangeRequest::Unsatisfiable;
+        }
+        let start = len.saturating_sub(count);
+        return RangeRequest::Partial(start, len - 1);
+    }
+    let Some((start, end)) = spec.split_once('-') else {
+        return RangeRequest::Full;
+    };
+    let Ok(start) = start.trim().parse::<u64>() else {
+        return RangeRequest::Full;
+    };
+    if start >= len {
+        return RangeRequest::Unsatisfiable;
+    }
+    let end = if end.trim().is_empty() {
+        len - 1
+    } else {
+        let Ok(end) = end.trim().parse::<u64>() else {
+            return RangeRequest::Full;
+        };
+        if end < start {
+            return RangeRequest::Full;
+        }
+        end.min(len - 1)
+    };
+    RangeRequest::Partial(start, end)
+}
+
+fn read_range(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = vec![0u8; (end - start + 1) as usize];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn with_cors(builder: tauri::http::response::Builder) -> tauri::http::response::Builder {
+    builder
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Length, Content-Range, Accept-Ranges",
+        )
+        .header(header::CACHE_CONTROL, "no-store")
+}
+
+fn empty_response(status: StatusCode, allow: Option<&str>) -> Response<Vec<u8>> {
+    let mut builder = with_cors(Response::builder().status(status));
+    if let Some(allow) = allow {
+        builder = builder.header(header::ALLOW, allow);
+    }
+    builder
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+fn pdf_headers() -> tauri::http::response::Builder {
+    with_cors(
+        Response::builder()
+            .header(header::CONTENT_TYPE, "application/pdf")
+            .header(header::ACCEPT_RANGES, "bytes"),
+    )
+}
+
+fn file_response(path: &Path, method: &Method, range: Option<&str>) -> Response<Vec<u8>> {
+    let len = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata.len(),
+        _ => return empty_response(StatusCode::NOT_FOUND, None),
+    };
+    if method.as_str() == "OPTIONS" {
+        return empty_response(StatusCode::NO_CONTENT, None);
+    }
+    if method.as_str() != "GET" && method.as_str() != "HEAD" {
+        return empty_response(StatusCode::METHOD_NOT_ALLOWED, Some("GET, HEAD, OPTIONS"));
+    }
+    if method.as_str() == "HEAD" {
+        return pdf_headers()
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .body(Vec::new())
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    }
+    match range.map(|value| parse_range(value, len)) {
+        Some(RangeRequest::Partial(start, end)) => match read_range(path, start, end) {
+            Ok(bytes) => pdf_headers()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(bytes)
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+            Err(_) => empty_response(StatusCode::INTERNAL_SERVER_ERROR, None),
+        },
+        Some(RangeRequest::Unsatisfiable) => with_cors(
+            Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}")),
+        )
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new())),
+        _ => match std::fs::read(path) {
+            Ok(bytes) => pdf_headers()
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(bytes)
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+            Err(_) => empty_response(StatusCode::INTERNAL_SERVER_ERROR, None),
+        },
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Ok(mut slot) = STARTUP_PDF.lock() {
         *slot = find_startup_pdf_in(&args, None);
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Must be the first plugin: a second launch focuses the running window
         // and hands it the file instead of starting another copy.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
@@ -336,24 +795,75 @@ fn main() {
             }
             // `argv` starts with the executable; relative files come from the
             // second launch's working directory, not this process's.
-            if let Some(file) = find_startup_pdf_in(argv.get(1..).unwrap_or(&[]), Some(Path::new(&cwd))) {
-                match app.get_webview_window("main") {
-                    Some(window) => {
-                        let _ = window.emit("pm:open-native-file", file);
+            if let Some(path) = find_startup_pdf_in(argv.get(1..).unwrap_or(&[]), Some(Path::new(&cwd))) {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let meta = tauri::async_runtime::spawn_blocking(move || native_meta(&path).ok())
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Some(meta) = meta {
+                        match handle.get_webview_window("main") {
+                            Some(window) => {
+                                let _ = window.emit("pm:open-native-file", meta);
+                            }
+                            None => {
+                                let _ = handle.emit("pm:open-native-file", meta);
+                            }
+                        }
                     }
-                    None => {
-                        let _ = app.emit("pm:open-native-file", file);
+                });
+            }
+        }))
+        .register_asynchronous_uri_scheme_protocol("pmpdf", |_app, request, responder| {
+            let method = request.method().clone();
+            let range = request
+                .headers()
+                .get(header::RANGE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let id = request.uri().path().trim_start_matches('/').to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                let response = match registered_backing(&id) {
+                    Some(path) => file_response(&path, &method, range.as_deref()),
+                    None => empty_response(StatusCode::NOT_FOUND, None),
+                };
+                responder.respond(response);
+            });
+        })
+        .setup(|app| {
+            if let Ok(directory) = app.path().app_data_dir() {
+                let _ = std::fs::create_dir_all(&directory);
+                let file = directory.join("known-files.txt");
+                let known = read_known_file(&file);
+                if let Ok(mut registry) = registry().lock() {
+                    registry.known_file = Some(file);
+                    for path in known {
+                        if !registry.known.contains(&path) {
+                            registry.known.push(path);
+                        }
+                    }
+                    // The startup file was allowed before this directory existed.
+                    let allowed: Vec<PathBuf> = registry.paths.iter().map(|path| normalize_path(path)).collect();
+                    for path in allowed {
+                        remember_known(&mut registry, &path);
+                    }
+                    while registry.known.len() > KNOWN_LIMIT {
+                        registry.known.remove(0);
                     }
                 }
             }
-        }))
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_startup_pdf,
             get_boot_query,
             pick_open_files,
             pick_save_file,
-            read_file_bytes,
+            read_file_raw,
             write_file_atomic,
+            release_native_file,
+            restore_native_file,
             clear_webview_cache,
             force_close_window
         ])
@@ -366,23 +876,44 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running PDF Master");
+        .build(tauri::generate_context!())
+        .expect("error while building PDF Master");
+    app.run(|_app, event| {
+        if let tauri::RunEvent::Exit = event {
+            cleanup_snapshots();
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{boot_query, find_startup_pdf_in};
-    use std::path::Path;
+    use super::{
+        allow_path, contains_marker, decode_component, file_response, find_startup_pdf_in,
+        native_meta, parse_range, read_known_file, read_registered, release_native_file,
+        restore_candidate, write_atomic, write_known_file, RangeRequest, FILE_SEQ,
+    };
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use tauri::http::{header, Method, StatusCode};
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
     }
 
+    fn temp_dir(name: &str) -> PathBuf {
+        let sequence = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "pdf-master-{name}-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
     fn builds_the_frontend_query() {
         assert_eq!(
-            boot_query(&args(&["--new", "A4 Landscape", "--fullscreen", "--print"])),
+            super::boot_query(&args(&["--new", "A4 Landscape", "--fullscreen", "--print"])),
             "new=A4+Landscape&fullscreen=1&print=1"
         );
     }
@@ -390,33 +921,206 @@ mod tests {
     #[test]
     fn accepts_slash_flags_and_off_values() {
         assert_eq!(
-            boot_query(&args(&["/new:A4", "/fullscreen=false", "/print=0"])),
+            super::boot_query(&args(&["/new:A4", "/fullscreen=false", "/print=0"])),
             "new=A4"
         );
         assert_eq!(
-            boot_query(&args(&["--FULLSCREEN", "--no-print"])),
+            super::boot_query(&args(&["--FULLSCREEN", "--no-print"])),
             "fullscreen=1"
         );
-        assert_eq!(boot_query(&args(&["--fullscreen=off", "--print=NO"])), "");
+        assert_eq!(super::boot_query(&args(&["--fullscreen=off", "--print=NO"])), "");
     }
 
     #[test]
     fn ignores_an_empty_new_value() {
-        assert_eq!(boot_query(&args(&["--new=", "--print"])), "print=1");
-        assert_eq!(boot_query(&args(&["--new", "", "--print"])), "print=1");
+        assert_eq!(super::boot_query(&args(&["--new=", "--print"])), "print=1");
+        assert_eq!(super::boot_query(&args(&["--new", "", "--print"])), "print=1");
     }
 
     #[test]
     fn resolves_a_relative_startup_file_against_the_launch_cwd() {
-        let dir = std::env::temp_dir().join(format!("pdf-master-startup-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("startup");
         std::fs::write(dir.join("notes.pdf"), b"%PDF-1.4\n").unwrap();
 
         let found = find_startup_pdf_in(&args(&["notes.pdf"]), Some(&dir)).expect("resolved relative path");
-        assert_eq!(found.name, "notes.pdf");
-        assert_eq!(found.base64, "JVBERi0xLjQK");
-        assert!(Path::new(&found.path).is_file());
+        assert_eq!(found.file_name().unwrap(), "notes.pdf");
+        assert!(found.is_file());
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_a_marker_split_across_chunks() {
+        let data = b"xxxxxxxxPDFMasterAnnotationsyyyy".to_vec();
+        assert!(contains_marker(std::io::Cursor::new(data), 7).unwrap());
+        assert!(!contains_marker(std::io::Cursor::new(b"PDFMaster".to_vec()), 3).unwrap());
+    }
+
+    #[test]
+    fn metadata_and_raw_reads_use_the_registry() {
+        let dir = temp_dir("meta");
+        let path = dir.join("sample.pdf");
+        let bytes = b"%PDF-1.4\nPDFMasterAnnotations\n";
+        std::fs::write(&path, bytes).unwrap();
+        allow_path(&path);
+
+        let meta = native_meta(&path).unwrap();
+        assert_eq!(meta.name, "sample.pdf");
+        assert_eq!(meta.size, bytes.len() as u64);
+        assert!(meta.has_sidecar);
+        assert_eq!(read_registered(&meta.id).unwrap(), bytes);
+        assert!(read_registered("unknown-id").is_err());
+
+        release_native_file(meta.id);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_sidecar_scan_skips_markdown() {
+        let dir = temp_dir("markdown");
+        let path = dir.join("notes.md");
+        std::fs::write(&path, b"PDFMasterAnnotations but not a PDF").unwrap();
+        allow_path(&path);
+        let meta = native_meta(&path).unwrap();
+        assert!(!meta.has_sidecar);
+        release_native_file(meta.id);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn decodes_strict_percent_escapes() {
+        assert_eq!(
+            decode_component("C%3A%5CUsers%5CA%20B%5C100%25%20%E2%9C%93.pdf").unwrap(),
+            "C:\\Users\\A B\\100% \u{2713}.pdf"
+        );
+        assert_eq!(decode_component("a+b").unwrap(), "a+b");
+        assert!(decode_component("%ZZ").is_err());
+        assert!(decode_component("%2").is_err());
+    }
+
+    #[test]
+    fn parses_single_byte_ranges() {
+        let cases = [
+            ("bytes=0-9", 100, RangeRequest::Partial(0, 9)),
+            ("bytes=90-", 100, RangeRequest::Partial(90, 99)),
+            ("bytes=-10", 100, RangeRequest::Partial(90, 99)),
+            ("bytes=95-200", 100, RangeRequest::Partial(95, 99)),
+            ("bytes=100-", 100, RangeRequest::Unsatisfiable),
+            ("bytes=5-2", 100, RangeRequest::Full),
+            ("bytes=-0", 100, RangeRequest::Full),
+            ("bytes=0-", 0, RangeRequest::Unsatisfiable),
+            ("junk", 100, RangeRequest::Full),
+            ("bytes=0-1,4-5", 100, RangeRequest::Full),
+            ("Bytes = 3 - 4", 100, RangeRequest::Partial(3, 4)),
+        ];
+        for (value, len, expected) in cases {
+            assert_eq!(parse_range(value, len), expected, "{value} with len {len}");
+        }
+    }
+
+    #[test]
+    fn serves_full_partial_head_and_416_responses() {
+        let dir = temp_dir("range");
+        let path = dir.join("data.pdf");
+        let data: Vec<u8> = (0..100).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let partial = file_response(&path, &Method::GET, Some("bytes=10-19"));
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(partial.body(), &data[10..20]);
+        assert_eq!(
+            partial.headers().get(header::CONTENT_RANGE).unwrap().to_str().unwrap(),
+            "bytes 10-19/100"
+        );
+        assert_eq!(
+            partial.headers().get(header::CONTENT_LENGTH).unwrap().to_str().unwrap(),
+            "10"
+        );
+        assert_eq!(
+            partial.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap().to_str().unwrap(),
+            "Range"
+        );
+
+        let full = file_response(&path, &Method::GET, None);
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(full.body(), &data);
+
+        let head = file_response(&path, &Method::HEAD, None);
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.body().is_empty());
+        assert_eq!(
+            head.headers().get(header::CONTENT_LENGTH).unwrap().to_str().unwrap(),
+            "100"
+        );
+
+        let unsatisfiable = file_response(&path, &Method::GET, Some("bytes=100-"));
+        assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            unsatisfiable.headers().get(header::CONTENT_RANGE).unwrap().to_str().unwrap(),
+            "bytes */100"
+        );
+
+        let missing = file_response(&dir.join("missing.pdf"), &Method::GET, None);
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_atomic_rejects_bad_pdfs_and_markdown_writes_freely() {
+        let dir = temp_dir("write-checks");
+        let path = dir.join("doc.pdf");
+        assert!(write_atomic(&path, b"not a pdf").is_err());
+        assert!(write_atomic(&path, b"").is_err());
+
+        let markdown = dir.join("notes.md");
+        assert_eq!(write_atomic(&markdown, b"# Notes").unwrap(), 7);
+        assert_eq!(std::fs::read(&markdown).unwrap(), b"# Notes");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn overwriting_keeps_open_ids_on_the_untouched_bytes() {
+        let dir = temp_dir("snapshot");
+        let path = dir.join("doc.pdf");
+        let old = b"%PDF-1.7 old bytes";
+        let new = b"%PDF-1.7 new bytes";
+        std::fs::write(&path, old).unwrap();
+        allow_path(&path);
+        let meta = native_meta(&path).unwrap();
+
+        assert_eq!(write_atomic(&path, new).unwrap(), new.len() as u64);
+        assert_eq!(std::fs::read(&path).unwrap(), new);
+        assert_eq!(read_registered(&meta.id).unwrap(), old);
+
+        release_native_file(meta.id);
+        assert_eq!(std::fs::read(&path).unwrap(), new);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn known_files_round_trip_unicode_paths() {
+        let dir = temp_dir("known");
+        let file = dir.join("known-files.txt");
+        let path = dir.join("\u{dc}n\u{ef}code + name.pdf");
+        write_known_file(&file, &[path.clone()]).unwrap();
+        assert_eq!(read_known_file(&file), vec![path]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restores_only_known_files_with_supported_extensions() {
+        let dir = temp_dir("restore");
+        let pdf = dir.join("known.pdf");
+        let exe = dir.join("known.exe");
+        std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&exe, b"MZ").unwrap();
+        let known = vec![super::normalize_path(&pdf), super::normalize_path(&exe)];
+
+        assert_eq!(restore_candidate(&pdf, &known), Some(pdf.clone()));
+        assert!(restore_candidate(&dir.join("other.pdf"), &known).is_none());
+        assert!(restore_candidate(&exe, &known).is_none());
+        assert!(restore_candidate(Path::new("relative.pdf"), &known).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

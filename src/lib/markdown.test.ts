@@ -181,7 +181,7 @@ describe("markdown documents", () => {
   });
 
   it("round-trips through a workspace backup", async () => {
-    const text = await workspaceBackup([tab], tab.id).text();
+    const text = await (await workspaceBackup([tab], tab.id)).text();
     const parsed = parseWorkspaceBackup(text);
     expect(parsed?.tabs[0].markdown).toEqual(tab.markdown);
     expect(parsed?.tabs[0].pages).toEqual([]);

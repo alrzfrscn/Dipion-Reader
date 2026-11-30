@@ -32,6 +32,7 @@ import { paperGeometry } from "./paper";
 import { pageSizeMm } from "./pageUtils";
 import { resolveStamp } from "./customStamps";
 import { base64ToBytes, bytesToBase64 } from "./base64";
+import { nativeReadFile } from "./nativeFiles";
 import type { LineStyleName } from "./types";
 
 export const PT_PER_MM = 72 / 25.4;
@@ -142,10 +143,27 @@ interface PageCache {
 }
 const pageCache = new Map<string, PageCache>();
 
+/** True for the native range-backed URLs, including duplicate-tab `?copy=` variants. */
+export function isStreamingPdfUrl(url: string): boolean {
+  return (
+    url.startsWith("pmpdf://") ||
+    url.startsWith("http://pmpdf.localhost/") ||
+    url.startsWith("https://pmpdf.localhost/")
+  );
+}
+
 export function getPdfDocument(url: string) {
   let cached = documentCache.get(url);
   if (!cached) {
-    const promise = loadPdfjs().then((pdfjs) => pdfjs.getDocument({ url }).promise);
+    const promise = loadPdfjs().then((pdfjs) =>
+      // Only the disk-backed `pmpdf` protocol streams with ranged reads; blob
+      // URLs already hold their bytes and must keep the default loading mode.
+      pdfjs.getDocument(
+        isStreamingPdfUrl(url)
+          ? { url, disableAutoFetch: true, disableStream: false, rangeChunkSize: 65536 }
+          : { url },
+      ).promise,
+    );
     // A failed load must not poison the cache.
     void promise.catch(() => {
       if (documentCache.get(url) === promise) documentCache.delete(url);
@@ -1497,12 +1515,22 @@ export async function combinePdfs(parts: Uint8Array[]): Promise<Uint8Array> {
   return merged.save();
 }
 
-/** Convenience wrapper used by the Save button and the tests. */
-export function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode): PdfExportInput {
+/** Convenience wrapper used by Save, Print, Combine and the tests. */
+export async function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode): Promise<PdfExportInput> {
+  // A streaming native tab has no bytes; read them only for this export, then
+  // let the caller release them. A sidecar file is cleaned before pdf-lib sees it.
+  let sourceBytes = tab.pdf?.bytes;
+  if (!sourceBytes && tab.pdf?.native && tab.fileId) {
+    sourceBytes = await nativeReadFile(tab.fileId);
+    const sidecar = await loadSidecar(sourceBytes).catch(() => null);
+    if (sidecar?.bakedInkStream) {
+      sourceBytes = await stripBakedInkStreams(sourceBytes, sidecar).catch(() => sourceBytes);
+    }
+  }
   return {
     title: tab.title,
     mode,
-    sourceBytes: tab.pdf?.bytes,
+    sourceBytes,
     bookmarks: tab.pdf?.bookmarks,
     pages: tab.pages.map((page) => {
       const size = pageSizeMm(tab, page);
