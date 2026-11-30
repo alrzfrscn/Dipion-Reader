@@ -56,32 +56,52 @@ function FileAction({
 }
 
 function PagePill() {
-  const tabs = useDocStore((state) => state.tabs);
-  const activeId = useDocStore((state) => state.activeId);
+  // Primitive selectors only: a 690-page book must not rebuild this toolbar.
   const page = useDocStore((state) => state.page);
+  const count = useDocStore((state) => {
+    const tab = state.tabs.find((item) => item.id === state.activeId) ?? state.tabs[0];
+    return tab?.pages.length ?? 0;
+  });
   const setPage = useDocStore((state) => state.setPage);
-  const tab = tabs.find((item) => item.id === activeId) ?? tabs[0];
-  if (!tab) return null;
-  const count = tab.pages.length;
-  const current = Math.min(Math.max(1, page), count);
+  const current = Math.min(Math.max(1, page), Math.max(1, count));
+  const [text, setText] = useState(String(current));
+
+  useEffect(() => setText(String(current)), [current]);
+
+  if (count === 0) return null;
+
+  const commit = () => {
+    const parsed = Number.parseInt(text, 10);
+    const next = Number.isFinite(parsed) ? Math.min(Math.max(1, parsed), count) : current;
+    setPage(next);
+    setText(String(next));
+  };
 
   return (
     <div className="pill">
       <button type="button" className="icon-btn h-7 w-7" aria-label="Previous page" disabled={current <= 1} onClick={() => setPage(current - 1)}>
         <ChevronLeft size={14} strokeWidth={1.75} />
       </button>
-      <select
-        className="h-7 min-w-[64px] max-w-[96px] cursor-pointer whitespace-nowrap rounded-md bg-transparent px-0.5 text-center text-[11.5px] font-medium tabular-nums outline-none"
+      <input
+        className="h-7 w-[38px] min-w-0 rounded-md bg-transparent px-0.5 text-center text-[11.5px] font-medium tabular-nums outline-none"
         aria-label="Jump to page"
-        value={current}
-        onChange={(event) => setPage(Number(event.target.value))}
-      >
-        {tab.pages.map((item, index) => (
-          <option key={item.id} value={index + 1}>
-            {index + 1} / {count}
-          </option>
-        ))}
-      </select>
+        inputMode="numeric"
+        value={text}
+        onChange={(event) => setText(event.target.value.replace(/[^0-9]/g, ""))}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+            event.currentTarget.blur();
+          }
+          if (event.key === "Escape") {
+            setText(String(current));
+            event.currentTarget.blur();
+          }
+        }}
+      />
+      <span className="whitespace-nowrap text-[11px] text-muted tabular-nums">/ {count}</span>
       <button type="button" className="icon-btn h-7 w-7" aria-label="Next page" disabled={current >= count} onClick={() => setPage(current + 1)}>
         <ChevronRight size={14} strokeWidth={1.75} />
       </button>

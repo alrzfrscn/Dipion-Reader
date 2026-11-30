@@ -50,12 +50,44 @@ const initialTabs: DocumentTab[] = [
   },
 ];
 
+/**
+ * One undo entry: a single page's annotations for an annotation edit, or every
+ * page for a structural change that a page snapshot cannot describe.
+ */
+export type HistorySnapshot =
+  | { kind: "page"; pageIndex: number; pageId: string; annotations: DocumentPage["annotations"] }
+  | { kind: "pages"; pages: DocumentPage[] };
+
 export interface HistoryEntry {
-  past: DocumentPage[][];
-  future: DocumentPage[][];
+  /** Legacy snapshots are bare page arrays; they stay readable so old sessions undo. */
+  past: (HistorySnapshot | DocumentPage[])[];
+  future: (HistorySnapshot | DocumentPage[])[];
   /** Markdown tabs undo by content snapshot; a tab uses one pair or the other. */
   mdPast?: string[];
   mdFuture?: string[];
+}
+
+/** The same shape as the entry being undone, taken from the tab as it is now. */
+function currentSnapshot(tab: DocumentTab, like: HistorySnapshot): HistorySnapshot {
+  if (like.kind === "page") {
+    const at = tab.pages.findIndex((page) => page.id === like.pageId);
+    const page = tab.pages[at >= 0 ? at : like.pageIndex];
+    if (page) {
+      return { kind: "page", pageIndex: at >= 0 ? at : like.pageIndex, pageId: page.id, annotations: page.annotations.slice() };
+    }
+  }
+  return { kind: "pages", pages: clonePages(tab.pages) };
+}
+
+function restoreSnapshot(tab: DocumentTab, snapshot: HistorySnapshot | DocumentPage[]): DocumentTab {
+  if (Array.isArray(snapshot)) return withPageCount(tab, clonePages(snapshot));
+  if (snapshot.kind === "pages") return withPageCount(tab, snapshot.pages);
+  // Structural edits can move a page; the id keeps the ink on the right one.
+  const byId = tab.pages.findIndex((page) => page.id === snapshot.pageId);
+  const at = byId >= 0 ? byId : snapshot.pageIndex;
+  if (!tab.pages[at]) return tab;
+  const pages = tab.pages.map((page, index) => (index === at ? { ...page, annotations: snapshot.annotations.slice() } : page));
+  return withPageCount(tab, pages);
 }
 
 /** Typing coalesces into one undo step; a pause longer than this starts a new one. */
@@ -119,7 +151,10 @@ interface DocState {
   markSaved: (tabId: string) => void;
   addBookmark: (title: string) => void;
   restore: (tabs: DocumentTab[], activeId: string) => Promise<void>;
+  /** Structural change: snapshots every page. */
   pushHistory: (tabId?: string) => void;
+  /** Annotation edit: snapshots one page's annotations only. */
+  pushPageHistory: (tabId: string, pageIndex: number) => void;
   undo: (tabId?: string) => void;
   redo: (tabId?: string) => void;
 }
@@ -1021,7 +1056,23 @@ export const useDocStore = create<DocState>((set, get) => ({
       return;
     }
     const entry = state.history[tab.id] ?? { past: [], future: [] };
-    const past = [...entry.past, clonePages(tab.pages)].slice(-HISTORY_LIMIT);
+    const snapshot: HistorySnapshot = { kind: "pages", pages: clonePages(tab.pages) };
+    const past = [...entry.past, snapshot].slice(-HISTORY_LIMIT);
+    set({ history: { ...state.history, [tab.id]: { past, future: [] } } });
+  },
+  pushPageHistory: (tabId, pageIndex) => {
+    const state = get();
+    const tab = tabOf(state, tabId);
+    const page = tab?.pages[pageIndex];
+    if (!tab || !page) return;
+    const entry = state.history[tab.id] ?? { past: [], future: [] };
+    const snapshot: HistorySnapshot = {
+      kind: "page",
+      pageIndex,
+      pageId: page.id,
+      annotations: page.annotations.slice(),
+    };
+    const past = [...entry.past, snapshot].slice(-HISTORY_LIMIT);
     set({ history: { ...state.history, [tab.id]: { past, future: [] } } });
   },
   undo: (tabId) => {
@@ -1053,13 +1104,15 @@ export const useDocStore = create<DocState>((set, get) => ({
     const entry = state.history[tab.id];
     const previous = entry?.past[entry.past.length - 1];
     if (!entry || !previous) return;
+    const snapshot: HistorySnapshot = Array.isArray(previous) ? { kind: "pages", pages: previous } : previous;
+    const restored = restoreSnapshot(tab, snapshot);
     set({
-      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...withPageCount(item, previous), dirty: true } : item)),
+      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...restored, dirty: true } : item)),
       history: {
         ...state.history,
-        [tab.id]: { past: entry.past.slice(0, -1), future: [clonePages(tab.pages), ...entry.future] },
+        [tab.id]: { past: entry.past.slice(0, -1), future: [currentSnapshot(tab, snapshot), ...entry.future] },
       },
-      page: clamp(state.page, 1, previous.length),
+      page: clamp(state.page, 1, restored.pages.length),
     });
   },
   redo: (tabId) => {
@@ -1091,13 +1144,15 @@ export const useDocStore = create<DocState>((set, get) => ({
     const entry = state.history[tab.id];
     const next = entry?.future[0];
     if (!entry || !next) return;
+    const snapshot: HistorySnapshot = Array.isArray(next) ? { kind: "pages", pages: next } : next;
+    const restored = restoreSnapshot(tab, snapshot);
     set({
-      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...withPageCount(item, next), dirty: true } : item)),
+      tabs: state.tabs.map((item) => (item.id === tab.id ? { ...restored, dirty: true } : item)),
       history: {
         ...state.history,
-        [tab.id]: { past: [...entry.past, clonePages(tab.pages)], future: entry.future.slice(1) },
+        [tab.id]: { past: [...entry.past, currentSnapshot(tab, snapshot)], future: entry.future.slice(1) },
       },
-      page: clamp(state.page, 1, next.length),
+      page: clamp(state.page, 1, restored.pages.length),
     });
   },
 }));

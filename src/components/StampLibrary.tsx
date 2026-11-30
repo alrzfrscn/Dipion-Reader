@@ -1,11 +1,12 @@
 import { X } from "lucide-react";
-import { stamps, userStamps } from "../lib/data";
+import { useStampCatalog } from "../lib/stampCatalog";
 import { useUIStore } from "../stores/useUIStore";
 import { StampGallery } from "./StampGallery";
 
 export function StampLibrary() {
   const open = useUIStore((state) => state.libraryOpen);
   const setLibraryOpen = useUIStore((state) => state.setLibraryOpen);
+  const { stamps, userStamps } = useStampCatalog();
   if (!open) return null;
 
   return (

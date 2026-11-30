@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { presets, stamps } from "../lib/data";
+import { presets } from "../lib/data";
+import { factoryStamps } from "../lib/stampCatalog";
 import { BASE_PROPS, presetPatch, presetsFor } from "../lib/presets";
 import { applyToolPatch } from "../lib/sync";
 import { isShapeTool, TOOLS } from "../lib/tools";
@@ -17,7 +18,7 @@ function initialProps(): Record<ToolId, ToolProps> {
 
 function stampPresetId(preset: Preset): string | null {
   if (preset.family !== "stamp") return null;
-  return stamps.find((stamp) => stamp.title.en === preset.title)?.id ?? null;
+  return factoryStamps().find((stamp) => stamp.title.en === preset.title)?.id ?? null;
 }
 
 interface ToolState {
@@ -44,7 +45,7 @@ export const useToolStore = create<ToolState>((set, get) => ({
   props: initialProps(),
   sync: false,
   activePreset: {},
-  selectedStampId: stamps[0]?.id ?? null,
+  selectedStampId: factoryStamps()[0]?.id ?? null,
   recentStamps: [],
   setTool: (activeTool) => {
     useFavoritesStore.getState().setActiveFavorite(null);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookmarkPlus,
   BringToFront,
@@ -69,6 +69,7 @@ import {
 import { CANVAS_TOUCH_ACTION, drawsWithPointer } from "../../lib/canvasInput";
 import { PX_PER_MM } from "../../lib/paper";
 import { resolveStamp, useCustomStampStore } from "../../lib/customStamps";
+import { useStampCatalog } from "../../lib/stampCatalog";
 import { captureRegion, readImageFile, type RasterImage } from "../../lib/raster";
 import { renderPdfPage } from "../../lib/pdfEngine";
 import { addImageStamp } from "../../lib/images";
@@ -124,17 +125,24 @@ type Interaction =
       hasRealPressure: boolean;
     }
   | { kind: "shape"; start: Pt; tool: ShapeType }
-  | { kind: "move"; last: Pt; pushed: boolean }
+  | { kind: "move"; start: Pt; initial: Annotation[]; box: BBox }
   | { kind: "marquee"; start: Pt; additive: boolean }
   | { kind: "lasso"; points: Pt[] }
-  | { kind: "scale"; handle: HandleId; box: BBox; initial: Annotation[]; pushed: boolean }
-  | { kind: "rotate"; center: Pt; startAngle: number; initial: Annotation[]; pushed: boolean }
+  | { kind: "scale"; handle: HandleId; box: BBox; initial: Annotation[] }
+  | { kind: "rotate"; center: Pt; startAngle: number; initial: Annotation[]; box: BBox }
   | { kind: "stamp"; start: Pt }
   | { kind: "erase"; last: Pt; split: boolean; pushed: boolean }
   | { kind: "text"; start: Pt }
   | { kind: "snapshot"; start: Pt }
   | { kind: "measure"; start: Pt }
   | null;
+
+/** Live drag geometry: the selection is drawn transformed, the store is untouched. */
+interface Preview {
+  ids: Set<string>;
+  transform: string;
+  bounds: BBox;
+}
 
 interface TextEditState {
   draft: TextAnnotation;
@@ -156,6 +164,54 @@ const LONG_PRESS_TOOLS = ["line", "arrow", "rectangle", "ellipse", "polygon", "d
 
 function distance(a: Pt, b: Pt): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+/** Axis-aligned box around a box rotated about `center`, in degrees. */
+function rotatedBounds(box: BBox, center: Pt, degrees: number): BBox {
+  const radians = (degrees * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const corners: Pt[] = [
+    [box.x, box.y],
+    [box.x + box.width, box.y],
+    [box.x + box.width, box.y + box.height],
+    [box.x, box.y + box.height],
+  ].map(([x, y]) => [
+    center[0] + (x - center[0]) * cos - (y - center[1]) * sin,
+    center[1] + (x - center[0]) * sin + (y - center[1]) * cos,
+  ]);
+  const xs = corners.map(([x]) => x);
+  const ys = corners.map(([, y]) => y);
+  return {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    width: Math.max(...xs) - Math.min(...xs),
+    height: Math.max(...ys) - Math.min(...ys),
+  };
+}
+
+/** Scale and anchor for a resize handle dragged to `point`; both drag and commit use it. */
+function scaleFromPointer(box: BBox, handle: HandleId, point: Pt, uniform: boolean): { anchor: Pt; sx: number; sy: number } {
+  const handles = handlePoints(box, 0);
+  const opposite: Record<HandleId, HandleId> = {
+    nw: "se", n: "s", ne: "sw", e: "w", se: "nw", s: "n", sw: "ne", w: "e", rotate: "se",
+  };
+  const anchor = handles[opposite[handle]];
+  const grip = handles[handle];
+  const horizontal = handle !== "n" && handle !== "s";
+  const vertical = handle !== "e" && handle !== "w";
+  let sx = horizontal ? (point[0] - anchor[0]) / (grip[0] - anchor[0]) : 1;
+  let sy = vertical ? (point[1] - anchor[1]) / (grip[1] - anchor[1]) : 1;
+  if (!Number.isFinite(sx) || Math.abs(sx) < 0.02) sx = 0.02;
+  if (!Number.isFinite(sy) || Math.abs(sy) < 0.02) sy = 0.02;
+  sx = Math.max(0.02, sx);
+  sy = Math.max(0.02, sy);
+  if (uniform && horizontal && vertical) {
+    const factor = Math.max(sx, sy);
+    sx = factor;
+    sy = factor;
+  }
+  return { anchor, sx, sy };
 }
 
 function snapAngle(start: Pt, end: Pt): Pt {
@@ -260,7 +316,7 @@ function DimensionView({ shape, markerPrefix }: { shape: ShapeAnnotation; marker
   );
 }
 
-function AnnotationView({ annotation, markerPrefix }: { annotation: Annotation; markerPrefix: string }) {
+const AnnotationView = memo(function AnnotationView({ annotation, markerPrefix }: { annotation: Annotation; markerPrefix: string }) {
   if (annotation.hidden) return null;
   if (annotation.type === "pen") {
     const style = annotation.penStyle ?? (annotation.sensitivity ? "pro" : "basic");
@@ -327,11 +383,12 @@ function AnnotationView({ annotation, markerPrefix }: { annotation: Annotation; 
       markerStart={arrow ? markerUrl(shape.arrowTail, markerPrefix) : undefined}
     />
   );
-}
+});
 
 function StampView({ stamp }: { stamp: StampAnnotation }) {
   // The library copy wins; the annotation only carries bytes for a stamp that
-  // no longer resolves.
+  // no longer resolves. Subscribing re-renders this once the lazy catalog lands.
+  useStampCatalog((state) => state.loaded);
   const href = stamp.imageUrl || resolveStamp(stamp.stampId)?.imageUrl;
   if (!href) return null;
   const cx = stamp.xMm + stamp.widthMm / 2;
@@ -354,6 +411,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   const svgRef = useRef<SVGSVGElement>(null);
   const interaction = useRef<Interaction>(null);
   const [draft, setDraft] = useState<Draft>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const draftInkRef = useRef<SVGPathElement>(null);
+  const draftInk = useRef<{ points: InkPoint[]; tool: "pen" | "marker" } | null>(null);
+  const inkFrame = useRef(0);
   const [measure, setMeasure] = useState<MeasureState>({ points: [], cursor: null, finished: false });
   const [textEdit, setTextEdit] = useState<TextEditState | null>(null);
   const [formulaEdit, setFormulaEdit] = useState<{ annotation: FormulaAnnotation; anchor: { x: number; y: number } } | null>(null);
@@ -380,9 +441,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     return all.find((item) => item.id === scaleId) ?? PRESET_SCALES[0];
   }, [customScales, scaleId]);
 
+  const selectionSet = useMemo(() => new Set(selection), [selection]);
   const chosen = useMemo(
-    () => page.annotations.filter((annotation) => selection.includes(annotation.id)),
-    [page.annotations, selection],
+    () => page.annotations.filter((annotation) => selectionSet.has(annotation.id)),
+    [page.annotations, selectionSet],
   );
   const bounds = useMemo(() => selectionBounds(chosen), [chosen]);
   const locked = chosen.length > 0 && chosen.every((annotation) => annotation.locked);
@@ -397,6 +459,28 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     if (!svg || !ctm) return [0, 0];
     const point = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
     return [point.x, point.y];
+  };
+
+  /** Repaint the live stroke at most once per frame; pointermove never re-renders. */
+  const paintDraftInk = () => {
+    inkFrame.current = 0;
+    const live = draftInk.current;
+    const element = draftInkRef.current;
+    if (!live || !element) return;
+    element.setAttribute(
+      "d",
+      live.tool === "pen"
+        ? inkPath(live.points, toolProps.thicknessMm, {
+            ...penStyleOptions(toolProps.penStyle, toolProps.pressureLevel),
+            simulatePressure: false,
+          })
+        : markerPath(live.points, toolProps.thicknessMm, toolProps.tipStyle),
+    );
+  };
+
+  const scheduleDraftInk = () => {
+    if (inkFrame.current) return;
+    inkFrame.current = requestAnimationFrame(paintDraftInk);
   };
 
   const cancelLongPress = () => {
@@ -482,7 +566,13 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     };
     const cancelDraft = () => {
       interaction.current = null;
+      if (inkFrame.current) {
+        cancelAnimationFrame(inkFrame.current);
+        inkFrame.current = 0;
+      }
+      draftInk.current = null;
       setDraft(null);
+      setPreview(null);
     };
     const pinchStart = () => {
       pinching.current = true;
@@ -700,9 +790,11 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   const startSelect = (point: Pt, additive: boolean) => {
     const hit = selectAt(point, additive);
     if (hit) {
-      if (useAnnotationStore.getState().selection.includes(hit.id)) {
-        interaction.current = { kind: "move", last: point, pushed: false };
-      }
+      const ids = new Set(useAnnotationStore.getState().selection);
+      if (!ids.has(hit.id)) return;
+      const initial = structuredClone(page.annotations.filter((annotation) => ids.has(annotation.id) && !annotation.locked));
+      const box = selectionBounds(initial);
+      if (box) interaction.current = { kind: "move", start: point, initial, box };
       return;
     }
     interaction.current = { kind: "marquee", start: point, additive };
@@ -763,16 +855,20 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           point[1],
           toolProps.pressureSensitive ? initialInkPressure(event.pointerType, event.pressure) : 0.5,
         ];
+        const points = [ink];
         begin({
           kind: "ink",
-          points: [ink],
+          points,
           tool: activeTool,
           start: point,
           last: point,
           lastTime: event.timeStamp,
           hasRealPressure: toolProps.pressureSensitive && isRealPen(event.pointerType, event.pressure),
         });
-        setDraft({ kind: "ink", points: [ink], tool: activeTool });
+        draftInk.current = { points, tool: activeTool };
+        setDraft({ kind: "ink", points, tool: activeTool });
+        // The live path has no `d` prop; paint it once the ref exists.
+        scheduleDraftInk();
         return;
       }
       case "line":
@@ -926,7 +1022,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       }
       if (!changed) return;
       current.points = points;
-      setDraft({ kind: "ink", points, tool: current.tool });
+      draftInk.current = { points, tool: current.tool };
+      scheduleDraftInk();
       return;
     }
     if (current.kind === "shape") {
@@ -970,72 +1067,42 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       return;
     }
     if (current.kind === "move") {
-      const dx = point[0] - current.last[0];
-      const dy = point[1] - current.last[1];
+      const dx = point[0] - current.start[0];
+      const dy = point[1] - current.start[1];
       if (Math.hypot(dx, dy) <= 0.01 || locked) return;
-      if (!current.pushed) {
-        useDocStore.getState().pushHistory(tabId);
-        current.pushed = true;
-      }
-      useAnnotationStore.getState().transform((annotation) => translateAnnotation(annotation, dx, dy));
-      current.last = point;
+      setPreview({
+        ids: new Set(current.initial.map((annotation) => annotation.id)),
+        transform: `translate(${dx} ${dy})`,
+        bounds: { ...current.box, x: current.box.x + dx, y: current.box.y + dy },
+      });
       return;
     }
     if (current.kind === "scale") {
-      const { box, handle } = current;
-      const handles = handlePoints(box, 0);
-      const opposite: Record<HandleId, HandleId> = {
-        nw: "se", n: "s", ne: "sw", e: "w", se: "nw", s: "n", sw: "ne", w: "e", rotate: "se",
-      };
-      const anchor = handles[opposite[handle]];
-      const grip = handles[handle];
-      const horizontal = handle !== "n" && handle !== "s";
-      const vertical = handle !== "e" && handle !== "w";
-      let sx = horizontal ? (point[0] - anchor[0]) / (grip[0] - anchor[0]) : 1;
-      let sy = vertical ? (point[1] - anchor[1]) / (grip[1] - anchor[1]) : 1;
-      if (!Number.isFinite(sx) || Math.abs(sx) < 0.02) sx = 0.02;
-      if (!Number.isFinite(sy) || Math.abs(sy) < 0.02) sy = 0.02;
-      sx = Math.max(0.02, sx);
-      sy = Math.max(0.02, sy);
-      if ((event.shiftKey || event.ctrlKey) && horizontal && vertical) {
-        const factor = Math.max(sx, sy);
-        sx = factor;
-        sy = factor;
-      }
-      if (!current.pushed && (Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001)) {
-        useDocStore.getState().pushHistory(tabId);
-        current.pushed = true;
-      }
-      const initial = new Map(current.initial.map((annotation) => [annotation.id, annotation]));
-      useAnnotationStore.getState().mutate(
-        (annotations) =>
-          annotations.map((annotation) => {
-            const base = initial.get(annotation.id);
-            return base ? scaleAnnotation(base, anchor, sx, sy) : annotation;
-          }),
-        false,
-      );
+      const { anchor, sx, sy } = scaleFromPointer(current.box, current.handle, point, event.shiftKey || event.ctrlKey);
+      if (Math.abs(sx - 1) <= 0.001 && Math.abs(sy - 1) <= 0.001) return;
+      const { box } = current;
+      setPreview({
+        ids: new Set(current.initial.map((annotation) => annotation.id)),
+        transform: `translate(${anchor[0]} ${anchor[1]}) scale(${sx} ${sy}) translate(${-anchor[0]} ${-anchor[1]})`,
+        bounds: {
+          x: anchor[0] + (box.x - anchor[0]) * sx,
+          y: anchor[1] + (box.y - anchor[1]) * sy,
+          width: box.width * sx,
+          height: box.height * sy,
+        },
+      });
       return;
     }
     if (current.kind === "rotate") {
       const angle = (Math.atan2(point[1] - current.center[1], point[0] - current.center[0]) * 180) / Math.PI;
       let delta = angle - current.startAngle;
       if (event.shiftKey) delta = Math.round(delta / 15) * 15;
-      if (!current.pushed && Math.abs(delta) > 0.01) {
-        useDocStore.getState().pushHistory(tabId);
-        current.pushed = true;
-      }
-      const initial = current.initial;
-      useAnnotationStore.getState().mutate(
-        (annotations) => {
-          const map = new Map(initial.map((annotation) => [annotation.id, annotation]));
-          return annotations.map((annotation) => {
-            const base = map.get(annotation.id);
-            return base ? rotateAnnotation(base, current.center, delta) : annotation;
-          });
-        },
-        false,
-      );
+      if (Math.abs(delta) <= 0.01) return;
+      setPreview({
+        ids: new Set(current.initial.map((annotation) => annotation.id)),
+        transform: `rotate(${delta} ${current.center[0]} ${current.center[1]})`,
+        bounds: rotatedBounds(current.box, current.center, delta),
+      });
     }
   };
 
@@ -1059,11 +1126,17 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   const onPointerUp = (event: React.PointerEvent<SVGSVGElement>) => {
     cancelLongPress();
+    if (inkFrame.current) {
+      cancelAnimationFrame(inkFrame.current);
+      inkFrame.current = 0;
+    }
+    draftInk.current = null;
     const current = interaction.current;
     interaction.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (!current) {
       setDraft(null);
+      setPreview(null);
       return;
     }
     const point = toMm(event.clientX, event.clientY);
@@ -1103,7 +1176,49 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       if (box.width > 0.6 || box.height > 0.6) selectInBox(box, current.additive);
     }
     if (current.kind === "lasso") selectInLasso(current.points);
+    // A drag commits once, as a single undo step; the store was untouched until now.
+    if (current.kind === "move") {
+      const dx = point[0] - current.start[0];
+      const dy = point[1] - current.start[1];
+      if (!locked && Math.hypot(dx, dy) > 0.01) {
+        useDocStore.getState().pushPageHistory(tabId, pageIndex);
+        useAnnotationStore.getState().transform((annotation) => translateAnnotation(annotation, dx, dy));
+      }
+    }
+    if (current.kind === "scale") {
+      const { anchor, sx, sy } = scaleFromPointer(current.box, current.handle, point, event.shiftKey || event.ctrlKey);
+      if (current.initial.length > 0 && (Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001)) {
+        useDocStore.getState().pushPageHistory(tabId, pageIndex);
+        const initial = new Map(current.initial.map((annotation) => [annotation.id, annotation]));
+        useAnnotationStore.getState().mutate(
+          (annotations) =>
+            annotations.map((annotation) => {
+              const base = initial.get(annotation.id);
+              return base ? scaleAnnotation(base, anchor, sx, sy) : annotation;
+            }),
+          false,
+        );
+      }
+    }
+    if (current.kind === "rotate") {
+      const angle = (Math.atan2(point[1] - current.center[1], point[0] - current.center[0]) * 180) / Math.PI;
+      let delta = angle - current.startAngle;
+      if (event.shiftKey) delta = Math.round(delta / 15) * 15;
+      if (current.initial.length > 0 && Math.abs(delta) > 0.01) {
+        useDocStore.getState().pushPageHistory(tabId, pageIndex);
+        const initial = new Map(current.initial.map((annotation) => [annotation.id, annotation]));
+        useAnnotationStore.getState().mutate(
+          (annotations) =>
+            annotations.map((annotation) => {
+              const base = initial.get(annotation.id);
+              return base ? rotateAnnotation(base, current.center, delta) : annotation;
+            }),
+          false,
+        );
+      }
+    }
     setDraft(null);
+    setPreview(null);
   };
 
   const onHandleDown = (handle: HandleId, event: React.PointerEvent) => {
@@ -1112,12 +1227,13 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const svg = svgRef.current;
     svg?.setPointerCapture(event.pointerId);
     const initial = structuredClone(chosen.filter((annotation) => !annotation.locked));
+    const box = selectionBounds(initial) ?? bounds;
     if (handle === "rotate") {
-      const center: Pt = [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+      const center: Pt = [box.x + box.width / 2, box.y + box.height / 2];
       const angle = (Math.atan2(point[1] - center[1], point[0] - center[0]) * 180) / Math.PI;
-      interaction.current = { kind: "rotate", center, startAngle: angle, initial, pushed: false };
+      interaction.current = { kind: "rotate", center, startAngle: angle, initial, box };
     } else {
-      interaction.current = { kind: "scale", handle, box: bounds, initial, pushed: false };
+      interaction.current = { kind: "scale", handle, box, initial };
     }
   };
 
@@ -1154,11 +1270,11 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     if (action === "front") store.bringToFront();
     if (action === "back") store.sendToBack();
     if (action === "rotate") {
-      useDocStore.getState().pushHistory(tabId);
+      useDocStore.getState().pushPageHistory(tabId, pageIndex);
       applySelectionTransform("rotate", { origin: center, degrees: 90 });
     }
     if (action === "flip-h" || action === "flip-v") {
-      useDocStore.getState().pushHistory(tabId);
+      useDocStore.getState().pushPageHistory(tabId, pageIndex);
       applySelectionTransform("flip", { origin: center, axis: action === "flip-h" ? "h" : "v" });
     }
     if (action === "save-stamp" && bounds) {
@@ -1399,7 +1515,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       icon: RotateCw,
       disabled: allLocked,
       onSelect: () => {
-        useDocStore.getState().pushHistory(tabId);
+        useDocStore.getState().pushPageHistory(tabId, pageIndex);
         applySelectionTransform("rotate", { origin: center, degrees: 90 });
       },
     });
@@ -1408,7 +1524,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       icon: FlipHorizontal2,
       disabled: allLocked,
       onSelect: () => {
-        useDocStore.getState().pushHistory(tabId);
+        useDocStore.getState().pushPageHistory(tabId, pageIndex);
         applySelectionTransform("flip", { origin: center, axis: "h" });
       },
     });
@@ -1417,7 +1533,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       icon: FlipVertical2,
       disabled: allLocked,
       onSelect: () => {
-        useDocStore.getState().pushHistory(tabId);
+        useDocStore.getState().pushPageHistory(tabId, pageIndex);
         applySelectionTransform("flip", { origin: center, axis: "v" });
       },
     });
@@ -1540,7 +1656,13 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         onPointerCancel={() => {
           cancelLongPress();
           interaction.current = null;
+          if (inkFrame.current) {
+            cancelAnimationFrame(inkFrame.current);
+            inkFrame.current = 0;
+          }
+          draftInk.current = null;
           setDraft(null);
+          setPreview(null);
         }}
         onDoubleClick={(event) => {
           const point = toMm(event.clientX, event.clientY);
@@ -1575,24 +1697,31 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         </defs>
 
         {page.annotations
-          .filter((annotation) => annotation.id !== editingId)
+          .filter((annotation) => annotation.id !== editingId && !preview?.ids.has(annotation.id))
           .map((annotation) => (
             <AnnotationView key={annotation.id} annotation={annotation} markerPrefix={markerPrefix} />
           ))}
 
+        {preview && (
+          <g transform={preview.transform}>
+            {page.annotations
+              .filter((annotation) => preview.ids.has(annotation.id))
+              .map((annotation) => (
+                <AnnotationView key={annotation.id} annotation={annotation} markerPrefix={markerPrefix} />
+              ))}
+          </g>
+        )}
+
         {draft?.kind === "ink" &&
           (draft.tool === "pen" ? (
             <path
-              d={inkPath(draft.points, toolProps.thicknessMm, {
-                ...penStyleOptions(toolProps.penStyle, toolProps.pressureLevel),
-                simulatePressure: false,
-              })}
+              ref={draftInkRef}
               fill={toolProps.color}
               opacity={toolProps.opacity}
             />
           ) : (
             <path
-              d={markerPath(draft.points, toolProps.thicknessMm, toolProps.tipStyle)}
+              ref={draftInkRef}
               fill={toolProps.color}
               fillRule="nonzero"
               opacity={markerOpacity(toolProps.opacity)}
@@ -1759,7 +1888,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         )}
 
       <SelectionOverlay
-        bounds={bounds}
+        bounds={preview?.bounds ?? bounds}
         count={chosen.length}
         zoom={zoom}
         pageWidthMm={widthMm}

@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Bookmark, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, CopyPlus, Download, Eye, EyeOff, FilePlus, FileText, Hand, Heart, Highlighter, LayoutGrid, Maximize2, MessageSquareText, Minimize2, PenLine, Pin, Plus, RotateCw, Search, Sigma, Square, Stamp, Star, Trash2, Type, X } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { stampById, userStamps } from "../lib/data";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { stampById, userStampById } from "../lib/stampCatalog";
 import { resolveStamp } from "../lib/customStamps";
 import { PX_PER_MM } from "../lib/paper";
 import { pageSizeMm, pageTemplate } from "../lib/pageUtils";
@@ -566,8 +566,8 @@ function annotationLabel(annotation: Annotation): string {
   if (annotation.type === "pen") return "Pen";
   if (annotation.type === "marker") return "Highlighter";
   if (annotation.type === "stamp") {
-    const factory = stampById.get(annotation.stampId);
-    return factory?.title.en ?? userStamps.find((stamp) => stamp.id === annotation.stampId)?.name ?? "Stamp";
+    const factory = stampById(annotation.stampId);
+    return factory?.title.en ?? userStampById(annotation.stampId)?.name ?? "Stamp";
   }
   if (annotation.type === "text") return "Text";
   if (annotation.type === "formula") return "Formula";
@@ -619,23 +619,9 @@ export function Sidebar() {
   const sidebarTab = useUIStore((state) => state.sidebarTab);
   const setSidebarTab = useUIStore((state) => state.toggleSidebarTab);
   const drawerPinned = useUIStore((state) => state.drawerPinned);
-  const toggleDrawerPinned = useUIStore((state) => state.toggleDrawerPinned);
   const favoritesOpen = useUIStore((state) => state.favoritesOpen);
   const toggleFavorites = useUIStore((state) => state.toggleFavorites);
-  const setLibraryOpen = useUIStore((state) => state.setLibraryOpen);
   const pagesCompactMode = useUIStore((state) => state.pagesCompactMode);
-  const togglePagesCompactMode = useUIStore((state) => state.togglePagesCompactMode);
-  const tabs = useDocStore((state) => state.tabs);
-  const activeId = useDocStore((state) => state.activeId);
-  const pageIndex = useDocStore((state) => state.page);
-  const setPage = useDocStore((state) => state.setPage);
-  const addBookmark = useDocStore((state) => state.addBookmark);
-  const selection = useAnnotationStore((state) => state.selection);
-  const select = useAnnotationStore((state) => state.select);
-  const remove = useAnnotationStore((state) => state.remove);
-  const update = useAnnotationStore((state) => state.update);
-  const recentStamps = useToolStore((state) => state.recentStamps);
-  const selectStamp = useToolStore((state) => state.selectStamp);
   const viewMode = useUIStore((state) => state.viewMode);
   const setViewMode = useUIStore((state) => state.setViewMode);
   const separateCoverPage = useUIStore((state) => state.separateCoverPage);
@@ -646,12 +632,14 @@ export function Sidebar() {
   const setSearchOpen = useUIStore((state) => state.setSearchOpen);
   const touchDrawEnabled = usePrefsStore((state) => state.touchDrawEnabled);
   const setPrefs = usePrefsStore((state) => state.set);
+  // Primitive selectors: an annotation edit must not rebuild the rail.
+  const markdownTab = useDocStore((state) => {
+    const tab = state.tabs.find((item) => item.id === state.activeId) ?? state.tabs[0];
+    return isMarkdownTab(tab);
+  });
+  const hasTab = useDocStore((state) => state.tabs.length > 0);
   const [viewOpen, setViewOpen] = useState(false);
 
-  const tab = tabs.find((item) => item.id === activeId) ?? tabs[0];
-  const markdownTab = isMarkdownTab(tab);
-  const mdHeadings = markdownTab ? extractMarkdownHeadings(tab.markdown.content) : [];
-  const drawerTitle = markdownTab ? "Outline" : TAB_TITLES[sidebarTab];
   const compactPages = sidebarOpen && sidebarTab === "pages" && pagesCompactMode;
   const railRef = useRef<HTMLDivElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
@@ -690,23 +678,13 @@ export function Sidebar() {
     const ui = useUIStore.getState();
     if (ui.sidebarOpen && ui.sidebarTab !== "bookmarks") ui.toggleSidebar();
   }, [markdownTab]);
-
-  const recent = recentStamps
-    .map((id) => resolveStamp(id))
-    .filter((stamp): stamp is NonNullable<typeof stamp> => Boolean(stamp));
-
-  const jumpTo = (pageNumber: number, annotationId?: string) => {
-    setPage(pageNumber);
-    if (annotationId) select([annotationId]);
-  };
-
   // The narrow page strip belongs to the Pages tab; any other rail action dismisses it.
   const closeCompactStrip = () => {
     if (!compactPages) return;
     useUIStore.getState().toggleSidebar();
   };
 
-  if (!tab) return null;
+  if (!hasTab) return null;
 
   return (
     <div ref={railRef} className="sidebar absolute left-3 top-3 z-40">
@@ -829,215 +807,252 @@ export function Sidebar() {
         </div>
       )}
 
-      {sidebarOpen && tab && (
-        <aside
-          ref={drawerRef}
-          className={`glass-strong anim-in absolute top-0 z-40 flex flex-col overflow-hidden rounded-2xl ${
-            compactPages ? "left-[56px] w-[104px]" : "left-[52px] w-[268px]"
-          }`}
-          style={{ maxHeight: compactPages ? "calc(100vh - 80px)" : "calc(100vh - 120px)", height: "auto" }}
-          aria-label={drawerTitle}
-        >
-          <div className={`flex items-center gap-1 border-b border-[var(--border)] ${compactPages ? "justify-center px-2 py-1.5" : "px-3 py-2"}`}>
-            {!compactPages && <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold">{drawerTitle}</span>}
-            {sidebarTab === "pages" && (
-              <button
-                type="button"
-                className="icon-btn h-7 w-7"
-                aria-label={compactPages ? "Expand pages drawer" : "Collapse to page strip"}
-                aria-pressed={compactPages}
-                title={compactPages ? "Expand pages" : "Compact page strip"}
-                onClick={togglePagesCompactMode}
-              >
-                {compactPages ? <Maximize2 size={13} strokeWidth={1.75} /> : <Minimize2 size={13} strokeWidth={1.75} />}
-              </button>
-            )}
-            {!compactPages && (
-              <button
-                type="button"
-                className="icon-btn h-7 w-7"
-                aria-label={drawerPinned ? "Unpin drawer" : "Pin drawer"}
-                aria-pressed={drawerPinned}
-                title={drawerPinned ? "Pinned: stays open" : "Unpinned: closes when you click away"}
-                onClick={toggleDrawerPinned}
-              >
-                <Pin size={13} strokeWidth={1.75} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn h-7 w-7"
-              aria-label="Close drawer"
-              title="Close"
-              onClick={() => useUIStore.getState().toggleSidebar()}
-            >
-              <X size={13} strokeWidth={1.75} />
-            </button>
-          </div>
-
-          <div
-            className={
-              sidebarTab === "pages"
-                ? "flex min-h-0 flex-1 flex-col"
-                : "no-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto p-3"
-            }
-          >
-        {sidebarTab === "pages" && <PagesPanel tab={tab} compact={compactPages} />}
-
-        {sidebarTab === "bookmarks" &&
-          (markdownTab ? (
-            <>
-              <SectionTitle aside={<span className="text-[10px] text-muted">{mdHeadings.length}</span>}>Outline</SectionTitle>
-              <div className="flex flex-col gap-0.5">
-                {mdHeadings.map((heading) => (
-                  <button
-                    key={heading.id}
-                    type="button"
-                    className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--hover)]"
-                    style={{ paddingLeft: 8 + (heading.level - 1) * 12 }}
-                    onClick={() => window.dispatchEvent(new CustomEvent("pm:md-goto-heading", { detail: { id: heading.id } }))}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{heading.title}</span>
-                    <span className="text-[10px] text-muted">{heading.line}</span>
-                  </button>
-                ))}
-              </div>
-              {mdHeadings.length === 0 && (
-                <EmptyState Icon={Bookmark} title="No headings" body="Add # headings to this Markdown note to build an outline." />
-              )}
-            </>
-          ) : !tab.pdf ? (
-            <EmptyState Icon={Bookmark} title="Bookmarks" body="Bookmarks are available for PDF documents." />
-          ) : (
-            <>
-              <SectionTitle aside={<span className="text-[10px] text-muted">{tab.pdf.bookmarks.length}</span>}>Bookmarks</SectionTitle>
-              <button type="button" className="chip h-8 justify-center" onClick={() => addBookmark(`Page ${pageIndex}`)}>
-                <BookmarkPlus size={13} /> Bookmark page {pageIndex}
-              </button>
-              <div className="flex flex-col gap-0.5">
-                {tab.pdf.bookmarks.map((bookmark) => (
-                  <button
-                    key={bookmark.id}
-                    type="button"
-                    className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--hover)]"
-                    style={{ paddingLeft: 8 + bookmark.depth * 12 }}
-                    onClick={() => setPage(bookmark.pageIndex + 1)}
-                  >
-                    <Bookmark size={12} className="shrink-0 text-muted" strokeWidth={1.75} />
-                    <span className="min-w-0 flex-1 truncate">{bookmark.title}</span>
-                    <span className="text-[10px] text-muted">{bookmark.pageIndex + 1}</span>
-                  </button>
-                ))}
-              </div>
-              {tab.pdf.bookmarks.length === 0 && (
-                <EmptyState Icon={Bookmark} title="No bookmarks" body="This PDF has no outline. Add a bookmark for the current page." />
-              )}
-            </>
-          ))}
-
-        {sidebarTab === "annotations" && (
-          <>
-            <SectionTitle
-              aside={<span className="text-[10px] text-muted">{tab.pages.reduce((sum, item) => sum + item.annotations.length, 0)}</span>}
-            >
-              Annotations
-            </SectionTitle>
-            {tab.pages.every((item) => item.annotations.length === 0) ? (
-              <EmptyState
-                Icon={MessageSquareText}
-                title="No annotations yet"
-                body="Ink, shapes and stamps you draw are listed here per page."
-              />
-            ) : (
-              tab.pages.map((item, index) => {
-                if (item.annotations.length === 0) return null;
-                return (
-                  <div key={item.id} className="flex flex-col gap-0.5">
-                    <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">Page {index + 1}</div>
-                    {item.annotations.map((annotation) => (
-                      <div
-                        key={annotation.id}
-                        className={`group flex items-center gap-1.5 rounded-lg px-1.5 py-1 ${
-                          selection.includes(annotation.id) ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--hover)]"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                          onClick={() => jumpTo(index + 1, annotation.id)}
-                        >
-                          <span
-                            className="grid h-5 w-5 shrink-0 place-items-center rounded-md"
-                            style={{ background: "var(--track)", color: annotationColor(annotation) ?? "var(--muted)" }}
-                          >
-                            <AnnotationIcon annotation={annotation} />
-                          </span>
-                          <span className="min-w-0 flex-1 truncate text-[11.5px]">{annotationLabel(annotation)}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn h-5 w-5 opacity-60 group-hover:opacity-100"
-                          aria-label={annotation.hidden ? "Show" : "Hide"}
-                          title={annotation.hidden ? "Show" : "Hide"}
-                          onClick={() => {
-                            jumpTo(index + 1);
-                            update([annotation.id], { hidden: !annotation.hidden });
-                          }}
-                        >
-                          {annotation.hidden ? <EyeOff size={11} /> : <Eye size={11} />}
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn h-5 w-5 opacity-60 group-hover:opacity-100"
-                          aria-label="Delete annotation"
-                          title="Delete"
-                          onClick={() => {
-                            jumpTo(index + 1);
-                            remove([annotation.id]);
-                          }}
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })
-            )}
-          </>
-        )}
-
-        {sidebarTab === "stamps" && (
-          <>
-            <button type="button" className="chip h-8 justify-center" onClick={() => setLibraryOpen(true)}>
-              <Stamp size={13} strokeWidth={1.75} /> Open stamp library
-            </button>
-            <SectionTitle aside={<span className="text-[10px] text-muted">{recent.length}</span>}>Recent stamps</SectionTitle>
-            {recent.length === 0 ? (
-              <EmptyState Icon={Star} title="Nothing pinned yet" body="A stamp picked from the gallery shows up here for one-click reuse." />
-            ) : (
-              <div className="grid grid-cols-3 gap-1.5">
-                {recent.map((stamp) => {
-                  const name = stamp.name;
-                  return (
-                    <button
-                      key={stamp.id}
-                      type="button"
-                      className="tile checker grid h-[52px] place-items-center p-1"
-                      title={name}
-                      onClick={() => selectStamp(stamp.id)}
-                    >
-                      <img src={stamp.imageUrl ?? ""} alt={name} className="max-h-full max-w-full object-contain" />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-          </div>
-        </aside>
-      )}
+      {sidebarOpen && <SidebarDrawer drawerRef={drawerRef} compactPages={compactPages} />}
     </div>
+  );
+}
+
+/** Mounted only while the drawer is open, so a closed drawer never subscribes to the document. */
+function SidebarDrawer({ drawerRef, compactPages }: { drawerRef: RefObject<HTMLElement | null>; compactPages: boolean }) {
+  const sidebarTab = useUIStore((state) => state.sidebarTab);
+  const togglePagesCompactMode = useUIStore((state) => state.togglePagesCompactMode);
+  const drawerPinned = useUIStore((state) => state.drawerPinned);
+  const toggleDrawerPinned = useUIStore((state) => state.toggleDrawerPinned);
+  const setLibraryOpen = useUIStore((state) => state.setLibraryOpen);
+  const tabs = useDocStore((state) => state.tabs);
+  const activeId = useDocStore((state) => state.activeId);
+  const pageIndex = useDocStore((state) => state.page);
+  const setPage = useDocStore((state) => state.setPage);
+  const addBookmark = useDocStore((state) => state.addBookmark);
+  const selection = useAnnotationStore((state) => state.selection);
+  const select = useAnnotationStore((state) => state.select);
+  const remove = useAnnotationStore((state) => state.remove);
+  const update = useAnnotationStore((state) => state.update);
+  const recentStamps = useToolStore((state) => state.recentStamps);
+  const selectStamp = useToolStore((state) => state.selectStamp);
+
+  const tab = tabs.find((item) => item.id === activeId) ?? tabs[0];
+  const markdownTab = isMarkdownTab(tab);
+  const mdHeadings = markdownTab ? extractMarkdownHeadings(tab.markdown.content) : [];
+  const drawerTitle = markdownTab ? "Outline" : TAB_TITLES[sidebarTab];
+  const recent = recentStamps
+    .map((id) => resolveStamp(id))
+    .filter((stamp): stamp is NonNullable<typeof stamp> => Boolean(stamp));
+
+  const jumpTo = (pageNumber: number, annotationId?: string) => {
+    setPage(pageNumber);
+    if (annotationId) select([annotationId]);
+  };
+
+  if (!tab) return null;
+
+  return (
+    <aside
+      ref={drawerRef}
+      className={`glass-strong anim-in absolute top-0 z-40 flex flex-col overflow-hidden rounded-2xl ${
+        compactPages ? "left-[56px] w-[104px]" : "left-[52px] w-[268px]"
+      }`}
+      style={{ maxHeight: compactPages ? "calc(100vh - 80px)" : "calc(100vh - 120px)", height: "auto" }}
+      aria-label={drawerTitle}
+    >
+      <div className={`flex items-center gap-1 border-b border-[var(--border)] ${compactPages ? "justify-center px-2 py-1.5" : "px-3 py-2"}`}>
+        {!compactPages && <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold">{drawerTitle}</span>}
+        {sidebarTab === "pages" && (
+          <button
+            type="button"
+            className="icon-btn h-7 w-7"
+            aria-label={compactPages ? "Expand pages drawer" : "Collapse to page strip"}
+            aria-pressed={compactPages}
+            title={compactPages ? "Expand pages" : "Compact page strip"}
+            onClick={togglePagesCompactMode}
+          >
+            {compactPages ? <Maximize2 size={13} strokeWidth={1.75} /> : <Minimize2 size={13} strokeWidth={1.75} />}
+          </button>
+        )}
+        {!compactPages && (
+          <button
+            type="button"
+            className="icon-btn h-7 w-7"
+            aria-label={drawerPinned ? "Unpin drawer" : "Pin drawer"}
+            aria-pressed={drawerPinned}
+            title={drawerPinned ? "Pinned: stays open" : "Unpinned: closes when you click away"}
+            onClick={toggleDrawerPinned}
+          >
+            <Pin size={13} strokeWidth={1.75} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="icon-btn h-7 w-7"
+          aria-label="Close drawer"
+          title="Close"
+          onClick={() => useUIStore.getState().toggleSidebar()}
+        >
+          <X size={13} strokeWidth={1.75} />
+        </button>
+      </div>
+
+      <div
+        className={
+          sidebarTab === "pages"
+            ? "flex min-h-0 flex-1 flex-col"
+            : "no-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto p-3"
+        }
+      >
+    {sidebarTab === "pages" && <PagesPanel tab={tab} compact={compactPages} />}
+
+    {sidebarTab === "bookmarks" &&
+      (markdownTab ? (
+        <>
+          <SectionTitle aside={<span className="text-[10px] text-muted">{mdHeadings.length}</span>}>Outline</SectionTitle>
+          <div className="flex flex-col gap-0.5">
+            {mdHeadings.map((heading) => (
+              <button
+                key={heading.id}
+                type="button"
+                className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--hover)]"
+                style={{ paddingLeft: 8 + (heading.level - 1) * 12 }}
+                onClick={() => window.dispatchEvent(new CustomEvent("pm:md-goto-heading", { detail: { id: heading.id } }))}
+              >
+                <span className="min-w-0 flex-1 truncate">{heading.title}</span>
+                <span className="text-[10px] text-muted">{heading.line}</span>
+              </button>
+            ))}
+          </div>
+          {mdHeadings.length === 0 && (
+            <EmptyState Icon={Bookmark} title="No headings" body="Add # headings to this Markdown note to build an outline." />
+          )}
+        </>
+      ) : !tab.pdf ? (
+        <EmptyState Icon={Bookmark} title="Bookmarks" body="Bookmarks are available for PDF documents." />
+      ) : (
+        <>
+          <SectionTitle aside={<span className="text-[10px] text-muted">{tab.pdf.bookmarks.length}</span>}>Bookmarks</SectionTitle>
+          <button type="button" className="chip h-8 justify-center" onClick={() => addBookmark(`Page ${pageIndex}`)}>
+            <BookmarkPlus size={13} /> Bookmark page {pageIndex}
+          </button>
+          <div className="flex flex-col gap-0.5">
+            {tab.pdf.bookmarks.map((bookmark) => (
+              <button
+                key={bookmark.id}
+                type="button"
+                className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--hover)]"
+                style={{ paddingLeft: 8 + bookmark.depth * 12 }}
+                onClick={() => setPage(bookmark.pageIndex + 1)}
+              >
+                <Bookmark size={12} className="shrink-0 text-muted" strokeWidth={1.75} />
+                <span className="min-w-0 flex-1 truncate">{bookmark.title}</span>
+                <span className="text-[10px] text-muted">{bookmark.pageIndex + 1}</span>
+              </button>
+            ))}
+          </div>
+          {tab.pdf.bookmarks.length === 0 && (
+            <EmptyState Icon={Bookmark} title="No bookmarks" body="This PDF has no outline. Add a bookmark for the current page." />
+          )}
+        </>
+      ))}
+
+    {sidebarTab === "annotations" && (
+      <>
+        <SectionTitle
+          aside={<span className="text-[10px] text-muted">{tab.pages.reduce((sum, item) => sum + item.annotations.length, 0)}</span>}
+        >
+          Annotations
+        </SectionTitle>
+        {tab.pages.every((item) => item.annotations.length === 0) ? (
+          <EmptyState
+            Icon={MessageSquareText}
+            title="No annotations yet"
+            body="Ink, shapes and stamps you draw are listed here per page."
+          />
+        ) : (
+          tab.pages.map((item, index) => {
+            if (item.annotations.length === 0) return null;
+            return (
+              <div key={item.id} className="flex flex-col gap-0.5">
+                <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted">Page {index + 1}</div>
+                {item.annotations.map((annotation) => (
+                  <div
+                    key={annotation.id}
+                    className={`group flex items-center gap-1.5 rounded-lg px-1.5 py-1 ${
+                      selection.includes(annotation.id) ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--hover)]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      onClick={() => jumpTo(index + 1, annotation.id)}
+                    >
+                      <span
+                        className="grid h-5 w-5 shrink-0 place-items-center rounded-md"
+                        style={{ background: "var(--track)", color: annotationColor(annotation) ?? "var(--muted)" }}
+                      >
+                        <AnnotationIcon annotation={annotation} />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[11.5px]">{annotationLabel(annotation)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn h-5 w-5 opacity-60 group-hover:opacity-100"
+                      aria-label={annotation.hidden ? "Show" : "Hide"}
+                      title={annotation.hidden ? "Show" : "Hide"}
+                      onClick={() => {
+                        jumpTo(index + 1);
+                        update([annotation.id], { hidden: !annotation.hidden });
+                      }}
+                    >
+                      {annotation.hidden ? <EyeOff size={11} /> : <Eye size={11} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn h-5 w-5 opacity-60 group-hover:opacity-100"
+                      aria-label="Delete annotation"
+                      title="Delete"
+                      onClick={() => {
+                        jumpTo(index + 1);
+                        remove([annotation.id]);
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })
+        )}
+      </>
+    )}
+
+    {sidebarTab === "stamps" && (
+      <>
+        <button type="button" className="chip h-8 justify-center" onClick={() => setLibraryOpen(true)}>
+          <Stamp size={13} strokeWidth={1.75} /> Open stamp library
+        </button>
+        <SectionTitle aside={<span className="text-[10px] text-muted">{recent.length}</span>}>Recent stamps</SectionTitle>
+        {recent.length === 0 ? (
+          <EmptyState Icon={Star} title="Nothing pinned yet" body="A stamp picked from the gallery shows up here for one-click reuse." />
+        ) : (
+          <div className="grid grid-cols-3 gap-1.5">
+            {recent.map((stamp) => {
+              const name = stamp.name;
+              return (
+                <button
+                  key={stamp.id}
+                  type="button"
+                  className="tile checker grid h-[52px] place-items-center p-1"
+                  title={name}
+                  onClick={() => selectStamp(stamp.id)}
+                >
+                  <img src={stamp.imageUrl ?? ""} alt={name} className="max-h-full max-w-full object-contain" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </>
+    )}
+      </div>
+    </aside>
   );
 }

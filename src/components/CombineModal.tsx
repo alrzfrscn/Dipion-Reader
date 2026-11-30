@@ -19,6 +19,11 @@ function fileId(): string {
 const iconButton = "icon-btn h-5 w-5 shrink-0";
 
 export function CombineModal({ open, onClose }: Props) {
+  return open ? <CombineBody onClose={onClose} /> : null;
+}
+
+/** Mounted only while open, so a closed modal never subscribes to the document. */
+function CombineBody({ onClose }: { onClose: () => void }) {
   const tabs = useDocStore((state) => state.tabs);
   const setToast = useUIStore((state) => state.setToast);
   const [orderedTabs, setOrderedTabs] = useState<CombineTabItem[]>([]);
@@ -29,7 +34,6 @@ export function CombineModal({ open, onClose }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) return;
     setOrderedTabs(
       tabs
         .filter((tab) => !isMarkdownTab(tab))
@@ -41,10 +45,9 @@ export function CombineModal({ open, onClose }: Props) {
     setDropActive(false);
     // The opening tab order is the starting order; later tab changes are ignored.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || busy) return;
       event.stopPropagation();
@@ -52,9 +55,7 @@ export function CombineModal({ open, onClose }: Props) {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, busy, onClose]);
-
-  if (!open) return null;
+  }, [busy, onClose]);
 
   const summary = combineSummary(orderedTabs, files);
 

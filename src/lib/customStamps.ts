@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { stampById, userStamps } from "./data";
+import { stampById, userStampById } from "./stampCatalog";
 import { readStorage, writeStorage } from "./safeStorage";
 
 /** A snapshot or converted selection saved as a reusable raster stamp. */
@@ -80,11 +80,11 @@ export function resolveStamp(id: string | null | undefined): ResolvedStamp | nul
   if (custom) {
     return { id: custom.id, name: custom.name, imageUrl: custom.imageUrl, width: custom.width, height: custom.height, source: "custom" };
   }
-  const factory = stampById.get(id);
+  const factory = stampById(id);
   if (factory?.imageUrl) {
     return { id: factory.id, name: factory.title.en, imageUrl: factory.imageUrl, width: factory.width, height: factory.height, source: "factory" };
   }
-  const user = userStamps.find((stamp) => stamp.id === id);
+  const user = userStampById(id);
   if (user) return { id: user.id, name: user.name, imageUrl: user.imageUrl, width: user.inkWidth, height: user.inkHeight, source: "user" };
   return null;
 }

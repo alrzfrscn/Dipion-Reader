@@ -75,6 +75,11 @@ function TemplateThumb({ template }: { template: PaperTemplate }) {
 
 export function NewDocumentModal() {
   const open = useUIStore((state) => state.newDocOpen);
+  return open ? <NewDocumentBody /> : null;
+}
+
+/** Mounted only while open, so a closed modal never subscribes to the document. */
+function NewDocumentBody() {
   const setNewDocOpen = useUIStore((state) => state.setNewDocOpen);
   const tabs = useDocStore((state) => state.tabs);
   const activeId = useDocStore((state) => state.activeId);
@@ -90,12 +95,10 @@ export function NewDocumentModal() {
   const [selectedId, setSelectedId] = useState(activePage?.templateId ?? "paper-000");
 
   useEffect(() => {
-    if (open) {
-      const state = useDocStore.getState();
-      const current = state.tabs.find((item) => item.id === state.activeId);
-      setSelectedId(current?.pages[state.page - 1]?.templateId ?? current?.templateId ?? tab?.templateId ?? "paper-000");
-    }
-  }, [open, tab?.templateId]);
+    const state = useDocStore.getState();
+    const current = state.tabs.find((item) => item.id === state.activeId);
+    setSelectedId(current?.pages[state.page - 1]?.templateId ?? current?.templateId ?? tab?.templateId ?? "paper-000");
+  }, [tab?.templateId]);
 
   const styles = useMemo(() => {
     const seen: string[] = [];
@@ -115,8 +118,6 @@ export function NewDocumentModal() {
   }, [query, size, style]);
 
   const selected = paperById.get(selectedId) ?? paperTemplates[0];
-
-  if (!open) return null;
 
   const close = () => setNewDocOpen(false);
   const place = (asNewTab: boolean) => {
