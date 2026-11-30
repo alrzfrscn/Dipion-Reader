@@ -76,7 +76,7 @@ describe("saveActiveDocument", () => {
   });
 
   it("overwrites the opened file in place in the desktop shell", async () => {
-    const invoke = vi.fn(async (command: string, _args?: Record<string, unknown>) =>
+    const invoke = vi.fn(async (command: string, _args?: unknown, _options?: unknown) =>
       command === "pick_save_file" ? "C:\\docs\\renamed.pdf" : undefined,
     );
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
@@ -88,7 +88,9 @@ describe("saveActiveDocument", () => {
 
     await saveActiveDocument("editable");
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(["write_file_atomic"]);
-    expect(invoke.mock.calls[0][1]).toMatchObject({ path: "C:\\docs\\native.pdf" });
+    expect(invoke.mock.calls[0][2]).toMatchObject({
+      headers: { "x-file-path": encodeURIComponent("C:\\docs\\native.pdf") },
+    });
 
     // Save As always asks, then remembers the new path for Ctrl+S.
     await saveActiveDocument("editable", true);
@@ -103,12 +105,12 @@ describe("saveActiveDocument", () => {
   it("re-asks for a restored native path the shell no longer allows", async () => {
     const calls: string[] = [];
     let writes = 0;
-    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const invoke = vi.fn(async (command: string, _args?: unknown, options?: { headers?: Record<string, string> }) => {
       calls.push(command);
       if (command === "pick_save_file") return "C:\\docs\\picked.pdf";
       writes += 1;
       if (writes === 1) throw new Error("Access denied: file was not selected by the user");
-      expect(args).toMatchObject({ path: "C:\\docs\\picked.pdf" });
+      expect(options?.headers?.["x-file-path"]).toBe(encodeURIComponent("C:\\docs\\picked.pdf"));
       return undefined;
     });
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
@@ -143,9 +145,10 @@ describe("saveActiveDocument", () => {
 
   it("never writes a flattened export over the editable path", async () => {
     const paths: string[] = [];
-    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const invoke = vi.fn(async (command: string, _args?: unknown, options?: { headers?: Record<string, string> }) => {
       if (command === "pick_save_file") return "C:\\out\\flat.pdf";
-      paths.push(String(args?.path));
+      const encoded = options?.headers?.["x-file-path"];
+      paths.push(encoded ? decodeURIComponent(encoded) : "");
       return undefined;
     });
     vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });

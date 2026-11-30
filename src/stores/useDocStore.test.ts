@@ -197,7 +197,7 @@ describe("duplicating a tab", () => {
 });
 
 describe("workspace restore", () => {
-  it("accepts an empty workspace without an active tab", () => {
+  it("accepts an empty workspace without an active tab", async () => {
     useDocStore.setState({
       tabs: [tabWith([page("p1")])],
       activeId: "doc-bookmarks",
@@ -206,7 +206,7 @@ describe("workspace restore", () => {
       lastClosedTab: null,
     });
 
-    expect(() => useDocStore.getState().restore([], "")).not.toThrow();
+    await expect(useDocStore.getState().restore([], "")).resolves.toBeUndefined();
 
     const state = useDocStore.getState();
     expect(state.tabs).toEqual([]);
@@ -216,7 +216,7 @@ describe("workspace restore", () => {
     expect(state.zoom).toBe(1);
   });
 
-  it("starts a clean history instead of keeping undo entries for dead pages", () => {
+  it("starts a clean history instead of keeping undo entries for dead pages", async () => {
     const previous: DocumentTab = {
       id: "doc-previous",
       title: "Previous",
@@ -241,7 +241,7 @@ describe("workspace restore", () => {
       lastClosedTab: { tab: previous, index: 0 },
     });
 
-    useDocStore.getState().restore([restored], restored.id);
+    await useDocStore.getState().restore([restored], restored.id);
 
     const state = useDocStore.getState();
     expect(state.history).toEqual({});

@@ -1,7 +1,12 @@
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
-import { base64ToBytes } from "./base64";
-import { isNativeShell, nativePickOpenFiles, type NativeFile } from "./nativeFiles";
+import {
+  isNativeShell,
+  nativePickOpenFiles,
+  nativeReadFile,
+  nativeReleaseFile,
+  type NativeFileMeta,
+} from "./nativeFiles";
 import type { SaveFileHandle } from "./save";
 
 interface OpenFileHandle extends SaveFileHandle {
@@ -32,13 +37,16 @@ export async function openDocumentFile(file: File, handle?: SaveFileHandle): Pro
   else if (isPdf(file)) await useDocStore.getState().openPdfFile(file, undefined, handle);
 }
 
-async function openNativeFile(file: NativeFile): Promise<void> {
-  const bytes = base64ToBytes(file.base64);
+/** Opens one file the desktop shell already registered, without a Base64 copy. */
+export async function openNativeFile(file: NativeFileMeta): Promise<void> {
   if (MARKDOWN_NAME.test(file.name)) {
+    const bytes = await nativeReadFile(file.id);
     useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), file.name, file.path);
+    // A Markdown tab keeps its text, not the shell handle.
+    void nativeReleaseFile(file.id).catch(() => {});
     return;
   }
-  await useDocStore.getState().openPdfBytes(bytes, file.name, file.path);
+  await useDocStore.getState().openNativePdf(file);
 }
 
 /**

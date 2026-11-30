@@ -208,6 +208,8 @@ export interface DocumentTab {
   markdown?: MarkdownDocument;
   /** Real disk path of the opened/saved file; absent until a native save picks one. */
   filePath?: string;
+  /** Native registry handle; never persisted, re-registered from `filePath` on restore. */
+  fileId?: string;
   /** Changes since the last successful save; cleared by `markSaved`. */
   dirty?: boolean;
 }
@@ -255,5 +257,7 @@ export interface PdfSource {
   pageCount: number;
   /** Kept so a reopened workspace can recreate the object URL. */
   bytes?: Uint8Array;
+  /** Loaded from disk; with no bytes it streams through `pmpdf` on demand. */
+  native?: boolean;
   bookmarks: PdfBookmark[];
 }

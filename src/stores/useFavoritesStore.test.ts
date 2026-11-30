@@ -76,7 +76,7 @@ describe("favourite tools", () => {
       ...DEFAULT_FAVORITES,
       { id: "fav-signature", label: "Signature pen", tool: "pen" as const, penStyle: "calligraphy" as const, props: { color: "#123456", thicknessMm: 2.4 } },
     ];
-    const parsed = parseWorkspaceBackup(await workspaceBackup(tabs, "doc-a", { ...collectWorkspaceStores(), favorites }).text());
+    const parsed = parseWorkspaceBackup(await (await workspaceBackup(tabs, "doc-a", { ...collectWorkspaceStores(), favorites })).text());
     expect(parsed?.stores?.favorites).toHaveLength(11);
 
     useFavoritesStore.getState().restore([]);

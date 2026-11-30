@@ -1,14 +1,19 @@
-import { bytesToBase64 } from "./base64";
-
-export interface NativeFile {
+export interface NativeFileMeta {
+  /** Opaque handle for `read_file_raw` and the `pmpdf` protocol. */
+  id: string;
   path: string;
   name: string;
-  base64: string;
+  size: number;
+  hasSidecar: boolean;
+}
+
+interface InvokeOptions {
+  headers?: Record<string, string>;
 }
 
 interface TauriInternals {
-  invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-  transformCallback?: (callback: (event: { payload: NativeFile }) => void) => number;
+  invoke?: (command: string, args?: unknown, options?: InvokeOptions) => Promise<unknown>;
+  transformCallback?: (callback: (event: { payload: NativeFileMeta }) => void) => number;
 }
 
 function bridge(): TauriInternals | undefined {
@@ -21,16 +26,16 @@ export function isNativeShell(): boolean {
   return typeof bridge()?.invoke === "function";
 }
 
-async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function call<T>(command: string, args?: unknown, options?: InvokeOptions): Promise<T> {
   const invoke = bridge()?.invoke;
   if (!invoke) throw new Error("The desktop file bridge is unavailable");
-  return (await invoke(command, args)) as T;
+  return (await invoke(command, args, options)) as T;
 }
 
 /** The `.pdf`/`.md` handed to the app by Windows Explorer, with its real path. */
-export async function nativeStartupFile(): Promise<NativeFile | null> {
+export async function nativeStartupFile(): Promise<NativeFileMeta | null> {
   try {
-    return await call<NativeFile | null>("get_startup_pdf");
+    return await call<NativeFileMeta | null>("get_startup_pdf");
   } catch {
     return null;
   }
@@ -45,32 +50,66 @@ export async function nativeBootQuery(): Promise<string | null> {
   }
 }
 
-export async function nativePickOpenFiles(): Promise<NativeFile[]> {
-  const paths = await call<string[]>("pick_open_files");
-  const files = await Promise.all(paths.map((path) => call<NativeFile>("read_file_bytes", { path })));
-  return files.filter((file) => Boolean(file?.base64));
+export async function nativePickOpenFiles(): Promise<NativeFileMeta[]> {
+  return call<NativeFileMeta[]>("pick_open_files");
 }
 
 export async function nativePickSaveFile(defaultName: string, kind: "pdf" | "markdown"): Promise<string | null> {
   return call<string | null>("pick_save_file", { defaultName, kind });
 }
 
+/** Raw bytes for export, print, duplicate and combine; never Base64. */
+export async function nativeReadFile(id: string): Promise<Uint8Array> {
+  const value = await call<ArrayBuffer | ArrayBufferView>("read_file_raw", { id });
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  throw new Error("The desktop shell returned an unexpected file payload");
+}
+
 /** Overwrites `path` through a temp sibling, never exposing a half-written PDF. */
 export async function nativeWriteFile(path: string, bytes: Uint8Array): Promise<number> {
-  return call<number>("write_file_atomic", { path, base64: bytesToBase64(bytes) });
+  return call<number>("write_file_atomic", bytes, {
+    headers: { "x-file-path": encodeURIComponent(path) },
+  });
+}
+
+/** Registers a previously opened file again after a workspace restore. */
+export async function restoreNativeFile(path: string): Promise<NativeFileMeta | null> {
+  return call<NativeFileMeta | null>("restore_native_file", { path });
+}
+
+/** Frees the shell's file handle and any pre-save snapshot. */
+export async function nativeReleaseFile(id: string): Promise<void> {
+  await call<void>("release_native_file", { id });
+}
+
+function isWindows(): boolean {
+  return typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+}
+
+/** WebView2 maps custom protocols to `http://<scheme>.localhost`; WebKit uses the scheme. */
+export function pmpdfUrl(id: string, windows = isWindows()): string {
+  return windows
+    ? `http://pmpdf.localhost/${encodeURIComponent(id)}`
+    : `pmpdf://localhost/${encodeURIComponent(id)}`;
+}
+
+/** The disk-backed URL PDF.js streams through the `pmpdf` protocol. */
+export function nativePdfUrl(id: string): string {
+  return pmpdfUrl(id);
 }
 
 /**
  * A file handed over by a second desktop launch. Returns an unlisten function,
  * or a no-op outside the shell.
  */
-export async function nativeOpenFileListener(handler: (file: NativeFile) => void): Promise<() => void> {
+export async function nativeOpenFileListener(handler: (file: NativeFileMeta) => void): Promise<() => void> {
   const internals = bridge();
   const invoke = internals?.invoke;
   const transformCallback = internals?.transformCallback;
   if (!invoke || !transformCallback) return () => {};
   const id = transformCallback((event) => {
-    if (event?.payload?.base64) handler(event.payload);
+    if (event?.payload?.id) handler(event.payload);
   });
   let eventId: number;
   try {

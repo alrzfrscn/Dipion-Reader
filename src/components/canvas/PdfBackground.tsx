@@ -22,6 +22,8 @@ export const PdfBackground = memo(function PdfBackground({ page, widthMm, height
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    // A missing native file restores with an empty URL; nothing can be marked.
+    if (!page.url) return;
     // A zero backing store marks "not painted yet", so snapshot capture knows to
     // render this freshly mounted virtual page offscreen instead of sampling blank.
     canvas.width = 0;
@@ -37,7 +39,7 @@ export const PdfBackground = memo(function PdfBackground({ page, widthMm, height
   useEffect(() => {
     let cancelled = false;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !page.url) return;
     const timer = window.setTimeout(() => {
       if (cancelled) return;
       void renderPdfPage(page.url, page.pageNumber, canvas, widthMm * PX_PER_MM, heightMm * PX_PER_MM, renderQuality);

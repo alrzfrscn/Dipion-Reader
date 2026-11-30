@@ -7,6 +7,7 @@ import { usePrefsStore, type Prefs } from "./prefs";
 import { useFavoritesStore, type FavoriteTool } from "../stores/useFavoritesStore";
 import { useUIStore } from "../stores/useUIStore";
 import { base64ToBytes, bytesToBase64 } from "./base64";
+import { nativeReadFile } from "./nativeFiles";
 
 /** Everything a `.pmbackup.json` carries besides tabs, pages and annotations. */
 export interface WorkspaceStores {
@@ -125,13 +126,17 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
   const blobs = new Map<string, Uint8Array>();
   const changed: DocumentTab[] = [];
   const tabIds = tabs.map((tab) => tab.id);
+  // Only tabs that still carry bytes keep an IndexedDB blob; a streaming native
+  // tab must not resurrect a stale copy on the next launch.
+  const keepBlobs = new Set<string>();
   for (const tab of tabs) {
+    if (tab.pdf?.bytes) keepBlobs.add(tab.id);
     if (savedTabRefs.get(tab.id) === tab) continue;
     if (tab.pdf?.bytes) {
       blobs.set(tab.id, tab.pdf.bytes);
-      changed.push({ ...tab, pdf: { ...tab.pdf, bytes: undefined } });
+      changed.push({ ...tab, fileId: undefined, pdf: { ...tab.pdf, bytes: undefined } });
     } else {
-      changed.push(tab);
+      changed.push({ ...tab, fileId: undefined });
     }
   }
   const meta: WorkspaceMeta = { version: 2, savedAt: new Date().toISOString(), activeId, tabIds };
@@ -160,7 +165,7 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
     const blobKeys = blobStore.getAllKeys();
     blobKeys.onsuccess = () => {
       for (const key of blobKeys.result) {
-        if (typeof key === "string" && !tabIds.includes(key)) {
+        if (typeof key === "string" && !keepBlobs.has(key)) {
           blobStore.delete(key);
           prunedBlobs.push(key);
         }
@@ -283,16 +288,25 @@ export function applyWorkspaceStores(stores: WorkspaceStores | undefined): void 
   if (Array.isArray(stores.favorites)) useFavoritesStore.getState().restore(stores.favorites);
 }
 
-export function workspaceBackup(
+export async function workspaceBackup(
   tabs: DocumentTab[],
   activeId: string,
   stores: WorkspaceStores = collectWorkspaceStores(),
-): Blob {
-  const serialized = tabs.map((tab) => {
-    if (!tab.pdf?.bytes) return tab;
-    const { bytes, ...pdf } = tab.pdf;
-    return { ...tab, pdf: { ...pdf, bytesBase64: bytesToBase64(bytes) } };
-  });
+): Promise<Blob> {
+  const serialized = await Promise.all(
+    tabs.map(async (tab) => {
+      // Streamed native tabs keep no bytes; read them only for this snapshot.
+      let pdf = tab.pdf;
+      if (pdf?.native && !pdf.bytes && tab.fileId) {
+        const bytes = await nativeReadFile(tab.fileId);
+        pdf = { ...pdf, bytes };
+      }
+      const { fileId: _discardedId, ...rest } = tab;
+      if (!pdf?.bytes) return rest;
+      const { bytes, ...meta } = pdf;
+      return { ...rest, pdf: { ...meta, bytesBase64: bytesToBase64(bytes) } };
+    }),
+  );
   const payload: SavedWorkspace = {
     version: 2,
     savedAt: new Date().toISOString(),
@@ -304,10 +318,10 @@ export function workspaceBackup(
 }
 
 /** Downloads the current workspace; shared by Settings and the autosave banner. */
-export function downloadWorkspaceBackup(tabs: DocumentTab[], activeId: string): void {
+export async function downloadWorkspaceBackup(tabs: DocumentTab[], activeId: string): Promise<void> {
   if (typeof document === "undefined") return;
   const anchor = document.createElement("a");
-  const url = URL.createObjectURL(workspaceBackup(tabs, activeId));
+  const url = URL.createObjectURL(await workspaceBackup(tabs, activeId));
   anchor.href = url;
   anchor.download = `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`;
   document.body.appendChild(anchor);
@@ -374,6 +388,7 @@ function sanitizeTab(value: unknown): DocumentTab | null {
     const tab: DocumentTab = { ...(value as unknown as DocumentTab), pages: [], pageCount: 0, markdown };
     // A backup from elsewhere must not name a file Ctrl+S would silently overwrite.
     delete tab.filePath;
+    delete tab.fileId;
     return tab;
   }
   if (!Array.isArray(value.pages) || value.pages.length === 0) return null;
@@ -382,6 +397,7 @@ function sanitizeTab(value: unknown): DocumentTab | null {
   const valid = pages as DocumentPage[];
   const tab: DocumentTab = { ...(value as unknown as DocumentTab), pages: valid, pageCount: valid.length };
   delete tab.filePath;
+  delete tab.fileId;
   return tab;
 }
 

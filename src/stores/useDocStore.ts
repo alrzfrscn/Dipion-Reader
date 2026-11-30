@@ -6,6 +6,7 @@ import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
 import { inspectPdf, loadSidecar, mergeSidecarPages, releasePdfDocument, stripBakedInkStreams, type InspectedPdf } from "../lib/pdfEngine";
+import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
 
@@ -100,9 +101,11 @@ interface DocState {
   deletePagesBefore: (index?: number) => void;
   setPages: (tabId: string, pages: DocumentPage[]) => void;
   updatePage: (tabId: string, index: number, patch: Partial<DocumentPage>) => void;
-  openPdfBytes: (bytes: Uint8Array, name: string, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
+  openPdfBytes: (bytes: Uint8Array, name: string, filePath?: string, handle?: SaveFileHandle, fileId?: string) => Promise<void>;
   openPdfFile: (file: File, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
   openPdfUrl: (url: string, name: string) => Promise<void>;
+  /** Streams a disk-backed PDF, or reads it once when a sidecar needs stripping. */
+  openNativePdf: (file: NativeFileMeta) => Promise<void>;
   openMarkdownFile: (file: File, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
   openMarkdownText: (content: string, title: string, filePath?: string, handle?: SaveFileHandle) => void;
   newMarkdownTab: (title?: string) => void;
@@ -113,7 +116,7 @@ interface DocState {
   /** A successful save clears the tab's unsaved-changes mark. */
   markSaved: (tabId: string) => void;
   addBookmark: (title: string) => void;
-  restore: (tabs: DocumentTab[], activeId: string) => void;
+  restore: (tabs: DocumentTab[], activeId: string) => Promise<void>;
   pushHistory: (tabId?: string) => void;
   undo: (tabId?: string) => void;
   redo: (tabId?: string) => void;
@@ -136,16 +139,26 @@ function releaseTab(tab: DocumentTab): void {
   if (tab.pdf?.url) urls.add(tab.pdf.url);
   for (const page of tab.pages) if (page.pdf?.url) urls.add(page.pdf.url);
   for (const url of urls) {
+    if (!url) continue;
     releasePdfDocument(url);
     if (url.startsWith("blob:") && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
   }
 }
 
+/** Frees the Rust handle once no surviving tab still streams or exports it. */
+function releaseNativeHandle(tab: DocumentTab, liveTabs: DocumentTab[]): void {
+  const id = tab.fileId;
+  if (!id) return;
+  if (liveTabs.some((other) => other.id !== tab.id && other.fileId === id)) return;
+  void nativeReleaseFile(id).catch(() => {});
+}
+
 /** Permanent close: free the rendered document and its autosaved blob. */
-function disposeTab(tab: DocumentTab, keepIds: string[]): void {
+function disposeTab(tab: DocumentTab, liveTabs: DocumentTab[]): void {
   releaseTab(tab);
   clearSaveHandle(tab.id);
-  void deleteWorkspaceBlob(tab.id, keepIds);
+  releaseNativeHandle(tab, liveTabs);
+  void deleteWorkspaceBlob(tab.id, liveTabs.map((item) => item.id));
 }
 
 let closeTimer = 0;
@@ -190,6 +203,18 @@ function pdfPages(info: InspectedPdf, url: string): DocumentPage[] {
     annotations: [],
     pdf: { url, pageNumber: index + 1, widthMm: size.widthMm, heightMm: size.heightMm },
   }));
+}
+
+/** A copy gets its own URL so closing one tab cannot destroy the other's document. */
+function duplicatePdfUrl(tab: DocumentTab): string {
+  const pdf = tab.pdf;
+  if (!pdf) return "";
+  if (pdf.native && tab.fileId) return `${nativePdfUrl(tab.fileId)}?copy=${makeId("copy")}`;
+  if (pdf.bytes && typeof URL.createObjectURL === "function") {
+    // Blob accepts the view itself; copying the whole PDF here is pointless.
+    return URL.createObjectURL(new Blob([pdf.bytes as BlobPart], { type: "application/pdf" }));
+  }
+  return pdf.url;
 }
 
 export const useDocStore = create<DocState>((set, get) => ({
@@ -255,10 +280,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     const pdf = source.pdf
       ? {
           ...source.pdf,
-          url:
-            source.pdf.bytes && typeof URL.createObjectURL === "function"
-              ? URL.createObjectURL(new Blob([new Uint8Array(source.pdf.bytes)], { type: "application/pdf" }))
-              : source.pdf.url,
+          url: duplicatePdfUrl(source),
           bookmarks: source.pdf.bookmarks.map((bookmark) => ({
             ...bookmark,
             id: makeId("bm"),
@@ -301,7 +323,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     // A closed tab forgets its target file; undo-close starts from a fresh picker.
     clearSaveHandle(id);
     // The previous closed tab is now beyond undo: free its document and blob.
-    if (lastClosedTab) disposeTab(lastClosedTab.tab, tabs.filter((tab) => tab.id !== lastClosedTab.tab.id).map((tab) => tab.id));
+    if (lastClosedTab) disposeTab(lastClosedTab.tab, tabs.filter((tab) => tab.id !== lastClosedTab.tab.id));
     const nextHistory = { ...history };
     delete nextHistory[id];
     const nextPageByTab = { ...pageByTab };
@@ -328,7 +350,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         closeTimer = 0;
         const state = get();
         if (state.lastClosedTab?.tab.id !== id) return;
-        disposeTab(state.lastClosedTab.tab, state.tabs.map((tab) => tab.id));
+        disposeTab(state.lastClosedTab.tab, state.tabs);
         set({ lastClosedTab: null });
       }, 15000);
       return;
@@ -350,7 +372,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       closeTimer = 0;
       const state = get();
       if (state.lastClosedTab?.tab.id !== id) return;
-      disposeTab(state.lastClosedTab.tab, state.tabs.map((tab) => tab.id));
+      disposeTab(state.lastClosedTab.tab, state.tabs);
       set({ lastClosedTab: null });
     }, 15000);
   },
@@ -581,19 +603,20 @@ export const useDocStore = create<DocState>((set, get) => ({
     }));
   },
 
-  openPdfBytes: async (bytes, name, filePath, handle) => {
-    const stored = bytes.slice();
+  openPdfBytes: async (bytes, name, filePath, handle, fileId) => {
     set({ lastError: null });
     let url = "";
     try {
       // A PDF saved by this app bakes its ink for other viewers; strip it before
       // pdf.js sees the file so live annotations are not drawn twice.
-      const sidecar = await loadSidecar(stored).catch(() => null);
+      const sidecar = await loadSidecar(bytes).catch(() => null);
       const clean =
         sidecar?.bakedInkStream === true
-          ? await stripBakedInkStreams(stored, sidecar).catch(() => stored)
-          : stored;
-      url = URL.createObjectURL(new Blob([new Uint8Array(clean)], { type: "application/pdf" }));
+          ? await stripBakedInkStreams(bytes, sidecar).catch(() => bytes)
+          : bytes;
+      // Blob accepts the typed array view directly; copying the PDF here would
+      // double memory before the tab even opens.
+      url = URL.createObjectURL(new Blob([clean as BlobPart], { type: "application/pdf" }));
       const info = await inspectPdf(url);
       const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
       const title = name.replace(/\.pdf$/i, "");
@@ -628,13 +651,16 @@ export const useDocStore = create<DocState>((set, get) => ({
                 pageCount: pages.length,
                 bytes: clean,
                 bookmarks,
+                ...(fileId ? { native: true } : {}),
               },
             }),
         ...(filePath ? { filePath } : {}),
+        ...(fileId && !purePaper ? { fileId } : {}),
       };
       if (purePaper) {
         releasePdfDocument(url);
         URL.revokeObjectURL(url);
+        if (fileId) void nativeReleaseFile(fileId).catch(() => {});
       }
       set((state) => ({
         tabs: [...state.tabs, tab],
@@ -650,6 +676,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         releasePdfDocument(url);
         URL.revokeObjectURL(url);
       }
+      if (fileId) void nativeReleaseFile(fileId).catch(() => {});
       set({ lastError: `Could not open ${name}: ${error instanceof Error ? error.message : String(error)}` });
     }
   },
@@ -664,6 +691,63 @@ export const useDocStore = create<DocState>((set, get) => ({
       await get().openPdfBytes(new Uint8Array(await response.arrayBuffer()), name);
     } catch (error) {
       set({ lastError: `Could not open ${name}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  },
+  openNativePdf: async (file) => {
+    // A file this app saved carries its annotations twice; read it once to strip
+    // the baked ink. Untouched PDFs stream straight from disk with no buffer.
+    if (file.hasSidecar) {
+      try {
+        const bytes = await nativeReadFile(file.id);
+        await get().openPdfBytes(bytes, file.name, file.path, undefined, file.id);
+      } catch (error) {
+        void nativeReleaseFile(file.id).catch(() => {});
+        set({ lastError: `Could not open ${file.name}: ${error instanceof Error ? error.message : String(error)}` });
+      }
+      return;
+    }
+    set({ lastError: null });
+    const url = nativePdfUrl(file.id);
+    try {
+      const info = await inspectPdf(url);
+      const pages = pdfPages(info, url);
+      const title = file.name.replace(/\.pdf$/i, "");
+      const bookmarks: PdfBookmark[] = info.bookmarks.map((entry) => ({
+        id: makeId("bm"),
+        title: entry.title,
+        pageIndex: entry.pageIndex,
+        depth: entry.depth,
+        pageId: pages[entry.pageIndex]?.id,
+      }));
+      const first = pages[0]?.pdf;
+      const tab: DocumentTab = {
+        id: makeId("doc"),
+        title,
+        templateId: DEFAULT_TEMPLATE_ID,
+        landscape: (first?.widthMm ?? 210) > (first?.heightMm ?? 297),
+        pageCount: pages.length,
+        pages,
+        pdf: {
+          url,
+          name: file.name,
+          pageCount: pages.length,
+          bookmarks,
+          native: true,
+        },
+        filePath: file.path,
+        fileId: file.id,
+      };
+      set((state) => ({
+        tabs: [...state.tabs, tab],
+        activeId: tab.id,
+        page: 1,
+        fitMode: "page",
+        zoom: 0.8,
+        pageByTab: rememberPage(state),
+      }));
+    } catch (error) {
+      void nativeReleaseFile(file.id).catch(() => {});
+      set({ lastError: `Could not open ${file.name}: ${error instanceof Error ? error.message : String(error)}` });
     }
   },
 
@@ -753,23 +837,78 @@ export const useDocStore = create<DocState>((set, get) => ({
     });
   },
 
-  restore: (tabs, activeId) => {
+  restore: async (tabs, activeId) => {
     const previousTabs = get().tabs;
-    const restored = tabs.map((tab) => {
-      if (isMarkdownTab(tab)) return { ...tab, pages: tab.pages ?? [], pageCount: 0 };
-      const pages = tab.pages?.length ? tab.pages : [newPage(tab.templateId)];
-      if (!tab.pdf?.bytes) return { ...tab, pages, pageCount: pages.length };
-      const url = URL.createObjectURL(new Blob([new Uint8Array(tab.pdf.bytes)], { type: "application/pdf" }));
-      return {
-        ...tab,
-        pageCount: pages.length,
-        pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
-        pdf: { ...tab.pdf, url },
-      };
-    });
+    const missing: string[] = [];
+    const restored = await Promise.all(
+      tabs.map(async (stored) => {
+        // Every restored native tab is re-registered with a fresh handle; ids in
+        // IndexedDB died with the previous process.
+        const tab: DocumentTab = { ...stored, fileId: undefined };
+        if (isMarkdownTab(tab)) return { ...tab, pages: tab.pages ?? [], pageCount: 0 };
+        const pages = tab.pages?.length ? tab.pages : [newPage(tab.templateId)];
+        if (tab.pdf?.bytes) {
+          const url = URL.createObjectURL(new Blob([tab.pdf.bytes as BlobPart], { type: "application/pdf" }));
+          return {
+            ...tab,
+            pageCount: pages.length,
+            pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
+            pdf: { ...tab.pdf, url },
+          };
+        }
+        if (!tab.pdf?.native || !tab.filePath) return { ...tab, pages, pageCount: pages.length };
+        const meta = await restoreNativeFile(tab.filePath).catch(() => null);
+        if (!meta) {
+          // The file was moved or deleted; keep the annotations and let the user
+          // re-link it later instead of dropping the tab.
+          missing.push(tab.title);
+          return {
+            ...tab,
+            pageCount: pages.length,
+            pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url: "" } } : page)),
+            pdf: { ...tab.pdf, url: "" },
+          };
+        }
+        try {
+          if (meta.hasSidecar) {
+            let bytes = await nativeReadFile(meta.id);
+            const sidecar = await loadSidecar(bytes).catch(() => null);
+            if (sidecar?.bakedInkStream) bytes = await stripBakedInkStreams(bytes, sidecar).catch(() => bytes);
+            const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+            return {
+              ...tab,
+              fileId: meta.id,
+              pageCount: pages.length,
+              pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
+              pdf: { ...tab.pdf, url, bytes, native: true },
+              filePath: meta.path,
+            };
+          }
+          const url = nativePdfUrl(meta.id);
+          return {
+            ...tab,
+            fileId: meta.id,
+            pageCount: pages.length,
+            pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
+            pdf: { ...tab.pdf, url, native: true },
+            filePath: meta.path,
+          };
+        } catch {
+          void nativeReleaseFile(meta.id).catch(() => {});
+          missing.push(tab.title);
+          return {
+            ...tab,
+            pageCount: pages.length,
+            pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url: "" } } : page)),
+            pdf: { ...tab.pdf, url: "" },
+          };
+        }
+      }),
+    );
     for (const tab of previousTabs) {
       releaseTab(tab);
       clearSaveHandle(tab.id);
+      releaseNativeHandle(tab, restored);
     }
     // Restored pages are a new starting point: old undo entries point at dead URLs.
     resetSelection?.();
@@ -782,7 +921,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       zoom: !activeTab || isMarkdownTab(activeTab) ? 1 : 0.8,
       history: {},
       lastClosedTab: null,
-      lastError: null,
+      lastError: missing.length ? `Could not reopen: ${missing.join(", ")}` : null,
       pageByTab: {},
     });
   },

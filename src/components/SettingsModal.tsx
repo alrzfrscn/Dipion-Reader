@@ -11,7 +11,7 @@ import {
   type ShortcutAction,
   useShortcutStore,
 } from "../lib/shortcuts";
-import { applyWorkspaceStores, parseWorkspaceBackup, storageEstimate, workspaceBackup } from "../lib/storage";
+import { applyWorkspaceStores, downloadWorkspaceBackup, parseWorkspaceBackup, storageEstimate } from "../lib/storage";
 import { useDocStore } from "../stores/useDocStore";
 import { useToolStore } from "../stores/useToolStore";
 import { useUIStore } from "../stores/useUIStore";
@@ -60,19 +60,14 @@ export function SettingsModal() {
 
   if (!open) return null;
 
-  const exportBackup = () => {
+  const exportBackup = async () => {
     const state = useDocStore.getState();
-    const blob = workspaceBackup(state.tabs, state.activeId);
-    const anchor = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    anchor.href = url;
-    anchor.download = `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    // Revoking immediately can cancel the download in some browsers.
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    setToast("Workspace backup downloaded");
+    try {
+      await downloadWorkspaceBackup(state.tabs, state.activeId);
+      setToast("Workspace backup downloaded");
+    } catch (error) {
+      setToast(`Could not export backup: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const importBackup = async (file: File) => {
@@ -81,7 +76,7 @@ export function SettingsModal() {
       setToast("That file is not a PDF Master workspace backup");
       return;
     }
-    useDocStore.getState().restore(parsed.tabs, parsed.activeId);
+    await useDocStore.getState().restore(parsed.tabs, parsed.activeId);
     applyWorkspaceStores(parsed.stores);
     const extras = parsed.stores ? " with stamps, scales, shortcuts and preferences" : "";
     setToast(`Restored ${parsed.tabs.length} tab${parsed.tabs.length === 1 ? "" : "s"}${extras}`);

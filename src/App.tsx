@@ -23,13 +23,11 @@ import {
   nativeForceClose,
   nativeOpenFileListener,
   nativeStartupFile,
-  type NativeFile,
 } from "./lib/nativeFiles";
-import { openDocumentFile, pickAndOpenDocuments } from "./lib/openFiles";
+import { openDocumentFile, openNativeFile, pickAndOpenDocuments } from "./lib/openFiles";
 import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
-import { base64ToBytes } from "./lib/base64";
 import { TOOL_BY_ID } from "./lib/tools";
 import type { ToolId } from "./lib/types";
 import { isMarkdownTab } from "./lib/types";
@@ -73,21 +71,10 @@ const DOCUMENT_ACTIONS = new Set([
 ]);
 
 /**
- * A `.pdf`/`.md` opened from Windows Explorer reaches the Rust shell as a
- * positional argument; the shell reads it once and this bridge turns it into a
- * tab that keeps the real path, so Ctrl+S overwrites that file instead of
- * asking again. A second desktop launch hands its file over the same way.
+ * A `.pdf`/`.md` opened from Windows Explorer reaches the desktop shell as a
+ * positional argument; `openNativeFile` turns its registered handle into a tab.
+ * A second desktop launch hands its file over the same way.
  */
-async function openNativeFile(file: NativeFile): Promise<void> {
-  if (!file.base64) return;
-  const bytes = base64ToBytes(file.base64);
-  if (/\.(md|markdown)$/i.test(file.name)) {
-    useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), file.name, file.path);
-    return;
-  }
-  await useDocStore.getState().openPdfBytes(bytes, file.name, file.path);
-}
-
 async function openStartupPdf(): Promise<void> {
   const file = await nativeStartupFile();
   if (file) await openNativeFile(file);
@@ -129,7 +116,7 @@ export default function App() {
     void Promise.all([readBootQuery(), loadWorkspace()]).then(async ([query, saved]) => {
       if (cancelled) return;
       const boot = parseBootArgs(query);
-      if (saved) useDocStore.getState().restore(saved.tabs, saved.activeId);
+      if (saved) await useDocStore.getState().restore(saved.tabs, saved.activeId);
       // The IndexedDB mirror survives a cleared localStorage; only a newer copy wins.
       void loadMirroredStamps().then((mirrored) => {
         if (!cancelled && mirrored) useCustomStampStore.getState().restoreIfNewer(mirrored);
@@ -552,7 +539,9 @@ export default function App() {
                 className="chip h-6 px-2"
                 onClick={() => {
                   const state = useDocStore.getState();
-                  downloadWorkspaceBackup(state.tabs, state.activeId);
+                  void downloadWorkspaceBackup(state.tabs, state.activeId).catch(() =>
+                    useUIStore.getState().setToast("Could not read a native file for the backup"),
+                  );
                 }}
               >
                 Export Backup

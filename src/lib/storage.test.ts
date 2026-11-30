@@ -40,7 +40,7 @@ const stores: WorkspaceStores = {
 
 describe("workspace backup", () => {
   it("round-trips tabs and every preference store", async () => {
-    const text = await workspaceBackup(tabs, "doc-a", stores).text();
+    const text = await (await workspaceBackup(tabs, "doc-a", stores)).text();
     const parsed = parseWorkspaceBackup(text);
 
     expect(parsed?.version).toBe(2);
@@ -83,7 +83,7 @@ describe("workspace backup", () => {
     const withPdf: DocumentTab[] = [
       { ...tabs[0], id: "doc-pdf", pdf: { url: "", name: "source.pdf", pageCount: 1, bookmarks: [], bytes } },
     ];
-    const text = await workspaceBackup(withPdf, "doc-pdf", stores).text();
+    const text = await (await workspaceBackup(withPdf, "doc-pdf", stores)).text();
 
     expect(text).toContain("bytesBase64");
     const parsed = parseWorkspaceBackup(text);
