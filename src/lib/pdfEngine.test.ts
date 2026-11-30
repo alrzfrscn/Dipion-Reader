@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PDFArray,
   PDFDict,
@@ -18,6 +18,7 @@ import {
   encodeSidecar,
   exportInputFromTab,
   exportPdf,
+  loadAndStripSidecar,
   loadSidecar,
   mergeSidecarPages,
   stripBakedInkStreams,
@@ -884,6 +885,90 @@ describe("PDF engine", () => {
       annotations: [rectangle],
     });
     expect(result.pages[1]).toMatchObject({ pdfPageIndex: 3, widthMm: 100, heightMm: 200 });
+  });
+
+  it("mutates an untouched source page tree in place", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    source.addPage([595.28, 841.89]).drawCircle({ x: 200, y: 200, size: 40 });
+    const sourceBytes = await source.save();
+    const copyPages = vi.spyOn(PDFDocument.prototype, "copyPages");
+    try {
+      const bytes = await exportPdf({
+        title: "In place",
+        mode: "editable",
+        sourceBytes,
+        pages: [
+          { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [rectangle] },
+          { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 2, annotations: [] },
+        ],
+      });
+      expect(copyPages).not.toHaveBeenCalled();
+      const pdf = await PDFDocument.load(bytes);
+      expect(pdf.getPageCount()).toBe(2);
+      // The untouched page keeps its one original content stream.
+      expect(contentsOf(pdf, 1)).toHaveLength(1);
+      expect((await loadSidecar(bytes))?.pages.map((page) => page.cleanStreamCount)).toEqual([1, 1]);
+    } finally {
+      copyPages.mockRestore();
+    }
+  });
+
+  it("copies a rebuilt page tree once and keeps duplicate pages' ink apart", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const sourceBytes = await source.save();
+    const copyPages = vi.spyOn(PDFDocument.prototype, "copyPages");
+    try {
+      const bytes = await exportPdf({
+        title: "Duplicates",
+        mode: "editable",
+        sourceBytes,
+        pages: [
+          { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [rectangle] },
+          { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [] },
+        ],
+      });
+      expect(copyPages).toHaveBeenCalledTimes(1);
+      const pdf = await PDFDocument.load(bytes);
+      expect(pdf.getPage(0).ref.toString()).not.toBe(pdf.getPage(1).ref.toString());
+      expect(await decodedContents(pdf, 0)).toContain("/PDFMasterInk");
+      const second = await decodedContents(pdf, 1);
+      expect(second).not.toContain("/PDFMasterInk");
+      expect(second).toContain("0 0 0 rg");
+    } finally {
+      copyPages.mockRestore();
+    }
+  });
+
+  it("loads and strips a sidecar in one parse and skips clean pages", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    source.addPage([595.28, 841.89]).drawCircle({ x: 200, y: 200, size: 40 });
+    const bytes = await exportPdf({
+      title: "One parse",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [rectangle] },
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 2, annotations: [] },
+      ],
+    });
+
+    const load = vi.spyOn(PDFDocument, "load");
+    let result!: Awaited<ReturnType<typeof loadAndStripSidecar>>;
+    let loadCalls = 0;
+    try {
+      result = await loadAndStripSidecar(bytes);
+      loadCalls = load.mock.calls.length;
+    } finally {
+      load.mockRestore();
+    }
+    expect(result.sidecar?.bakedInkStream).toBe(true);
+    expect(loadCalls).toBe(1);
+    const clean = await PDFDocument.load(result.bytes);
+    expect(await decodedContents(clean, 0)).not.toContain("/PDFMasterInk");
+    expect(contentsOf(clean, 1)).toHaveLength(1);
   });
 
   it("rebuilds the page tree in tab order, count and size", async () => {

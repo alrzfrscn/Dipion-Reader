@@ -6,6 +6,17 @@ const MIN_FONT_PT = 4;
 
 const NARROW = new Set("ijl.,:;'`|!()[]{}ftrI ");
 const WIDE = new Set("mwMW@%");
+const WINANSI_EXTRA = new Set("€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ");
+
+/** pdf-lib's standard fonts only encode WinAnsi; anything else needs a raster. */
+export function isWinAnsiText(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff) || WINANSI_EXTRA.has(char)) continue;
+    return false;
+  }
+  return true;
+}
 
 /**
  * Approximate glyph width in em units. The screen and the PDF share this
