@@ -4,7 +4,7 @@ import { stampById, userStamps } from "../lib/data";
 import { resolveStamp } from "../lib/customStamps";
 import { PX_PER_MM } from "../lib/paper";
 import { pageSizeMm, pageTemplate } from "../lib/pageUtils";
-import { renderPdfPage } from "../lib/pdfEngine";
+import { renderPdfPage, cancelPdfRender, cleanupPdfPageIfIdle } from "../lib/pdfEngine";
 import { captureRegion } from "../lib/raster";
 import { SHAPE_LABEL, type Annotation } from "../lib/annotationTypes";
 import type { DocumentPage, DocumentTab } from "../lib/types";
@@ -66,6 +66,30 @@ async function exportPagePng(tab: DocumentTab, index: number): Promise<void> {
   anchor.remove();
 }
 
+/** Thumbnail raster queue: a 600-page strip must not ask the worker for 600 rasters. */
+const THUMB_CONCURRENCY = 2;
+let thumbRunning = 0;
+const thumbQueue: (() => void)[] = [];
+
+function runThumbJob(job: () => Promise<void>): void {
+  const start = () => {
+    thumbRunning += 1;
+    void job()
+      .catch(() => undefined)
+      .finally(() => {
+        thumbRunning -= 1;
+        thumbQueue.shift()?.();
+      });
+  };
+  if (thumbRunning < THUMB_CONCURRENCY) start();
+  else thumbQueue.push(start);
+}
+
+/** shortcut: fixed 96px rows assume the ~91px tile, raise both if the tile grows. */
+const THUMB_ROW_HEIGHT = 96;
+const THUMB_ROW_GAP = 6;
+const THUMB_OVERSCAN = 2;
+
 function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; page: DocumentPage; active: boolean; index: number; onClick: () => void }) {
   const size = pageSizeMm(tab, page);
   const rotation = page.rotation === 90 || page.rotation === 270;
@@ -79,27 +103,6 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
     boxHeight / (rotation ? naturalWidth : naturalHeight),
   );
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const holderRef = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(false);
-
-  // Rendering 100+ PDF pages must wait until a thumbnail is close to the viewport.
-  useEffect(() => {
-    const node = holderRef.current;
-    if (!node || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        setVisible(true);
-        observer.disconnect();
-      },
-      { rootMargin: "160px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   const crop = page.cropBox;
   const thumbScale = boxWidth / size.widthMm;
@@ -109,9 +112,24 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
     : 1;
 
   useEffect(() => {
-    if (!visible || !page.pdf || !canvasRef.current) return;
-    void renderPdfPage(page.pdf.url, page.pdf.pageNumber, canvasRef.current, boxWidth, boxWidth * (size.heightMm / size.widthMm), 2);
-  }, [visible, page.pdf, size.heightMm, size.widthMm]);
+    const canvas = canvasRef.current;
+    const pdf = page.pdf;
+    if (!pdf || !canvas) return;
+    let cancelled = false;
+    runThumbJob(async () => {
+      if (cancelled || !canvas.isConnected) return;
+      await renderPdfPage(pdf.url, pdf.pageNumber, canvas, boxWidth, boxWidth * (size.heightMm / size.widthMm), 1.5);
+      // The thumbnail is a one-off read; keep the page's operator list only while
+      // the main viewport has it mounted.
+      cleanupPdfPageIfIdle(pdf.url, pdf.pageNumber);
+    });
+    return () => {
+      cancelled = true;
+      cancelPdfRender(canvas);
+      canvas.width = 0;
+      canvas.height = 0;
+    };
+  }, [page.pdf, size.heightMm, size.widthMm]);
 
   return (
     <button
@@ -151,7 +169,6 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
       }}
     >
       <span
-        ref={holderRef}
         className="relative grid place-items-center overflow-hidden rounded-[3px] bg-[var(--paper)]"
         style={{ width: boxWidth, height: boxHeight, boxShadow: "var(--shadow-soft)" }}
       >
@@ -244,11 +261,24 @@ function PagesPanel({ tab, compact }: { tab: DocumentTab; compact: boolean }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [insertAt, setInsertAt] = useState<number | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [panelHeight, setPanelHeight] = useState(0);
   const gridRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<PageDrag | null>(null);
   const insertRef = useRef<number | null>(null);
   const suppressClickUntil = useRef(0);
+
+  // The thumbnail strip is virtualised, so it needs its visible height.
+  useEffect(() => {
+    const node = gridRef.current;
+    if (!node) return;
+    const update = () => setPanelHeight(node.clientHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [compact]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -330,6 +360,59 @@ function PagesPanel({ tab, compact }: { tab: DocumentTab; compact: boolean }) {
 
   const lineClass = compact ? "inset-x-0 -top-[3px] h-[3px]" : "inset-y-0 -left-[3px] w-[3px]";
 
+  const columns = compact ? 1 : 3;
+  const rowPitch = THUMB_ROW_HEIGHT + THUMB_ROW_GAP;
+  const rowCount = Math.ceil(tab.pages.length / columns);
+  // The dragged tile stays mounted even when the strip scrolls away from it.
+  const dragRow = dragIndex === null ? null : Math.floor(dragIndex / columns);
+  let start = Math.max(0, Math.floor(scrollTop / rowPitch) - THUMB_OVERSCAN);
+  let end = Math.min(
+    Math.max(0, rowCount - 1),
+    Math.ceil((scrollTop + panelHeight) / rowPitch) + THUMB_OVERSCAN,
+  );
+  if (dragRow !== null) {
+    start = Math.min(start, dragRow);
+    end = Math.max(end, dragRow);
+  }
+  start = Math.min(start, Math.max(0, rowCount - 1));
+  const totalHeight = rowCount === 0 ? 0 : rowCount * rowPitch - THUMB_ROW_GAP;
+  const visibleRowIndexes =
+    rowCount === 0 ? [] : Array.from({ length: Math.max(0, end - start + 1) }, (_, offset) => start + offset);
+
+  const pageSlot = (item: DocumentPage, index: number) => (
+    <div
+      key={item.id}
+      data-page-slot={index}
+      className={`relative ${dragIndex === index ? "z-10 scale-[1.06] rounded-lg ring-2 ring-[var(--accent)]" : ""}`}
+      style={{ touchAction: "none", transition: "transform 120ms ease" }}
+      onPointerDown={(event) => beginDrag(index, event)}
+      onPointerMove={moveDrag}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      <PageThumb
+        tab={tab}
+        page={item}
+        index={index}
+        active={index === pageIndex - 1}
+        onClick={() => {
+          if (performance.now() < suppressClickUntil.current) return;
+          setPage(index + 1);
+        }}
+      />
+      {insertAt === index && (
+        <span className={`pointer-events-none absolute rounded-full bg-[var(--accent)] ${lineClass}`} />
+      )}
+      {insertAt === tab.pages.length && index === tab.pages.length - 1 && (
+        <span
+          className={`pointer-events-none absolute rounded-full bg-[var(--accent)] ${
+            compact ? "inset-x-0 -bottom-[3px] h-[3px]" : "inset-y-0 -right-[3px] w-[3px]"
+          }`}
+        />
+      )}
+    </div>
+  );
+
   return (
     <>
       {!compact && (
@@ -342,43 +425,24 @@ function PagesPanel({ tab, compact }: { tab: DocumentTab; compact: boolean }) {
         ref={gridRef}
         className={
           compact
-            ? "no-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-x-hidden overflow-y-auto p-2"
-            : "no-scrollbar grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-1.5 overflow-x-hidden overflow-y-auto px-3 pb-2"
+            ? "no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-2"
+            : "no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pb-2"
         }
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
       >
-        {tab.pages.map((item, index) => (
-          <div
-            key={item.id}
-            data-page-slot={index}
-            className={`relative ${dragIndex === index ? "z-10 scale-[1.06] rounded-lg ring-2 ring-[var(--accent)]" : ""}`}
-            style={{ touchAction: "none", transition: "transform 120ms ease" }}
-            onPointerDown={(event) => beginDrag(index, event)}
-            onPointerMove={moveDrag}
-            onPointerUp={endDrag}
-            onPointerCancel={endDrag}
-          >
-            <PageThumb
-              tab={tab}
-              page={item}
-              index={index}
-              active={index === pageIndex - 1}
-              onClick={() => {
-                if (performance.now() < suppressClickUntil.current) return;
-                setPage(index + 1);
-              }}
-            />
-            {insertAt === index && (
-              <span className={`pointer-events-none absolute rounded-full bg-[var(--accent)] ${lineClass}`} />
-            )}
-            {insertAt === tab.pages.length && index === tab.pages.length - 1 && (
-              <span
-                className={`pointer-events-none absolute rounded-full bg-[var(--accent)] ${
-                  compact ? "inset-x-0 -bottom-[3px] h-[3px]" : "inset-y-0 -right-[3px] w-[3px]"
-                }`}
-              />
-            )}
-          </div>
-        ))}
+        <div style={{ position: "relative", height: totalHeight }}>
+          {visibleRowIndexes.map((rowIndex) => (
+            <div
+              key={rowIndex}
+              className={`absolute inset-x-0 ${compact ? "" : "grid grid-cols-3 gap-1.5"}`}
+              style={{ top: rowIndex * rowPitch, height: THUMB_ROW_HEIGHT }}
+            >
+              {tab.pages
+                .slice(rowIndex * columns, rowIndex * columns + columns)
+                .map((item, offset) => pageSlot(item, rowIndex * columns + offset))}
+            </div>
+          ))}
+        </div>
       </div>
 
       {!compact && (

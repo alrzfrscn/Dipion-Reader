@@ -184,6 +184,12 @@ textarea {
   background: var(--paper);
 }
 
+/* Continuous mode: rows are absolutely positioned inside a total-height canvas,
+   and only the rows near the viewport are mounted. */
+.doc-canvas {
+  position: relative;
+}
+
 /* Keep the scaled sheet facing the viewer so Chromium never rasterises a
    mirrored back face along the clipped frame edge. */
 .page-paper {

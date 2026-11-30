@@ -70,63 +70,77 @@ async function loadPdfjs(): Promise<PdfjsModule> {
   return pdfjsPromise;
 }
 
-function copyBytes(bytes: Uint8Array): Uint8Array {
-  // pdf.js transfers the buffer to its worker; handing it our stored copy would detach it.
-  return bytes.slice();
-}
-
-/** Page sizes (in mm) and the outline of an opened PDF. */
-export async function inspectPdf(bytes: Uint8Array): Promise<InspectedPdf> {
-  const pdfjs = await loadPdfjs();
-  const doc = await pdfjs.getDocument({ data: copyBytes(bytes) }).promise;
-  try {
-    const pages: InspectedPdf["pages"] = [];
-    // Bounded batches keep 500-page documents snappy without flooding the worker.
-    const BATCH = 16;
-    for (let start = 0; start < doc.numPages; start += BATCH) {
-      const end = Math.min(doc.numPages, start + BATCH);
-      await Promise.all(
-        Array.from({ length: end - start }, async (_, offset) => {
-          const index = start + offset;
-          const page = await doc.getPage(index + 1);
+/**
+ * Page sizes (in mm) and the outline of an opened PDF. The document stays in
+ * the shared cache, so opening a tab opens the file once and renders from it.
+ */
+export async function inspectPdf(url: string): Promise<InspectedPdf> {
+  const doc = await getPdfDocument(url);
+  const pages: InspectedPdf["pages"] = [];
+  // Bounded batches keep 500-page documents snappy without flooding the worker.
+  const BATCH = 16;
+  for (let start = 0; start < doc.numPages; start += BATCH) {
+    const end = Math.min(doc.numPages, start + BATCH);
+    await Promise.all(
+      Array.from({ length: end - start }, async (_, offset) => {
+        const index = start + offset;
+        const page = await doc.getPage(index + 1);
+        try {
           const viewport = page.getViewport({ scale: 1 });
           pages[index] = {
             widthMm: (viewport.width * 25.4) / 72,
             heightMm: (viewport.height * 25.4) / 72,
           };
-        }),
-      );
-    }
-    const bookmarks: PdfOutlineEntry[] = [];
-    const outline = await doc.getOutline();
-    const walk = async (items: Awaited<ReturnType<typeof doc.getOutline>>, depth: number) => {
-      if (!items) return;
-      for (const item of items) {
-        let pageIndex: number | null = null;
-        try {
-          const dest = typeof item.dest === "string" ? await doc.getDestination(item.dest) : item.dest;
-          if (Array.isArray(dest) && dest[0]) pageIndex = await doc.getPageIndex(dest[0] as never);
-        } catch {
-          pageIndex = null;
+        } finally {
+          page.cleanup();
         }
-        if (pageIndex !== null) {
-          bookmarks.push({ title: item.title || "Untitled", pageIndex, depth });
-        }
-        if (item.items?.length) await walk(item.items, depth + 1);
-      }
-    };
-    await walk(outline, 0);
-    return { pages, bookmarks };
-  } finally {
-    const destroy = (doc as unknown as { destroy?: () => Promise<void> }).destroy;
-    if (destroy) await destroy.call(doc);
+      }),
+    );
   }
+  const bookmarks: PdfOutlineEntry[] = [];
+  const outline = await doc.getOutline();
+  const walk = async (items: Awaited<ReturnType<typeof doc.getOutline>>, depth: number) => {
+    if (!items) return;
+    for (const item of items) {
+      let pageIndex: number | null = null;
+      try {
+        const dest = typeof item.dest === "string" ? await doc.getDestination(item.dest) : item.dest;
+        if (Array.isArray(dest) && dest[0]) pageIndex = await doc.getPageIndex(dest[0] as never);
+      } catch {
+        pageIndex = null;
+      }
+      if (pageIndex !== null) {
+        bookmarks.push({ title: item.title || "Untitled", pageIndex, depth });
+      }
+      if (item.items?.length) await walk(item.items, depth + 1);
+    }
+  };
+  await walk(outline, 0);
+  return { pages, bookmarks };
 }
 
-const documentCache = new Map<string, Promise<import("pdfjs-dist").PDFDocumentProxy>>();
+type PdfDocument = import("pdfjs-dist").PDFDocumentProxy;
+type PdfPage = import("pdfjs-dist").PDFPageProxy;
+
+const documentCache = new Map<string, Promise<PdfDocument>>();
 const renderTasks = new WeakMap<HTMLCanvasElement, { cancel: () => void }>();
 const MAX_CANVAS_SIDE = 8192;
-const MAX_CANVAS_PIXELS = 24_000_000;
+const MAX_CANVAS_PIXELS = 8_000_000;
+const MAX_CACHED_PAGES = 12;
+
+const pageKey = (url: string, pageNumber: number) => `${url}#${pageNumber}`;
+/** Renders currently drawing a page; cleanup must wait for them. */
+const activeRenders = new Map<string, number>();
+/** Main-viewport pages; a mounted page keeps its operator list warm. */
+const mountedPages = new Map<string, number>();
+/** Pages evicted while busy, cleaned as soon as they go idle. */
+const pendingCleanup = new Map<string, PdfPage>();
+
+interface PageCache {
+  pages: Map<number, PdfPage>;
+  order: number[];
+}
+const pageCache = new Map<string, PageCache>();
 
 export function getPdfDocument(url: string) {
   let cached = documentCache.get(url);
@@ -142,11 +156,112 @@ export function getPdfDocument(url: string) {
   return cached;
 }
 
+/** Cancel the in-flight raster for a canvas and release its buffer. */
+export function cancelPdfRender(canvas: HTMLCanvasElement): void {
+  const task = renderTasks.get(canvas);
+  if (!task) return;
+  renderTasks.delete(canvas);
+  task.cancel();
+}
+
+function documentPageCache(url: string): PageCache {
+  let cache = pageCache.get(url);
+  if (!cache) {
+    cache = { pages: new Map(), order: [] };
+    pageCache.set(url, cache);
+  }
+  return cache;
+}
+
+function touchPage(cache: PageCache, pageNumber: number): void {
+  const at = cache.order.indexOf(pageNumber);
+  if (at >= 0) cache.order.splice(at, 1);
+  cache.order.push(pageNumber);
+}
+
+function pageIsBusy(key: string): boolean {
+  return (activeRenders.get(key) ?? 0) > 0 || (mountedPages.get(key) ?? 0) > 0;
+}
+
+/** Clean once nothing can still be drawing or reusing the page. */
+function cleanupPageIfIdle(url: string, pageNumber: number, page: PdfPage): void {
+  const key = pageKey(url, pageNumber);
+  if (pageIsBusy(key)) {
+    pendingCleanup.set(key, page);
+    return;
+  }
+  pendingCleanup.delete(key);
+  page.cleanup();
+}
+
+function finishPendingCleanup(key: string): void {
+  if ((activeRenders.get(key) ?? 0) > 0 || (mountedPages.get(key) ?? 0) > 0) return;
+  const page = pendingCleanup.get(key);
+  if (!page) return;
+  pendingCleanup.delete(key);
+  page.cleanup();
+}
+
+/** Called by the main viewport; thumbnail canvases must not register. */
+export function markPdfPageMounted(url: string, pageNumber: number, mounted: boolean): void {
+  const key = pageKey(url, pageNumber);
+  const count = mountedPages.get(key) ?? 0;
+  if (mounted) {
+    mountedPages.set(key, count + 1);
+    return;
+  }
+  if (count > 1) {
+    mountedPages.set(key, count - 1);
+    return;
+  }
+  mountedPages.delete(key);
+  finishPendingCleanup(key);
+}
+
+async function getCachedPdfPage(url: string, pageNumber: number): Promise<PdfPage> {
+  const doc = await getPdfDocument(url);
+  const cache = documentPageCache(url);
+  let page = cache.pages.get(pageNumber);
+  if (!page) {
+    const loaded = await doc.getPage(pageNumber);
+    // A concurrent caller may have inserted the same proxy while we awaited.
+    page = cache.pages.get(pageNumber) ?? loaded;
+    cache.pages.set(pageNumber, page);
+  }
+  pendingCleanup.delete(pageKey(url, pageNumber));
+  touchPage(cache, pageNumber);
+  while (cache.order.length > MAX_CACHED_PAGES) {
+    const evicted = cache.order.shift();
+    if (evicted === undefined) break;
+    const evictedPage = cache.pages.get(evicted);
+    cache.pages.delete(evicted);
+    if (evictedPage) cleanupPageIfIdle(url, evicted, evictedPage);
+  }
+  return page;
+}
+
+/** Safe cleanup for thumbnail and text reads that bypass the LRU. */
+export function cleanupPdfPageIfIdle(url: string, pageNumber: number): void {
+  const page = pageCache.get(url)?.pages.get(pageNumber);
+  if (page) cleanupPageIfIdle(url, pageNumber, page);
+}
+
 /** Drop a cached document (and its worker memory) when its tab closes. */
 export function releasePdfDocument(url: string): void {
+  const prefix = `${url}#`;
   for (const key of [...pageTextCache.keys()]) {
-    if (key.startsWith(`${url}#`)) pageTextCache.delete(key);
+    if (key.startsWith(prefix)) pageTextCache.delete(key);
   }
+  for (const key of [...activeRenders.keys()]) {
+    if (key.startsWith(prefix)) activeRenders.delete(key);
+  }
+  for (const key of [...mountedPages.keys()]) {
+    if (key.startsWith(prefix)) mountedPages.delete(key);
+  }
+  for (const key of [...pendingCleanup.keys()]) {
+    if (key.startsWith(prefix)) pendingCleanup.delete(key);
+  }
+  pageCache.delete(url);
   const cached = documentCache.get(url);
   if (!cached) return;
   documentCache.delete(url);
@@ -169,8 +284,12 @@ export function getPdfPageText(url: string, pageNumber: number): Promise<PdfPage
   if (!cached) {
     cached = getPdfDocument(url).then(async (doc) => {
       const page = await doc.getPage(pageNumber);
-      const content = await page.getTextContent();
-      return { items: content.items as unknown[], viewportHeight: page.getViewport({ scale: 1 }).height };
+      try {
+        const content = await page.getTextContent();
+        return { items: content.items as unknown[], viewportHeight: page.getViewport({ scale: 1 }).height };
+      } finally {
+        cleanupPageIfIdle(url, pageNumber, page);
+      }
     });
     // A failed extraction must not poison the cache.
     cached.catch(() => pageTextCache.delete(key));
@@ -188,10 +307,10 @@ export async function renderPdfPage(
   cssHeightPx: number,
   quality: number,
 ): Promise<void> {
-  const doc = await getPdfDocument(url);
-  const page = await doc.getPage(pageNumber);
+  const page = await getCachedPdfPage(url, pageNumber);
   const base = page.getViewport({ scale: 1 });
-  let pixelRatio = Math.max(1, Math.min(4, quality));
+  // 0.75 is deliberate: low zoom reuses a smaller raster instead of flooring at 1x.
+  let pixelRatio = Math.max(0.75, Math.min(4, quality));
   // A huge page at high zoom would allocate a canvas the browser refuses.
   const limit = Math.min(
     MAX_CANVAS_SIDE / (cssWidthPx * pixelRatio),
@@ -209,11 +328,18 @@ export async function renderPdfPage(
   buffer.height = height;
   const viewport = page.getViewport({ scale: width / base.width });
   const context = buffer.getContext("2d");
-  if (!context) return;
-  const task = page.render({ canvas: buffer, viewport });
-  renderTasks.set(canvas, task);
+  if (!context) {
+    buffer.width = 0;
+    buffer.height = 0;
+    return;
+  }
+  const key = pageKey(url, pageNumber);
+  let task: { promise: Promise<void>; cancel: () => void } | null = null;
   const wasConnected = canvas.isConnected;
   try {
+    activeRenders.set(key, (activeRenders.get(key) ?? 0) + 1);
+    task = page.render({ canvas: buffer, viewport });
+    renderTasks.set(canvas, task);
     await task.promise;
     // A newer render owns the canvas, or the page scrolled away: drop it.
     // An offscreen canvas (snapshot export) was never connected and is valid.
@@ -225,6 +351,13 @@ export async function renderPdfPage(
   } catch {
     // A cancelled render is expected while zooming or switching pages.
   } finally {
+    if (task && renderTasks.get(canvas) === task) renderTasks.delete(canvas);
+    const active = (activeRenders.get(key) ?? 1) - 1;
+    if (active > 0) activeRenders.set(key, active);
+    else {
+      activeRenders.delete(key);
+      finishPendingCleanup(key);
+    }
     // Free the backing store even when the render was cancelled.
     buffer.width = 0;
     buffer.height = 0;

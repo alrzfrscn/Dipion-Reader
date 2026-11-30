@@ -594,7 +594,7 @@ export const useDocStore = create<DocState>((set, get) => ({
           ? await stripBakedInkStreams(stored, sidecar).catch(() => stored)
           : stored;
       url = URL.createObjectURL(new Blob([new Uint8Array(clean)], { type: "application/pdf" }));
-      const info = await inspectPdf(clean);
+      const info = await inspectPdf(url);
       const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
       const title = name.replace(/\.pdf$/i, "");
       // A PDF that only ever held paper pages reopens as paper, not as a PDF tab.
@@ -632,7 +632,10 @@ export const useDocStore = create<DocState>((set, get) => ({
             }),
         ...(filePath ? { filePath } : {}),
       };
-      if (purePaper) URL.revokeObjectURL(url);
+      if (purePaper) {
+        releasePdfDocument(url);
+        URL.revokeObjectURL(url);
+      }
       set((state) => ({
         tabs: [...state.tabs, tab],
         activeId: tab.id,
@@ -643,7 +646,10 @@ export const useDocStore = create<DocState>((set, get) => ({
       }));
       if (handle) rememberSaveHandle(tab.id, "editable", handle);
     } catch (error) {
-      if (url) URL.revokeObjectURL(url);
+      if (url) {
+        releasePdfDocument(url);
+        URL.revokeObjectURL(url);
+      }
       set({ lastError: `Could not open ${name}: ${error instanceof Error ? error.message : String(error)}` });
     }
   },
