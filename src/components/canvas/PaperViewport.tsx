@@ -1,6 +1,7 @@
 import { memo, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FilePlus, FileText, FolderOpen, Image as ImageIcon, MoveHorizontal, Play, Scan, Search, Settings } from "lucide-react";
 import { clamp, clampPan, getWorkspaceInsets, PX_PER_MM, workspaceSafeArea, type PanOffset } from "../../lib/paper";
+import { measureRows, rowAt, visibleRows } from "../../lib/pageLayout";
 import { CANVAS_TOUCH_ACTION, pansFromBackground } from "../../lib/canvasInput";
 import { pageSizeMm, pageTemplate } from "../../lib/pageUtils";
 import { addImageStamp } from "../../lib/images";
@@ -26,6 +27,9 @@ const MarkdownViewport = lazy(() =>
 );
 
 const ROW_GAP_PX = 20;
+const DOC_PAD_TOP = 24;
+const DOC_PAD_BOTTOM = 48;
+const VIRTUAL_OVERSCAN = 400;
 
 function buildRows(count: number, twoPage: boolean, cover: boolean): number[][] {
   if (!twoPage) return Array.from({ length: count }, (_, index) => [index]);
@@ -124,7 +128,6 @@ interface PageViewProps {
   landscape: boolean;
   pageCount: number;
   scale: number;
-  observe: boolean;
   panMode: boolean;
   auxLines: boolean;
   gridStyle: GridStyle;
@@ -145,7 +148,6 @@ const PageView = memo(function PageView({
   landscape,
   pageCount,
   scale,
-  observe,
   panMode,
   auxLines,
   gridStyle,
@@ -166,26 +168,6 @@ const PageView = memo(function PageView({
   const boxW = Math.round(displayW);
   const boxH = Math.round(displayH);
   const nodeRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(!observe);
-
-  // Hundreds of pages must not each mount an interactive ink layer.
-  useEffect(() => {
-    if (!observe) {
-      setVisible(true);
-      return;
-    }
-    const node = nodeRef.current;
-    if (!node || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => setVisible(entries.some((entry) => entry.isIntersecting)),
-      { rootMargin: "1200px 0px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [observe]);
 
   const crop = page.cropBox;
   const clipPath = crop
@@ -234,29 +216,25 @@ const PageView = memo(function PageView({
           <div className="relative h-full w-full" style={{ clipPath, overflow: "hidden" }}>
             {page.pdf ? (
               <div className="relative h-full w-full overflow-hidden" style={{ background: "var(--paper)" }}>
-                {visible && (
-                  <PdfBackground page={page.pdf} widthMm={widthMm} heightMm={heightMm} zoom={scale} />
-                )}
+                <PdfBackground page={page.pdf} widthMm={widthMm} heightMm={heightMm} zoom={scale} />
               </div>
             ) : (
               <PaperSheet template={template} landscape={landscape} aux={auxLines} shadow={false} />
             )}
             <GridOverlay styleName={gridStyle} widthMm={widthMm} heightMm={heightMm} prefix={`${tabId}-${page.id}`} />
             <SearchHighlights pageIndex={index} widthMm={widthMm} heightMm={heightMm} />
-            {visible && (
-              <AnnotationLayer
-                tabId={tabId}
-                page={page}
-                pageIndex={index}
-                pageCount={pageCount}
-                hasPdf={Boolean(page.pdf)}
-                widthMm={widthMm}
-                heightMm={heightMm}
-                zoom={scale}
-                panMode={panMode}
-                touchScroll={touchScroll}
-              />
-            )}
+            <AnnotationLayer
+              tabId={tabId}
+              page={page}
+              pageIndex={index}
+              pageCount={pageCount}
+              hasPdf={Boolean(page.pdf)}
+              widthMm={widthMm}
+              heightMm={heightMm}
+              zoom={scale}
+              panMode={panMode}
+              touchScroll={touchScroll}
+            />
           </div>
           {activeTool === "crop" && active && (
             <CropOverlay
@@ -337,6 +315,24 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     const activeRow = rows.find((row) => row.includes(pageNumber - 1));
     return [activeRow ?? [pageNumber - 1]];
   }, [continuous, rows, pageNumber]);
+  const layout = useMemo(() => {
+    const sizeOf = (index: number) => {
+      const item = tab.pages[index];
+      if (!item) return { width: 0, height: 0 };
+      const size = pageSizeMm(tab, item);
+      const turned = item.rotation === 90 || item.rotation === 270;
+      return {
+        width: (turned ? size.heightMm : size.widthMm) * PX_PER_MM * zoom,
+        height: (turned ? size.widthMm : size.heightMm) * PX_PER_MM * zoom,
+      };
+    };
+    return measureRows(displayRows, sizeOf, ROW_GAP_PX);
+  }, [displayRows, tab, zoom]);
+  const pageRow = useMemo(() => {
+    const map = new Array<number>(tab.pages.length);
+    displayRows.forEach((row, rowIndex) => row.forEach((index) => (map[index] = rowIndex)));
+    return map;
+  }, [displayRows, tab.pages.length]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -360,6 +356,8 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   const [dropActive, setDropActive] = useState(false);
   const dragDepth = useRef(0);
   const [scrollerWidth, setScrollerWidth] = useState(0);
+  const [scrollerHeight, setScrollerHeight] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
 
   /** Rendered size of one row at `scale`; rows of mixed page sizes differ. */
   const rowMetrics = (row: number[], scale: number) => {
@@ -377,6 +375,56 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     return { width, height };
   };
   const activeRow = () => rows.find((row) => row.includes(pageNumber - 1)) ?? [pageNumber - 1];
+
+  const maxRowWidth = layout.maxWidth;
+  const innerWidth = Math.max(scrollerWidth, maxRowWidth + leftInset + rightInset + 48);
+  // Page frames in canvas coordinates, for jumps and zoom anchors whose row is
+  // not mounted yet. Only the tiny visible window has real DOM nodes.
+  const pageRects = useMemo(() => {
+    const rects = new Array<{ left: number; top: number; width: number; height: number } | null>(tab.pages.length).fill(null);
+    displayRows.forEach((row, rowIndex) => {
+      const rowWidth = layout.widths[rowIndex] ?? 0;
+      let left = (innerWidth + leftInset - rightInset - rowWidth) / 2;
+      for (const index of row) {
+        const item = tab.pages[index];
+        if (!item) continue;
+        const size = pageSizeMm(tab, item);
+        const turned = item.rotation === 90 || item.rotation === 270;
+        const width = (turned ? size.heightMm : size.widthMm) * PX_PER_MM * zoom;
+        const height = (turned ? size.widthMm : size.heightMm) * PX_PER_MM * zoom;
+        rects[index] = { left, top: DOC_PAD_TOP + (layout.tops[rowIndex] ?? 0), width, height };
+        left += width + ROW_GAP_PX;
+      }
+    });
+    return rects;
+  }, [displayRows, layout, tab, zoom, innerWidth, leftInset, rightInset]);
+
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const pageRowRef = useRef(pageRow);
+  pageRowRef.current = pageRow;
+  const pageRectsRef = useRef(pageRects);
+  pageRectsRef.current = pageRects;
+  const displayRowsRef = useRef(displayRows);
+  displayRowsRef.current = displayRows;
+
+  const activeRowIndex = pageRow[pageNumber - 1] ?? 0;
+  // Only rows near the viewport keep real DOM nodes; the active page's row is
+  // always mounted so jumps, cropping and page export find their target.
+  const windowRows = useMemo(() => {
+    const range = visibleRows(
+      layout.tops,
+      layout.heights,
+      Math.max(0, scrollTop - DOC_PAD_TOP),
+      scrollerHeight,
+      VIRTUAL_OVERSCAN,
+    );
+    const rows: number[] = [];
+    for (let index = range.start; index <= range.end; index += 1) rows.push(index);
+    if (!rows.includes(activeRowIndex)) rows.push(activeRowIndex);
+    return rows;
+  }, [layout, scrollTop, scrollerHeight, activeRowIndex]);
+
   // One-page and two-page panning must never lose the page in the empty workspace.
   const clampViewportPan = (next: PanOffset): PanOffset => {
     if (continuous) return next;
@@ -389,15 +437,42 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   const clampPanRef = useRef(clampViewportPan);
   clampPanRef.current = clampViewportPan;
 
+  /** The page frame under a point given in canvas coordinates. */
+  const pageAtPoint = (x: number, y: number) => {
+    const currentLayout = layoutRef.current;
+    const row = rowAt(currentLayout.tops, currentLayout.heights, y - DOC_PAD_TOP);
+    if (row < 0) return null;
+    let best: { index: number; rect: { left: number; top: number; width: number; height: number } } | null = null;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (const index of displayRowsRef.current[row] ?? []) {
+      const rect = pageRectsRef.current[index];
+      if (!rect) continue;
+      const dx = Math.max(rect.left - x, 0, x - (rect.left + rect.width));
+      const dy = Math.max(rect.top - y, 0, y - (rect.top + rect.height));
+      const distance = Math.hypot(dx, dy);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = { index, rect };
+      }
+      if (distance === 0) break;
+    }
+    return best;
+  };
+
   /** Puts the rendered midpoint of `index` at the safe-strip centre. */
   const centerPage = (index: number, scroller: HTMLDivElement) => {
-    const node = pageRefs.current.get(index);
-    if (!node) return;
-    const pageRect = node.getBoundingClientRect();
-    const scrollerRect = scroller.getBoundingClientRect();
-    const currentCenterX = pageRect.left + pageRect.width / 2 - scrollerRect.left;
     const { safeCenterX } = workspaceSafeArea(scroller.clientWidth, leftInset, rightInset);
-    scroller.scrollLeft += currentCenterX - safeCenterX;
+    const node = pageRefs.current.get(index);
+    if (node) {
+      const pageRect = node.getBoundingClientRect();
+      const scrollerRect = scroller.getBoundingClientRect();
+      const currentCenterX = pageRect.left + pageRect.width / 2 - scrollerRect.left;
+      scroller.scrollLeft += currentCenterX - safeCenterX;
+      return;
+    }
+    const rect = pageRectsRef.current[index];
+    if (!rect) return;
+    scroller.scrollLeft = Math.max(0, rect.left + rect.width / 2 - safeCenterX);
   };
 
   /** Page 1 keeps the canvas top padding; later pages land 20px below it. */
@@ -405,14 +480,26 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     const scroller = scrollRef.current;
     if (!scroller) return;
     if (index === 0) {
-      scroller.scrollTo({ top: 0, behavior });
+      // Same rule as below: never animate through unmounted rows.
+      const far = scroller.scrollTop > scroller.clientHeight * 3;
+      scroller.scrollTo({ top: 0, behavior: far ? "auto" : behavior });
+      setScrollTop(0);
       return;
     }
-    const node = pageRefs.current.get(index);
-    if (!node) return;
-    const nodeRect = node.getBoundingClientRect();
-    const scrollerRect = scroller.getBoundingClientRect();
-    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + nodeRect.top - scrollerRect.top - 20), behavior });
+    const row = pageRowRef.current[index];
+    if (row === undefined) return;
+    const target = Math.max(0, DOC_PAD_TOP + (layoutRef.current.tops[row] ?? 0) - 20);
+    const maxTop = Math.max(
+      0,
+      DOC_PAD_TOP + layoutRef.current.totalHeight + DOC_PAD_BOTTOM - scroller.clientHeight,
+    );
+    const top = Math.min(target, maxTop);
+    // A long smooth scroll would animate through rows the virtualiser has not
+    // mounted, so jump straight there instead of showing blank canvases.
+    const far = Math.abs(top - scroller.scrollTop) > scroller.clientHeight * 3;
+    scroller.scrollTo({ top, behavior: far ? "auto" : behavior });
+    // Mount the target row immediately instead of one frame after the scroll.
+    setScrollTop(top);
   };
 
   /**
@@ -422,12 +509,32 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
    */
   const captureZoomAnchor = (clientX: number, clientY: number, targetX = clientX, targetY = clientY) => {
     const entries = [...pageRefs.current.entries()];
-    if (entries.length === 0) return;
     let hit = entries.find(([, node]) => {
       const rect = node.getBoundingClientRect();
       return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
     });
-    if (!hit) {
+    if (!hit && continuous) {
+      const scroller = scrollRef.current;
+      const scrollerRect = scroller?.getBoundingClientRect();
+      if (scroller && scrollerRect) {
+        const x = scroller.scrollLeft + clientX - scrollerRect.left;
+        const y = scroller.scrollTop + clientY - scrollerRect.top;
+        const found = pageAtPoint(x, y);
+        if (found) {
+          zoomAnchorRef.current = {
+            pageIndex: found.index,
+            u: clamp((x - found.rect.left) / Math.max(1, found.rect.width), 0, 1),
+            v: clamp((y - found.rect.top) / Math.max(1, found.rect.height), 0, 1),
+            clientX,
+            clientY,
+            targetX,
+            targetY,
+          };
+          return;
+        }
+      }
+    }
+    if (!hit && entries.length > 0) {
       const scrollerRect = scrollRef.current?.getBoundingClientRect();
       let bestDistance = Number.POSITIVE_INFINITY;
       for (const entry of entries) {
@@ -460,12 +567,17 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     };
   };
 
-  // The scrollbar width changes the safe centre; track it instead of assuming 100%.
+  // The scrollbar width changes the safe centre, and the height owns the
+  // virtual window; track both instead of assuming 100%.
   useLayoutEffect(() => {
     if (!continuous) return;
     const element = scrollRef.current;
     if (!element) return;
-    const update = () => setScrollerWidth(element.clientWidth);
+    const update = () => {
+      setScrollerWidth(element.clientWidth);
+      setScrollerHeight(element.clientHeight);
+      setScrollTop(element.scrollTop);
+    };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
@@ -519,6 +631,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           if (scroller) {
             scroller.scrollLeft -= dx;
             scroller.scrollTop -= dy;
+            setScrollTop(scroller.scrollTop);
           }
         } else {
           setPan((current) => clampPanRef.current({ x: current.x + dx, y: current.y + dy }));
@@ -610,12 +723,15 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       if (anchor) {
         zoomAnchorRef.current = null;
         const node = pageRefs.current.get(anchor.pageIndex);
-        if (node) {
-          const rect = node.getBoundingClientRect();
-          const nextX = rect.left + anchor.u * rect.width;
-          const nextY = rect.top + anchor.v * rect.height;
+        const rect = node?.getBoundingClientRect();
+        const geometry = rect ? null : pageRectsRef.current[anchor.pageIndex];
+        if (rect || geometry) {
+          const scrollerRect = scroller.getBoundingClientRect();
+          const nextX = rect ? rect.left + anchor.u * rect.width : scrollerRect.left + geometry!.left - scroller.scrollLeft + anchor.u * geometry!.width;
+          const nextY = rect ? rect.top + anchor.v * rect.height : scrollerRect.top + geometry!.top - scroller.scrollTop + anchor.v * geometry!.height;
           scroller.scrollLeft += nextX - anchor.targetX;
           scroller.scrollTop += nextY - anchor.targetY;
+          setScrollTop(scroller.scrollTop);
         }
       }
       // A row that fits has no horizontal range; keep it dead-centre. With no
@@ -761,13 +877,26 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     };
   }, []);
 
-  // A search hit scrolls its page into the middle of a continuous view.
+  // A search hit scrolls its page into the middle of a continuous view. The
+  // target row is usually not mounted yet, so use the row layout, not the DOM.
   useEffect(() => {
     const onFocus = (event: Event) => {
       const detail = (event as CustomEvent<{ pageIndex?: number }>).detail;
       if (!detail || typeof detail.pageIndex !== "number") return;
       if (!continuous) return;
-      pageRefs.current.get(detail.pageIndex)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      const scroller = scrollRef.current;
+      const row = pageRowRef.current[detail.pageIndex];
+      if (!scroller || row === undefined) return;
+      const layout = layoutRef.current;
+      const maxTop = Math.max(0, DOC_PAD_TOP + layout.totalHeight + DOC_PAD_BOTTOM - scroller.clientHeight);
+      const top = Math.min(
+        Math.max(0, DOC_PAD_TOP + layout.tops[row] + layout.heights[row] / 2 - scroller.clientHeight / 2),
+        maxTop,
+      );
+      const far = Math.abs(top - scroller.scrollTop) > scroller.clientHeight * 3;
+      scroller.scrollTo({ top, behavior: far ? "auto" : "smooth" });
+      // Mount the hit row now; a smooth scroll grows the window one frame later.
+      setScrollTop(top);
     };
     window.addEventListener("pm:search-focus", onFocus);
     return () => window.removeEventListener("pm:search-focus", onFocus);
@@ -793,18 +922,16 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     const element = scrollRef.current;
     if (!element) return;
     if (Date.now() < programmaticScrollUntil.current) return;
-    const rect = element.getBoundingClientRect();
-    const center = rect.top + rect.height / 2;
-    let best = useDocStore.getState().page;
-    let distance = Number.POSITIVE_INFINITY;
-    for (const [index, node] of pageRefs.current) {
-      const box = node.getBoundingClientRect();
-      const delta = Math.abs((box.top + box.bottom) / 2 - center);
-      if (delta < distance) {
-        distance = delta;
-        best = index + 1;
-      }
-    }
+    const currentLayout = layoutRef.current;
+    const center = element.scrollTop + element.clientHeight / 2 - DOC_PAD_TOP;
+    const row = rowAt(currentLayout.tops, currentLayout.heights, center);
+    if (row < 0) return;
+    const rowPages = displayRowsRef.current[row];
+    if (!rowPages?.length) return;
+    // A two-page row already contains the active page: keep it instead of
+    // snapping every scroll frame back to the row's left page.
+    if (rowPages.includes(useDocStore.getState().page - 1)) return;
+    const best = rowPages[0] + 1;
     // Scrolling is not navigation: update the page without a goto event.
     if (best !== useDocStore.getState().page) useDocStore.setState({ page: best });
   };
@@ -814,6 +941,8 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     if (scrollFrame.current) return;
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
+      const element = scrollRef.current;
+      if (element) setScrollTop(element.scrollTop);
       scrollToCenterPage();
     });
   };
@@ -873,7 +1002,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     if (useDocStore.getState().page !== index + 1) useDocStore.setState({ page: index + 1 });
   }, []);
 
-  const pageNodes = (row: number[], observe: boolean) =>
+  const pageNodes = (row: number[]) =>
     row.map((index) => {
       const item = tab.pages[index];
       const size = pageSizeMm(tab, item);
@@ -888,7 +1017,6 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           landscape={tab.landscape}
           pageCount={tab.pages.length}
           scale={zoom}
-          observe={observe}
           panMode={canPan}
           auxLines={auxLines}
           gridStyle={gridStyle}
@@ -900,9 +1028,6 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
         />
       );
     });
-
-  const maxRowWidth = displayRows.reduce((max, row) => Math.max(max, rowMetrics(row, zoom).width), 0);
-  const innerWidth = Math.max(scrollerWidth, maxRowWidth + leftInset + rightInset + 48);
 
   return (
     <div
@@ -984,24 +1109,29 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
             className="doc-canvas"
             style={{
               width: innerWidth,
-              minHeight: "100%",
+              height: DOC_PAD_TOP + layout.totalHeight + DOC_PAD_BOTTOM,
               boxSizing: "border-box",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: ROW_GAP_PX,
-              padding: `24px ${rightInset + 24}px 48px ${leftInset + 24}px`,
             }}
           >
-            {displayRows.map((row, rowIndex) => (
-              <div
-                key={rowIndex}
-                className="flex shrink-0 items-start justify-center gap-5"
-                style={{ width: rowMetrics(row, zoom).width }}
-              >
-                {pageNodes(row, true)}
-              </div>
-            ))}
+            {windowRows.map((rowIndex) => {
+              const row = displayRows[rowIndex];
+              if (!row) return null;
+              const rowWidth = layout.widths[rowIndex] ?? 0;
+              return (
+                <div
+                  key={row[0] ?? rowIndex}
+                  className="absolute flex items-start justify-center gap-5"
+                  style={{
+                    top: DOC_PAD_TOP + (layout.tops[rowIndex] ?? 0),
+                    left: (innerWidth + leftInset - rightInset - rowWidth) / 2,
+                    width: rowWidth,
+                    height: layout.heights[rowIndex],
+                  }}
+                >
+                  {pageNodes(row)}
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : (
@@ -1013,7 +1143,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
             transform: `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px)`,
           }}
         >
-          <div className="flex items-start justify-center gap-5">{pageNodes(displayRows[0], false)}</div>
+          <div className="flex items-start justify-center gap-5">{pageNodes(displayRows[0])}</div>
         </div>
       )}
 
