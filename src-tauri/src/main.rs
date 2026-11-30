@@ -1429,6 +1429,29 @@ mod tests {
     }
 
     #[test]
+    fn failed_rename_keeps_the_target_and_removes_the_temp() {
+        let dir = temp_dir("atomic-fail");
+        let target = dir.join("doc.pdf");
+        // A non-empty directory at the target makes the final rename fail on
+        // every platform, standing in for a file another process holds open.
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"keep").unwrap();
+
+        assert!(write_atomic(&target, b"%PDF-1.7 new bytes").is_err());
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read(target.join("keep.txt")).unwrap(), b"keep");
+
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn overwriting_keeps_open_ids_on_the_untouched_bytes() {
         let dir = temp_dir("snapshot");
         let path = dir.join("doc.pdf");

@@ -103,16 +103,27 @@ export function toXhtmlFragment(html: string, style = ""): string {
   return new XMLSerializer().serializeToString(wrapper);
 }
 
-/** Renders an HTML fragment (used for KaTeX) to a PNG via an SVG foreignObject. */
-export async function rasterizeHtml(html: string, widthPx: number, heightPx: number, pixelRatio = 2): Promise<RasterImage | null> {
+/** Serialises a live element as strict XHTML, without re-parsing any markup. */
+export function toXhtmlElement(element: HTMLElement, style = ""): string {
+  const wrapper = document.createElement("div");
+  if (style) wrapper.setAttribute("style", style);
+  wrapper.appendChild(element.cloneNode(true));
+  return new XMLSerializer().serializeToString(wrapper);
+}
+
+/** Renders an HTML fragment or live element (used for KaTeX) to a PNG via an SVG foreignObject. */
+export async function rasterizeHtml(
+  html: string | HTMLElement,
+  widthPx: number,
+  heightPx: number,
+  pixelRatio = 2,
+): Promise<RasterImage | null> {
   if (typeof document === "undefined") return null;
   const width = Math.max(1, Math.ceil(widthPx));
   const height = Math.max(1, Math.ceil(heightPx));
   const scale = Math.max(1, Math.min(4, pixelRatio));
-  const markup = toXhtmlFragment(
-    html,
-    `width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;color:#101114;background:transparent;`,
-  );
+  const style = `width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;color:#101114;background:transparent;`;
+  const markup = typeof html === "string" ? toXhtmlFragment(html, style) : toXhtmlElement(html, style);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
 <foreignObject width="100%" height="100%">${markup}</foreignObject></svg>`;
   try {

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { PenStyle } from "../lib/annotationTypes";
 import { readStorage, writeStorage } from "../lib/safeStorage";
+import { TOOL_BY_ID } from "../lib/tools";
 import type { ToolId, ToolProps } from "../lib/types";
 
 export interface FavoriteTool {
@@ -27,12 +28,17 @@ export const DEFAULT_FAVORITES: FavoriteTool[] = [
   { id: "fav-amber-arrow", label: "Amber Arrow", tool: "arrow", props: { color: "#F59E0B", thicknessMm: 1.2, arrowHead: 5, arrowTail: 0 } },
 ];
 
+function validFavorite(item: FavoriteTool): boolean {
+  // An unknown tool would crash FavoriteGlyph on the next reload.
+  return Boolean(item?.id && item?.tool && item?.label && TOOL_BY_ID.has(item.tool));
+}
+
 function readFavorites(): FavoriteTool[] {
   try {
     const raw = readStorage(KEY);
     if (!raw) return DEFAULT_FAVORITES;
     const parsed = JSON.parse(raw) as FavoriteTool[];
-    return Array.isArray(parsed) ? parsed.filter((item) => item?.id && item?.tool && item?.label) : DEFAULT_FAVORITES;
+    return Array.isArray(parsed) ? parsed.filter(validFavorite) : DEFAULT_FAVORITES;
   } catch {
     return DEFAULT_FAVORITES;
   }
@@ -83,7 +89,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
     set({ favorites });
   },
   restore: (favorites) => {
-    const valid = favorites.filter((item) => item?.id && item?.tool && item?.label);
+    const valid = favorites.filter(validFavorite);
     persist(valid);
     set({ favorites: valid, activeFavoriteId: null });
   },

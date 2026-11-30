@@ -71,6 +71,15 @@ describe("favourite tools", () => {
     expect(useFavoritesStore.getState().activeFavoriteId).toBeNull();
   });
 
+  it("drops a favourite whose tool no longer exists", () => {
+    useFavoritesStore.getState().restore([
+      ...DEFAULT_FAVORITES,
+      { id: "fav-bad", label: "Bad tool", tool: "not-a-tool" } as unknown as (typeof DEFAULT_FAVORITES)[number],
+    ]);
+    expect(useFavoritesStore.getState().favorites.some((item) => item.id === "fav-bad")).toBe(false);
+    expect(useFavoritesStore.getState().favorites).toHaveLength(DEFAULT_FAVORITES.length);
+  });
+
   it("travels inside the workspace backup", async () => {
     const favorites = [
       ...DEFAULT_FAVORITES,

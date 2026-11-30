@@ -1,13 +1,15 @@
-import type { DocumentPage, DocumentTab, ThemeName } from "./types";
+import type { DocumentPage, DocumentTab, ThemeName, ToolId } from "./types";
 import type { Annotation } from "./annotationTypes";
+import { sanitizeAnnotation } from "./annotationSanitize";
 import { useCustomStampStore, type CustomStamp } from "./customStamps";
-import { useScaleStore, type MeasurementScale } from "./measure";
+import { MEASURE_UNITS, useScaleStore, type MeasurementScale } from "./measure";
 import { useShortcutStore, type ShortcutAction } from "./shortcuts";
 import { usePrefsStore, type Prefs } from "./prefs";
 import { useFavoritesStore, type FavoriteTool } from "../stores/useFavoritesStore";
 import { useUIStore } from "../stores/useUIStore";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { nativeReadFile } from "./nativeFiles";
+import { TOOL_BY_ID } from "./tools";
 
 /** Everything a `.pmbackup.json` carries besides tabs, pages and annotations. */
 export interface WorkspaceStores {
@@ -62,6 +64,8 @@ function openDb(): Promise<IDBDatabase | null> {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => resolve(null);
+    // Another tab holding an older version open blocks the upgrade; never hang startup.
+    request.onblocked = () => resolve(null);
   });
 }
 
@@ -87,37 +91,42 @@ export async function deleteWorkspaceBlob(tabId: string, keepIds?: string[]): Pr
   savedTabRefs.delete(tabId);
   const db = await openDb();
   if (!db) return;
-  await new Promise<void>((resolve) => {
-    const transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
-    const tabStore = transaction.objectStore(STORE_NAME);
-    const blobStore = transaction.objectStore(BLOB_STORE);
-    tabStore.delete(tabId);
-    blobStore.delete(tabId);
-    if (keepIds) {
-      const keys = blobStore.getAllKeys();
-      keys.onsuccess = () => {
-        for (const key of keys.result) {
-          if (typeof key === "string" && !keepIds.includes(key)) {
-            blobStore.delete(key);
-            savedBlobs.delete(key);
+  try {
+    await new Promise<void>((resolve) => {
+      const transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
+      const tabStore = transaction.objectStore(STORE_NAME);
+      const blobStore = transaction.objectStore(BLOB_STORE);
+      tabStore.delete(tabId);
+      blobStore.delete(tabId);
+      if (keepIds) {
+        const keys = blobStore.getAllKeys();
+        keys.onsuccess = () => {
+          for (const key of keys.result) {
+            if (typeof key === "string" && !keepIds.includes(key)) {
+              blobStore.delete(key);
+              savedBlobs.delete(key);
+            }
           }
-        }
-      };
-      const tabKeys = tabStore.getAllKeys();
-      tabKeys.onsuccess = () => {
-        for (const key of tabKeys.result) {
-          if (typeof key === "string" && key !== KEY && !keepIds.includes(key)) {
-            tabStore.delete(key);
-            savedTabRefs.delete(key);
+        };
+        const tabKeys = tabStore.getAllKeys();
+        tabKeys.onsuccess = () => {
+          for (const key of tabKeys.result) {
+            if (typeof key === "string" && key !== KEY && !keepIds.includes(key)) {
+              tabStore.delete(key);
+              savedTabRefs.delete(key);
+            }
           }
-        }
-      };
-    }
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => resolve();
-    transaction.onabort = () => resolve();
-  });
-  db.close();
+        };
+      }
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    });
+  } catch {
+    // A failed transaction creation has nothing left to clean up.
+  } finally {
+    db.close();
+  }
 }
 
 export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Promise<boolean> {
@@ -142,40 +151,46 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
   const meta: WorkspaceMeta = { version: 2, savedAt: new Date().toISOString(), activeId, tabIds };
   const prunedTabs: string[] = [];
   const prunedBlobs: string[] = [];
-  const ok = await new Promise<boolean>((resolve) => {
-    const transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
-    const tabStore = transaction.objectStore(STORE_NAME);
-    tabStore.put(meta, KEY);
-    for (const tab of changed) tabStore.put(tab, tab.id);
-    // Prune records for tabs that are no longer open.
-    const tabKeys = tabStore.getAllKeys();
-    tabKeys.onsuccess = () => {
-      for (const key of tabKeys.result) {
-        if (typeof key === "string" && key !== KEY && !tabIds.includes(key)) {
-          tabStore.delete(key);
-          prunedTabs.push(key);
+  let ok = false;
+  try {
+    ok = await new Promise<boolean>((resolve) => {
+      const transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
+      const tabStore = transaction.objectStore(STORE_NAME);
+      tabStore.put(meta, KEY);
+      for (const tab of changed) tabStore.put(tab, tab.id);
+      // Prune records for tabs that are no longer open.
+      const tabKeys = tabStore.getAllKeys();
+      tabKeys.onsuccess = () => {
+        for (const key of tabKeys.result) {
+          if (typeof key === "string" && key !== KEY && !tabIds.includes(key)) {
+            tabStore.delete(key);
+            prunedTabs.push(key);
+          }
         }
+      };
+      const blobStore = transaction.objectStore(BLOB_STORE);
+      for (const [id, bytes] of blobs) {
+        if (savedBlobs.get(id) === bytes) continue;
+        blobStore.put(bytes, id);
       }
-    };
-    const blobStore = transaction.objectStore(BLOB_STORE);
-    for (const [id, bytes] of blobs) {
-      if (savedBlobs.get(id) === bytes) continue;
-      blobStore.put(bytes, id);
-    }
-    const blobKeys = blobStore.getAllKeys();
-    blobKeys.onsuccess = () => {
-      for (const key of blobKeys.result) {
-        if (typeof key === "string" && !keepBlobs.has(key)) {
-          blobStore.delete(key);
-          prunedBlobs.push(key);
+      const blobKeys = blobStore.getAllKeys();
+      blobKeys.onsuccess = () => {
+        for (const key of blobKeys.result) {
+          if (typeof key === "string" && !keepBlobs.has(key)) {
+            blobStore.delete(key);
+            prunedBlobs.push(key);
+          }
         }
-      }
-    };
-    transaction.oncomplete = () => resolve(true);
-    transaction.onerror = () => resolve(false);
-    transaction.onabort = () => resolve(false);
-  });
-  db.close();
+      };
+      transaction.oncomplete = () => resolve(true);
+      transaction.onerror = () => resolve(false);
+      transaction.onabort = () => resolve(false);
+    });
+  } catch {
+    // A failed transaction creation is a failed save, never an open handle.
+  } finally {
+    db.close();
+  }
   if (ok) {
     for (const tab of tabs) savedTabRefs.set(tab.id, tab);
     for (const [id, bytes] of blobs) savedBlobs.set(id, bytes);
@@ -216,37 +231,36 @@ async function attachPdfBytes(db: IDBDatabase, tabs: DocumentTab[]): Promise<Doc
 export async function loadWorkspace(): Promise<SavedWorkspaceRecord | null> {
   const db = await openDb();
   if (!db) return null;
-  const metaTx = db.transaction(STORE_NAME, "readonly");
-  const meta = await requestValue<WorkspaceMeta | SavedWorkspaceRecord>(metaTx.objectStore(STORE_NAME), KEY);
-  if (!meta) {
-    db.close();
-    return null;
-  }
-  let tabs: DocumentTab[];
-  if ("tabs" in meta && Array.isArray(meta.tabs)) {
-    // A workspace written before per-tab records.
-    tabs = meta.tabs;
-  } else {
-    const ids = Array.isArray((meta as WorkspaceMeta).tabIds) ? (meta as WorkspaceMeta).tabIds : [];
-    if (ids.length === 0) {
-      db.close();
-      return { version: meta.version, savedAt: meta.savedAt, activeId: "", tabs: [] };
+  try {
+    const metaTx = db.transaction(STORE_NAME, "readonly");
+    const meta = await requestValue<WorkspaceMeta | SavedWorkspaceRecord>(metaTx.objectStore(STORE_NAME), KEY);
+    if (!meta) return null;
+    let tabs: DocumentTab[];
+    if ("tabs" in meta && Array.isArray(meta.tabs)) {
+      // A workspace written before per-tab records.
+      tabs = meta.tabs;
+    } else {
+      const ids = Array.isArray((meta as WorkspaceMeta).tabIds) ? (meta as WorkspaceMeta).tabIds : [];
+      if (ids.length === 0) {
+        return { version: meta.version, savedAt: meta.savedAt, activeId: "", tabs: [] };
+      }
+      // Issue every get in one turn: an IndexedDB transaction dies across awaits.
+      const tabStore = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+      const fetched = await Promise.all(ids.map((id) => requestValue<DocumentTab>(tabStore, id)));
+      tabs = fetched.filter((tab): tab is DocumentTab => Boolean(tab));
     }
-    // Issue every get in one turn: an IndexedDB transaction dies across awaits.
-    const tabStore = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
-    const fetched = await Promise.all(ids.map((id) => requestValue<DocumentTab>(tabStore, id)));
-    tabs = fetched.filter((tab): tab is DocumentTab => Boolean(tab));
+    const withBytes = tabs.length > 0 ? await attachPdfBytes(db, tabs) : tabs;
+    if (withBytes.length === 0) return null;
+    for (const tab of withBytes) savedTabRefs.set(tab.id, tab);
+    return {
+      version: meta.version,
+      savedAt: meta.savedAt,
+      activeId: meta.activeId,
+      tabs: withBytes,
+    };
+  } finally {
+    db.close();
   }
-  const withBytes = tabs.length > 0 ? await attachPdfBytes(db, tabs) : tabs;
-  db.close();
-  if (withBytes.length === 0) return null;
-  for (const tab of withBytes) savedTabRefs.set(tab.id, tab);
-  return {
-    version: meta.version,
-    savedAt: meta.savedAt,
-    activeId: meta.activeId,
-    tabs: withBytes,
-  };
 }
 
 /** Browser-quota figures for the autosave store; null where the API is missing. */
@@ -332,7 +346,6 @@ export async function downloadWorkspaceBackup(tabs: DocumentTab[], activeId: str
 }
 
 const ALLOWED_IMAGE_PREFIXES = ["data:image/", "blob:", "/assets/"];
-const ANNOTATION_TYPES = new Set(["pen", "marker", "shape", "stamp", "text", "formula"]);
 const ROTATIONS = new Set([0, 90, 180, 270]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -344,18 +357,6 @@ function safeImageUrl(value: unknown): string | undefined {
   return typeof value === "string" && ALLOWED_IMAGE_PREFIXES.some((prefix) => value.startsWith(prefix))
     ? value
     : undefined;
-}
-
-function sanitizeAnnotation(value: unknown): Annotation | null {
-  if (!isRecord(value) || typeof value.id !== "string" || typeof value.type !== "string") return null;
-  if (!ANNOTATION_TYPES.has(value.type)) return null;
-  const annotation = { ...value };
-  if (value.type === "stamp") {
-    const imageUrl = safeImageUrl(value.imageUrl);
-    if (imageUrl) annotation.imageUrl = imageUrl;
-    else delete annotation.imageUrl;
-  }
-  return annotation as unknown as Annotation;
 }
 
 function sanitizePage(value: unknown): DocumentPage | null {
@@ -401,12 +402,53 @@ function sanitizeTab(value: unknown): DocumentTab | null {
   return tab;
 }
 
+const SNAPSHOT_DPIS = new Set([72, 150, 300]);
+const MEASURE_UNIT_VALUES = new Set(MEASURE_UNITS.map((unit) => unit.value));
+
+/** Absent or malformed preferences are left untouched rather than half-applied. */
+function sanitizePrefs(value: unknown): Prefs | undefined {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.scratchOut !== "boolean" || typeof value.touchDrawEnabled !== "boolean") return undefined;
+  if (!MEASURE_UNIT_VALUES.has(value.measureUnit as Prefs["measureUnit"])) return undefined;
+  if (!SNAPSHOT_DPIS.has(value.snapshotDpi as number)) return undefined;
+  return {
+    scratchOut: value.scratchOut,
+    measureUnit: value.measureUnit as Prefs["measureUnit"],
+    snapshotDpi: value.snapshotDpi as Prefs["snapshotDpi"],
+    touchDrawEnabled: value.touchDrawEnabled,
+  };
+}
+
 function sanitizeStores(value: unknown): WorkspaceStores | undefined {
   if (!isRecord(value)) return undefined;
   const stores = { ...value } as unknown as WorkspaceStores;
+  const prefs = sanitizePrefs(value.prefs);
+  if (prefs) stores.prefs = prefs;
+  else delete (stores as Partial<WorkspaceStores>).prefs;
   if (Array.isArray(stores.customStamps)) {
     stores.customStamps = stores.customStamps.filter(
       (stamp) => isRecord(stamp) && safeImageUrl(stamp.imageUrl) !== undefined,
+    );
+  }
+  if (Array.isArray(stores.customScales)) {
+    stores.customScales = stores.customScales.filter(
+      (scale) =>
+        isRecord(scale) &&
+        typeof scale.id === "string" &&
+        typeof scale.label === "string" &&
+        typeof scale.denominator === "number" &&
+        Number.isFinite(scale.denominator) &&
+        scale.denominator > 0,
+    );
+  }
+  if (Array.isArray(stores.favorites)) {
+    stores.favorites = stores.favorites.filter(
+      (item) =>
+        isRecord(item) &&
+        typeof item.id === "string" &&
+        typeof item.label === "string" &&
+        typeof item.tool === "string" &&
+        TOOL_BY_ID.has(item.tool as ToolId),
     );
   }
   return stores;

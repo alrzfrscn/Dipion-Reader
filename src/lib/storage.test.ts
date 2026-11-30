@@ -152,7 +152,18 @@ describe("workspace backup", () => {
             {
               ...tabs[0].pages[0],
               annotations: [
-                { id: "stamp-remote", type: "stamp", stampId: "factory-1", imageUrl: "https://evil.example/x.png" },
+                {
+                  id: "stamp-remote",
+                  type: "stamp",
+                  stampId: "factory-1",
+                  imageUrl: "https://evil.example/x.png",
+                  xMm: 10,
+                  yMm: 10,
+                  widthMm: 10,
+                  heightMm: 10,
+                  rotation: 0,
+                  opacity: 1,
+                },
               ],
             },
           ],
@@ -174,5 +185,64 @@ describe("workspace backup", () => {
       stores: { ...stores, customStamps: [{ ...stores.customStamps[0], imageUrl: "https://evil.example/x.png" }] },
     });
     expect(parseWorkspaceBackup(remote)?.stores?.customStamps).toEqual([]);
+  });
+
+  it("drops annotations with missing geometry and sanitises colour payloads", () => {
+    const payload = '"><img src=x onerror=alert(1)>';
+    const backup = JSON.stringify({
+      version: 2,
+      savedAt: "2025-01-01",
+      activeId: "doc-a",
+      tabs: [
+        {
+          ...tabs[0],
+          pages: [
+            {
+              ...tabs[0].pages[0],
+              annotations: [
+                // A pen without points would crash the ink renderer on reload.
+                { id: "pen-bad", type: "pen", color: payload, thicknessMm: 1, opacity: 1 },
+                {
+                  id: "formula-xss",
+                  type: "formula",
+                  latex: "x",
+                  xMm: 0,
+                  yMm: 0,
+                  widthMm: 10,
+                  heightMm: 10,
+                  color: payload,
+                  fontSizePt: 12,
+                  fillColor: "#fff",
+                  fillTransparent: true,
+                  rotation: 0,
+                  opacity: 1,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const annotations = parseWorkspaceBackup(backup)?.tabs[0].pages[0].annotations ?? [];
+    expect(annotations.map((annotation) => annotation.id)).toEqual(["formula-xss"]);
+    expect(annotations[0]).toMatchObject({ color: "#101114" });
+  });
+
+  it("rejects malformed prefs, custom scales and favourite tools from a backup", () => {
+    const badStores: Record<string, unknown> = {
+      ...stores,
+      prefs: { ...stores.prefs, snapshotDpi: 999 },
+      customScales: [
+        { id: "bad", label: "1:x", denominator: 0 },
+        { id: "ok", label: "1:2", denominator: 2 },
+      ],
+      favorites: [{ id: "fav-bad", label: "Bad", tool: "not-a-tool" }],
+    };
+    const parsed = parseWorkspaceBackup(
+      JSON.stringify({ version: 2, savedAt: "2025-01-01", activeId: "doc-a", tabs, stores: badStores }),
+    );
+    expect(parsed?.stores?.prefs).toBeUndefined();
+    expect(parsed?.stores?.customScales).toEqual([{ id: "ok", label: "1:2", denominator: 2 }]);
+    expect(parsed?.stores?.favorites).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { DEFAULT_INK_COLOR, safeHexColor } from "./annotationSanitize";
 import type { RasterImage } from "./raster";
 import { rasterizeHtml } from "./raster";
 
@@ -10,7 +11,7 @@ export async function latexToPng(
   fontSizePx: number,
   widthPx: number,
   heightPx: number,
-  color = "#101114",
+  color = DEFAULT_INK_COLOR,
 ): Promise<RasterImage | null> {
   if (typeof document === "undefined") return null;
   // Native MathML needs no KaTeX stylesheet inside the raster's isolated SVG document.
@@ -24,6 +25,14 @@ export async function latexToPng(
     maxExpand: 1000,
     maxSize: 50,
   });
-  const wrapper = `<div style="font-size:${fontSizePx}px;line-height:1.15;text-align:center;color:${color};">${html}</div>`;
+  // Untrusted values reach the DOM as CSS properties, never as interpolated
+  // markup, so a colour or size can never break out into executable HTML.
+  const wrapper = document.createElement("div");
+  const size = Number.isFinite(fontSizePx) && fontSizePx > 0 ? fontSizePx : 16;
+  wrapper.style.fontSize = `${size}px`;
+  wrapper.style.lineHeight = "1.15";
+  wrapper.style.textAlign = "center";
+  wrapper.style.color = safeHexColor(color, DEFAULT_INK_COLOR);
+  wrapper.innerHTML = html;
   return rasterizeHtml(wrapper, widthPx, heightPx, 2);
 }

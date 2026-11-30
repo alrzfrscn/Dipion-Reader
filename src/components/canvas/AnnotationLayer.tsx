@@ -147,6 +147,16 @@ interface Preview {
 interface TextEditState {
   draft: TextAnnotation;
   isNew: boolean;
+  /** The tab and page the editor was opened for, so a later tab switch cannot misdirect it. */
+  tabId: string;
+  pageIndex: number;
+}
+
+interface FormulaEditState {
+  annotation: FormulaAnnotation;
+  anchor: { x: number; y: number };
+  tabId: string;
+  pageIndex: number;
 }
 
 interface SnapshotState {
@@ -417,12 +427,19 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   const inkFrame = useRef(0);
   const [measure, setMeasure] = useState<MeasureState>({ points: [], cursor: null, finished: false });
   const [textEdit, setTextEdit] = useState<TextEditState | null>(null);
-  const [formulaEdit, setFormulaEdit] = useState<{ annotation: FormulaAnnotation; anchor: { x: number; y: number } } | null>(null);
+  const [formulaEdit, setFormulaEdit] = useState<FormulaEditState | null>(null);
   const [snap, setSnap] = useState<SnapshotState | null>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const imagePoint = useRef<Pt | null>(null);
   const pinching = useRef(false);
   const longPress = useRef<{ timer: number; x: number; y: number; point: Pt } | null>(null);
+
+  // Opening an editor pins the tab/page it belongs to; committing never guesses
+  // from whichever tab happens to be active when the edit finishes.
+  const openTextEditor = (draft: TextAnnotation, isNew: boolean) =>
+    setTextEdit({ draft, isNew, tabId, pageIndex });
+  const openFormulaEditor = (annotation: FormulaAnnotation, anchor: { x: number; y: number }) =>
+    setFormulaEdit({ annotation, anchor, tabId, pageIndex });
 
   const activeTool = useToolStore((state) => state.activeTool);
   const props = useToolStore((state) => state.props);
@@ -604,9 +621,9 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       const center = rect
         ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
         : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
-      setFormulaEdit({
-        annotation,
-        anchor: { x: center.x - FORMULA_PANEL.width / 2, y: center.y - FORMULA_PANEL.height / 2 },
+      openFormulaEditor(annotation, {
+        x: center.x - FORMULA_PANEL.width / 2,
+        y: center.y - FORMULA_PANEL.height / 2,
       });
     };
     window.addEventListener("pm:pick-image", pickImage);
@@ -926,7 +943,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           rotation: 0,
           opacity: toolProps.opacity,
         };
-        setFormulaEdit({ annotation, anchor: { x: event.clientX, y: event.clientY } });
+        openFormulaEditor(annotation, { x: event.clientX, y: event.clientY });
         return;
       }
       case "measure": {
@@ -1153,7 +1170,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     }
     if (current.kind === "stamp") commitStamp(current.start, point);
     if (current.kind === "text") {
-      setTextEdit({ draft: defaultText(current.start, point), isNew: true });
+      openTextEditor(defaultText(current.start, point), true);
     }
     if (current.kind === "measure") {
       setMeasure({ points: [current.start, point], cursor: null, finished: true });
@@ -1344,19 +1361,20 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const edit = textEdit;
     if (!edit) return;
     setTextEdit(null);
-    // The editor can outlive a scroll to another page; a commit always lands
-    // on the page the editor was opened for.
-    if (useDocStore.getState().page !== pageIndex + 1) useDocStore.setState({ page: pageIndex + 1 });
+    // The editor can outlive a scroll or a tab switch; the commit always lands
+    // on the page the editor was opened for, and no-ops if it was closed.
     const draftValue = { ...edit.draft, text };
+    const store = useAnnotationStore.getState();
     if (!text.trim()) {
-      if (!edit.isNew) useAnnotationStore.getState().update([draftValue.id], { text: "" });
+      if (!edit.isNew) store.updateAt(edit.tabId, edit.pageIndex, [draftValue.id], { text: "" });
       return;
     }
     if (edit.isNew) {
-      addSilently(draftValue);
+      store.addAt(edit.tabId, edit.pageIndex, draftValue);
+      store.clearSelection();
       return;
     }
-    useAnnotationStore.getState().update([draftValue.id], {
+    store.updateAt(edit.tabId, edit.pageIndex, [draftValue.id], {
       text,
       widthMm: draftValue.widthMm,
       heightMm: draftValue.heightMm,
@@ -1384,8 +1402,6 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const current = formulaEdit;
     if (!current) return;
     setFormulaEdit(null);
-    // Same as commitText: never write the formula to whichever page is on screen.
-    if (useDocStore.getState().page !== pageIndex + 1) useDocStore.setState({ page: pageIndex + 1 });
     const base: FormulaAnnotation = {
       ...current.annotation,
       latex: draftValue.latex,
@@ -1395,10 +1411,11 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       fillTransparent: draftValue.fillTransparent,
       opacity: draftValue.opacity,
     };
-    const exists = page.annotations.some((annotation) => annotation.id === base.id);
+    const page = useDocStore.getState().tabs.find((tab) => tab.id === current.tabId)?.pages[current.pageIndex];
+    const exists = page?.annotations.some((annotation) => annotation.id === base.id) ?? false;
     const store = useAnnotationStore.getState();
     if (exists) {
-      store.update([base.id], {
+      store.updateAt(current.tabId, current.pageIndex, [base.id], {
         latex: base.latex,
         color: base.color,
         fontSizePt: base.fontSizePt,
@@ -1407,7 +1424,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         opacity: base.opacity,
       });
     } else {
-      addSilently(base);
+      store.addAt(current.tabId, current.pageIndex, base);
+      store.clearSelection();
     }
   };
 
@@ -1479,13 +1497,13 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const entries: MenuEntry[] = [];
 
     if (single?.type === "text" && !single.locked) {
-      entries.push({ label: "Edit Text", icon: Type, onSelect: () => setTextEdit({ draft: single, isNew: false }) });
+      entries.push({ label: "Edit Text", icon: Type, onSelect: () => openTextEditor(single, false) });
     }
     if (single?.type === "formula" && !single.locked) {
       entries.push({
         label: "Edit Formula (LaTeX)",
         icon: Sigma,
-        onSelect: () => setFormulaEdit({ annotation: single, anchor: { x: clientX, y: clientY } }),
+        onSelect: () => openFormulaEditor(single, { x: clientX, y: clientY }),
       });
     }
     entries.push({ label: "Style & Properties...", icon: SlidersHorizontal, onSelect: () => useUIStore.getState().openToolPopover() });
@@ -1566,11 +1584,11 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           disabled: state.clipboard.length === 0,
           onSelect: () => state.paste(point),
         },
-        { label: "Insert Text Here", icon: Type, onSelect: () => setTextEdit({ draft: defaultText(point, point), isNew: true }) },
+        { label: "Insert Text Here", icon: Type, onSelect: () => openTextEditor(defaultText(point, point), true) },
         {
           label: "Insert Formula Here",
           icon: Sigma,
-          onSelect: () => setFormulaEdit({ annotation: formulaAt(point[0], point[1]), anchor: { x: clientX, y: clientY } }),
+          onSelect: () => openFormulaEditor(formulaAt(point[0], point[1]), { x: clientX, y: clientY }),
         },
         {
           label: "Insert Image...",
@@ -1677,8 +1695,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
             );
           if (!hit) return;
           event.stopPropagation();
-          if (hit.type === "text") setTextEdit({ draft: hit, isNew: false });
-          else if (hit.type === "formula") setFormulaEdit({ annotation: hit, anchor: { x: event.clientX, y: event.clientY } });
+          if (hit.type === "text") openTextEditor(hit, false);
+          else if (hit.type === "formula") openFormulaEditor(hit, { x: event.clientX, y: event.clientY });
         }}
       >
         <defs>
