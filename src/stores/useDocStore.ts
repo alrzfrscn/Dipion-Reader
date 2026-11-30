@@ -5,7 +5,7 @@ import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
-import { inspectPdf, loadAndStripSidecar, mergeSidecarPages, releasePdfDocument, type InspectedPdf } from "../lib/pdfEngine";
+import { inspectPdf, loadAndStripSidecar, mergeSidecarPages, releasePdfDocument, setPdfPageSizeHook, type InspectedPdf } from "../lib/pdfEngine";
 import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
@@ -101,6 +101,8 @@ interface DocState {
   deletePagesBefore: (index?: number) => void;
   setPages: (tabId: string, pages: DocumentPage[]) => void;
   updatePage: (tabId: string, index: number, patch: Partial<DocumentPage>) => void;
+  /** Silently corrects a PDF page's size once its real viewport is known. */
+  reconcilePdfPageSize: (url: string, pageNumber: number, widthMm: number, heightMm: number) => void;
   openPdfBytes: (bytes: Uint8Array, name: string, filePath?: string, handle?: SaveFileHandle, fileId?: string) => Promise<void>;
   openPdfFile: (file: File, filePath?: string, handle?: SaveFileHandle) => Promise<void>;
   openPdfUrl: (url: string, name: string) => Promise<void>;
@@ -602,6 +604,25 @@ export const useDocStore = create<DocState>((set, get) => ({
       ),
     }));
   },
+  reconcilePdfPageSize: (url, pageNumber, widthMm, heightMm) => {
+    const differs = (page: DocumentPage) =>
+      page.pdf?.url === url &&
+      page.pdf.pageNumber === pageNumber &&
+      (Math.abs(page.pdf.widthMm - widthMm) > 0.5 || Math.abs(page.pdf.heightMm - heightMm) > 0.5);
+    // A lazily learned size is not an edit: no dirty flag, no undo step.
+    if (!get().tabs.some((tab) => tab.pages.some(differs))) return;
+    set((state) => ({
+      tabs: state.tabs.map((tab) => {
+        if (!tab.pages.some(differs)) return tab;
+        return {
+          ...tab,
+          pages: tab.pages.map((page) =>
+            differs(page) ? { ...page, pdf: { ...page.pdf!, widthMm, heightMm } } : page,
+          ),
+        };
+      }),
+    }));
+  },
 
   openPdfBytes: async (bytes, name, filePath, handle, fileId) => {
     set({ lastError: null });
@@ -1012,3 +1033,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     });
   },
 }));
+
+setPdfPageSizeHook((url, pageNumber, widthMm, heightMm) => {
+  useDocStore.getState().reconcilePdfPageSize(url, pageNumber, widthMm, heightMm);
+});

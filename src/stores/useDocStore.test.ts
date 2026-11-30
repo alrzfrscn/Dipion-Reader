@@ -251,6 +251,41 @@ describe("workspace restore", () => {
   });
 });
 
+describe("PDF page size reconciliation", () => {
+  function pdfPage(id: string, pageNumber: number): DocumentPage {
+    return {
+      ...page(id),
+      pdf: { url: "blob:mixed", pageNumber, widthMm: 210, heightMm: 297 },
+    };
+  }
+
+  it("updates every matching page silently", () => {
+    const tab: DocumentTab = {
+      ...tabWith([pdfPage("p1", 1), pdfPage("p2", 2), pdfPage("p3", 2)]),
+      dirty: false,
+    };
+    useDocStore.setState({ tabs: [tab], activeId: tab.id, page: 1, history: {}, lastClosedTab: null });
+
+    useDocStore.getState().reconcilePdfPageSize("blob:mixed", 2, 148.2, 210.1);
+
+    const state = useDocStore.getState();
+    expect(state.tabs[0].pages[0].pdf).toMatchObject({ widthMm: 210, heightMm: 297 });
+    expect(state.tabs[0].pages[1].pdf).toMatchObject({ widthMm: 148.2, heightMm: 210.1 });
+    expect(state.tabs[0].pages[2].pdf).toMatchObject({ widthMm: 148.2, heightMm: 210.1 });
+    expect(state.tabs[0].dirty).toBe(false);
+    expect(state.history[tab.id]).toBeUndefined();
+  });
+
+  it("ignores a difference of half a millimetre or less", () => {
+    const tab = tabWith([pdfPage("p1", 1), pdfPage("p2", 2)]);
+    useDocStore.setState({ tabs: [tab], activeId: tab.id, page: 1, history: {}, lastClosedTab: null });
+
+    useDocStore.getState().reconcilePdfPageSize("blob:mixed", 2, 210.5, 297.5);
+
+    expect(useDocStore.getState().tabs[0].pages[1].pdf).toMatchObject({ widthMm: 210, heightMm: 297 });
+  });
+});
+
 describe("unsaved changes", () => {
   it("marks a real edit dirty and a successful save clean", () => {
     const tab = tabWith([page("p1")]);

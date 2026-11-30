@@ -68,6 +68,13 @@ static FORCE_CLOSE: AtomicBool = AtomicBool::new(false);
 static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const SIDECAR_MARKER: &[u8] = b"PDFMasterAnnotations";
+/// Comment PDF Master can leave near the header; a full scan is then worthwhile.
+const SIDECAR_HINT: &[u8] = b"%PDFMaster";
+/// Files this small are cheaper to scan whole than to seek around.
+const SIDECAR_SMALL_FILE: u64 = 4 * 1024 * 1024;
+const SIDECAR_HEAD_BYTES: u64 = 256 * 1024;
+const SIDECAR_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+const SIDECAR_CATALOG_BYTES: u64 = 64 * 1024;
 const KNOWN_LIMIT: usize = 500;
 
 fn registry() -> &'static Mutex<FileRegistry> {
@@ -261,13 +268,127 @@ fn contains_marker<R: Read>(mut reader: R, chunk_size: usize) -> std::io::Result
     }
 }
 
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn read_at(file: &mut std::fs::File, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    let size = file.metadata()?.len();
+    if start >= size {
+        return Ok(Vec::new());
+    }
+    let len = (size - start).min(len as u64) as usize;
+    let mut buffer = vec![0u8; len];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut buffer)?;
+    Ok(buffer)
+}
+
+fn skip_space(bytes: &[u8], mut at: usize) -> usize {
+    while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+fn read_number(bytes: &[u8], at: usize) -> Option<(u64, usize)> {
+    let mut end = at;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == at {
+        return None;
+    }
+    let value = std::str::from_utf8(&bytes[at..end]).ok()?.parse().ok()?;
+    Some((value, end))
+}
+
+/// Offset written after the last `startxref`.
+fn startxref_offset(tail: &[u8]) -> Option<u64> {
+    let at = tail.windows(9).rposition(|window| window == b"startxref")?;
+    let digits = skip_space(tail, at + 9);
+    read_number(tail, digits).map(|(offset, _)| offset)
+}
+
+/// Object number of `/Root` in the last trailer dictionary.
+fn root_object(tail: &[u8]) -> Option<u64> {
+    let startxref = tail.windows(9).rposition(|window| window == b"startxref")?;
+    let trailer = tail[..startxref].windows(7).rposition(|window| window == b"trailer")?;
+    let dict = &tail[trailer..startxref];
+    let root = dict.windows(5).rposition(|window| window == b"/Root")?;
+    let digits = skip_space(dict, root + 5);
+    read_number(dict, digits).map(|(object, _)| object)
+}
+
+/// Classic xref entry offset for `object`; compressed xrefs return None.
+fn xref_object_offset(file: &mut std::fs::File, xref_at: u64, object: u64) -> Option<u64> {
+    let bytes = read_at(file, xref_at, 64 * 1024).ok()?;
+    let start = skip_space(&bytes, 0);
+    if !bytes[start..].starts_with(b"xref") {
+        return None;
+    }
+    let mut at = start + 4;
+    loop {
+        at = skip_space(&bytes, at);
+        if bytes[at..].starts_with(b"trailer") {
+            return None;
+        }
+        let (first, next) = read_number(&bytes, at)?;
+        let (count, count_end) = read_number(&bytes, skip_space(&bytes, next))?;
+        let entries = skip_space(&bytes, count_end);
+        if object >= first && object < first + count {
+            let entry = entries + ((object - first) as usize) * 20;
+            let digits = &bytes.get(entry..entry + 10)?;
+            return std::str::from_utf8(digits).ok()?.parse().ok();
+        }
+        at = entries.checked_add(count as usize * 20)?;
+        if at >= bytes.len() {
+            return None;
+        }
+    }
+}
+
 fn scan_sidecar(path: &Path) -> bool {
     if is_markdown(path) {
         return false;
     }
-    std::fs::File::open(path)
-        .and_then(|file| contains_marker(std::io::BufReader::new(file), 1024 * 1024))
-        .unwrap_or(false)
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    let size = metadata.len();
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if size < SIDECAR_SMALL_FILE {
+        return contains_marker(std::io::BufReader::new(file), 1024 * 1024).unwrap_or(false);
+    }
+
+    // A PDF Master file keeps the marker in its catalog. Check the ends first:
+    // the catalog is usually written first, and the trailer last.
+    let overlap = SIDECAR_MARKER.len() - 1;
+    let head = read_at(&mut file, 0, SIDECAR_HEAD_BYTES as usize + overlap).unwrap_or_default();
+    let tail_start = size.saturating_sub(SIDECAR_TAIL_BYTES + overlap as u64);
+    let tail = read_at(&mut file, tail_start, (size - tail_start) as usize).unwrap_or_default();
+    if contains(&head, SIDECAR_MARKER) || contains(&tail, SIDECAR_MARKER) {
+        return true;
+    }
+
+    // The catalog can sit past both ends; the classic xref points right at it.
+    if let (Some(xref_at), Some(root)) = (startxref_offset(&tail), root_object(&tail)) {
+        if let Some(offset) = xref_object_offset(&mut file, xref_at, root) {
+            let catalog = read_at(&mut file, offset, SIDECAR_CATALOG_BYTES as usize).unwrap_or_default();
+            if contains(&catalog, SIDECAR_MARKER) {
+                return true;
+            }
+        }
+    }
+
+    // A foreign re-save may move the catalog; only then pay for the full scan.
+    if contains(&head, SIDECAR_HINT) || contains(&tail, SIDECAR_HINT) {
+        let _ = file.seek(SeekFrom::Start(0));
+        return contains_marker(std::io::BufReader::new(file), 1024 * 1024).unwrap_or(false);
+    }
+    false
 }
 
 fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
@@ -890,7 +1011,7 @@ mod tests {
     use super::{
         allow_path, contains_marker, decode_component, file_response, find_startup_pdf_in,
         native_meta, parse_range, read_known_file, read_registered, release_native_file,
-        restore_candidate, write_atomic, write_known_file, RangeRequest, FILE_SEQ,
+        restore_candidate, scan_sidecar, write_atomic, write_known_file, RangeRequest, FILE_SEQ,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
@@ -984,6 +1105,71 @@ mod tests {
         let meta = native_meta(&path).unwrap();
         assert!(!meta.has_sidecar);
         release_native_file(meta.id);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn write_large(name: &str, size: usize, at: usize, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let dir = temp_dir(name);
+        let path = dir.join("large.pdf");
+        let mut data = vec![b' '; size];
+        data[at..at + bytes.len()].copy_from_slice(bytes);
+        std::fs::write(&path, &data).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn finds_a_sidecar_marker_in_a_large_file_tail() {
+        let marker = b"PDFMasterAnnotations";
+        let size = 5 * 1024 * 1024;
+        let (dir, path) = write_large("sidecar-tail", size, size - marker.len(), marker);
+        assert!(scan_sidecar(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_a_sidecar_marker_in_a_large_file_head() {
+        let (dir, path) = write_large("sidecar-head", 5 * 1024 * 1024, 16, b"PDFMasterAnnotations");
+        assert!(scan_sidecar(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn skips_a_middle_marker_without_a_hint() {
+        let marker = b"PDFMasterAnnotations";
+        let (dir, path) = write_large("sidecar-middle", 5 * 1024 * 1024, 1024 * 1024, marker);
+        assert!(!scan_sidecar(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scans_fully_when_the_header_hints_at_pdf_master() {
+        let marker = b"PDFMasterAnnotations";
+        let size = 5 * 1024 * 1024;
+        let (dir, path) = write_large("sidecar-hint", size, 1024 * 1024, marker);
+        let mut data = std::fs::read(&path).unwrap();
+        data[..10].copy_from_slice(b"%PDFMaster");
+        std::fs::write(&path, data).unwrap();
+        assert!(scan_sidecar(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_a_catalog_past_both_scanned_ends() {
+        let dir = temp_dir("sidecar-catalog");
+        let path = dir.join("large.pdf");
+        let size = 5 * 1024 * 1024;
+        let mut data = vec![b' '; size];
+        let catalog_at = 1024 * 1024;
+        let catalog = b"1 0 obj\n<< /Type /Catalog /PDFMasterAnnotations (pm1:x) >>\nendobj\n";
+        data[catalog_at..catalog_at + catalog.len()].copy_from_slice(catalog);
+        let xref_at = 4 * 1024 * 1024;
+        let xref = format!(
+            "xref\n0 2\n0000000000 65535 f \n{catalog_at:010} 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+        );
+        data[xref_at..xref_at + xref.len()].copy_from_slice(xref.as_bytes());
+        std::fs::write(&path, &data).unwrap();
+
+        assert!(scan_sidecar(&path));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
