@@ -93,7 +93,7 @@ function selectedAnnotations(state: AnnotationState, ctx: ActiveContext): Annota
 }
 
 function withHistory(ctx: ActiveContext): void {
-  useDocStore.getState().pushHistory(ctx.tabId);
+  useDocStore.getState().pushPageHistory(ctx.tabId, ctx.pageIndex);
 }
 
 export const useAnnotationStore = create<AnnotationState>((set, get) => ({
@@ -214,7 +214,8 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     if (!ctx) return;
     const chosen = selectedAnnotations(get(), ctx);
     if (chosen.length === 0 || ctx.pages.length < 2) return;
-    withHistory(ctx);
+    // Every page changes, so this one needs the full structural snapshot.
+    useDocStore.getState().pushHistory(ctx.tabId);
     const pages = ctx.pages.map((page, index) => {
       if (index === ctx.pageIndex) return page;
       // Each page gets its own ids, and its own group ids, so pages stay independent.

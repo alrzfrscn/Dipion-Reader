@@ -310,3 +310,30 @@ describe("chisel marker nibs", () => {
     }
   });
 });
+
+describe("path cache", () => {
+  const points: InkPoint[] = [
+    [10, 10, 0.5],
+    [30, 20, 0.6],
+    [40, 40, 0.4],
+  ];
+
+  it("returns the cached path for the same point array and options", () => {
+    const first = inkPath(points, 1.5, { penStyle: "pro", pressureLevel: 55 });
+    // A marker render must not clobber the pen entry for the same points.
+    const marker = markerPath(points, 1.5, "vertical");
+    expect(inkPath(points, 1.5, { penStyle: "pro", pressureLevel: 55 })).toBe(first);
+    expect(markerPath(points, 1.5, "vertical")).toBe(marker);
+    // A different nib is a different path, not a stale hit.
+    expect(inkPath(points, 3, { penStyle: "pro", pressureLevel: 55 })).not.toBe(first);
+    // A copied array with the same geometry renders the same path.
+    expect(inkPath([...points], 1.5, { penStyle: "pro", pressureLevel: 55 })).toBe(first);
+  });
+
+  it("keys marker paths by tip as well as width", () => {
+    const vertical = markerPath(points, 4, "vertical");
+    expect(markerPath(points, 4, "vertical")).toBe(vertical);
+    expect(markerPath(points, 4, "horizontal")).not.toBe(vertical);
+    expect(markerPath(points, 6, "vertical")).not.toBe(vertical);
+  });
+});

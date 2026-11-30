@@ -16,6 +16,7 @@ import { addImageStamp } from "./lib/images";
 import { parseBootArgs, resolvePaperTarget } from "./lib/bootArgs";
 import { paperTemplates } from "./lib/data";
 import { loadMirroredStamps, useCustomStampStore } from "./lib/customStamps";
+import { factoryStamps, loadStampCatalog } from "./lib/stampCatalog";
 import { readImageFile } from "./lib/raster";
 import {
   nativeBootQuery,
@@ -113,6 +114,12 @@ export default function App() {
   // Restore the last workspace, then autosave every change to IndexedDB.
   useEffect(() => {
     let cancelled = false;
+    // Stamps are a separate chunk; the editor is usable before they arrive.
+    void loadStampCatalog().then(() => {
+      if (cancelled || useToolStore.getState().selectedStampId) return;
+      const first = factoryStamps()[0];
+      if (first) useToolStore.getState().setStamp(first.id);
+    });
     void Promise.all([readBootQuery(), loadWorkspace()]).then(async ([query, saved]) => {
       if (cancelled) return;
       const boot = parseBootArgs(query);

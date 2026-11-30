@@ -1,6 +1,9 @@
 import { create } from "zustand";
-import { getPdfPageText } from "./pdfEngine";
+import { getPdfPagePlainText, getPdfPageText } from "./pdfEngine";
+import { normalizeSearchText, searchTextContains } from "./searchText";
 import type { DocumentPage, DocumentTab } from "./types";
+
+export { normalizeSearchText, searchTextContains } from "./searchText";
 
 const PDF_PT_TO_MM = 25.4 / 72;
 
@@ -12,31 +15,6 @@ export interface SearchMatch {
   widthMm: number;
   heightMm: number;
   source: "pdf" | "text";
-}
-
-/**
- * NFKC folds Arabic presentation forms to base letters; the replacements unify
- * Arabic/Persian yeh and kaf, drop harakat, tatweel and bidi marks, and remove
- * ZWNJ and whitespace so "باکتری شناسی" and "باکتری‌شناسی" compare equal.
- */
-export function normalizeSearchText(input: string): string {
-  return input
-    .normalize("NFKC")
-    .replace(/[\u064A\u0649]/g, "\u06CC")
-    .replace(/\u0643/g, "\u06A9")
-    .replace(/[\u064B-\u065F\u0640]/g, "")
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, "")
-    .replace(/\s+/g, "")
-    .toLowerCase();
-}
-
-/** Also matches legacy RTL fonts that store the visual (reversed) run. */
-export function searchTextContains(haystack: string, needle: string): boolean {
-  if (!needle) return false;
-  const text = normalizeSearchText(haystack);
-  if (text.includes(needle)) return true;
-  const reversedNeedle = [...needle].reverse().join("");
-  return [...text].reverse().join("").includes(needle) || text.includes(reversedNeedle);
 }
 
 export interface TextRunMatch {
@@ -160,6 +138,10 @@ function pdfPageMatches(
 
 async function pageMatches(page: DocumentPage, pageIndex: number, needle: string, wholeWord: boolean): Promise<SearchMatch[]> {
   if (!page.pdf) return pdfPageMatches(page, pageIndex, needle, 0, [], wholeWord);
+  // The normalized page text is cached for the session: a rescan only reads the
+  // detailed items of pages that can actually contain the query.
+  const plain = await getPdfPagePlainText(page.pdf.url, page.pdf.pageNumber);
+  if (!searchTextContains(plain, needle)) return [];
   const content = await getPdfPageText(page.pdf.url, page.pdf.pageNumber);
   return pdfPageMatches(page, pageIndex, needle, content.viewportHeight, content.items as PdfTextItem[], wholeWord);
 }

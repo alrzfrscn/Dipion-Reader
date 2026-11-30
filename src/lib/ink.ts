@@ -327,9 +327,35 @@ function dotPath(point: readonly number[], thicknessMm: number): string {
   return `M ${cx - radius} ${cy} a ${radius} ${radius} 0 1 0 ${radius * 2} 0 a ${radius} ${radius} 0 1 0 ${-radius * 2} 0 Z`;
 }
 
+/**
+ * The same points array renders the same path until the annotation itself
+ * changes. A WeakMap keeps each cache entry tied to the annotation's lifetime.
+ */
+const pathCache = new WeakMap<InkPoint[], { key: string; path: string }>();
+
+function cachedPath(points: InkPoint[], key: string, compute: () => string): string {
+  const hit = pathCache.get(points);
+  if (hit?.key === key) return hit.path;
+  const path = compute();
+  pathCache.set(points, { key, path });
+  return path;
+}
+
 export function inkPath(points: InkPoint[], thicknessMm: number, options: InkOutlineOptions = {}): string {
-  if (isDotStroke(points)) return dotPath(points[0], thicknessMm);
-  return outlineToPath(inkOutline(points, thicknessMm, options));
+  const key = [
+    "ink",
+    thicknessMm,
+    options.penStyle ?? "",
+    options.thinning ?? "",
+    options.smoothing ?? "",
+    options.streamline ?? "",
+    options.pressureLevel ?? "",
+    options.simulatePressure ?? "",
+  ].join("|");
+  return cachedPath(points, key, () => {
+    if (isDotStroke(points)) return dotPath(points[0], thicknessMm);
+    return outlineToPath(inkOutline(points, thicknessMm, options));
+  });
 }
 
 /**
@@ -409,21 +435,23 @@ function sweptRectPath(a: Pt, b: Pt, halfW: number, halfH: number): string {
  */
 export function markerPath(points: InkPoint[], thicknessMm: number, tipStyle: MarkerTip = "vertical"): string {
   if (tipStyle === "ball") return inkPath(points, thicknessMm, { thinning: 0 });
-  const clean = dedupe(points);
-  if (clean.length === 0) return "";
-  const { halfW, halfH } = markerNibSize(tipStyle, thicknessMm);
-  if (clean.length === 1 || polylineLength(clean) < MIN_STROKE_MM) {
-    return uprightRectPath(clean[0][0], clean[0][1], halfW, halfH);
-  }
-  const spine = buildSpine(buildSegments(clean), thicknessMm);
-  const parts: string[] = [];
-  for (let index = 1; index < spine.length; index += 1) {
-    const previous = spine[index - 1];
-    const current = spine[index];
-    if (Math.hypot(current.x - previous.x, current.y - previous.y) < 1e-4) continue;
-    parts.push(sweptRectPath([previous.x, previous.y], [current.x, current.y], halfW, halfH));
-  }
-  return parts.join(" ");
+  return cachedPath(points, `marker|${thicknessMm}|${tipStyle}`, () => {
+    const clean = dedupe(points);
+    if (clean.length === 0) return "";
+    const { halfW, halfH } = markerNibSize(tipStyle, thicknessMm);
+    if (clean.length === 1 || polylineLength(clean) < MIN_STROKE_MM) {
+      return uprightRectPath(clean[0][0], clean[0][1], halfW, halfH);
+    }
+    const spine = buildSpine(buildSegments(clean), thicknessMm);
+    const parts: string[] = [];
+    for (let index = 1; index < spine.length; index += 1) {
+      const previous = spine[index - 1];
+      const current = spine[index];
+      if (Math.hypot(current.x - previous.x, current.y - previous.y) < 1e-4) continue;
+      parts.push(sweptRectPath([previous.x, previous.y], [current.x, current.y], halfW, halfH));
+    }
+    return parts.join(" ");
+  });
 }
 
 export function polylinePath(points: Pt[], closed = false): string {

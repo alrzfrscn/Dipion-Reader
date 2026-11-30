@@ -306,3 +306,73 @@ describe("unsaved changes", () => {
     expect(useDocStore.getState().tabs[1].dirty).toBe(true);
   });
 });
+
+describe("page-delta history", () => {
+  function annotationIds(pageIndex: number): string[] {
+    return useDocStore.getState().tabs[0].pages[pageIndex].annotations.map((annotation) => annotation.id);
+  }
+
+  function annotated(): DocumentTab {
+    return tabWith([
+      { ...page("p1"), annotations: [{ id: "a1", type: "pen" } as never] },
+      page("p2"),
+    ]);
+  }
+
+  beforeEach(() => {
+    const tab = annotated();
+    useDocStore.setState({ tabs: [tab], activeId: tab.id, page: 1, history: {}, lastClosedTab: null });
+  });
+
+  it("undoes and redoes one page without snapshotting the others", () => {
+    const tabId = useDocStore.getState().tabs[0].id;
+    useDocStore.getState().pushPageHistory(tabId, 0);
+    useDocStore.getState().updatePage(tabId, 0, { annotations: [{ id: "a2", type: "pen" } as never] });
+    // A later edit on another page is a separate step and must survive the undo.
+    useDocStore.getState().updatePage(tabId, 1, { annotations: [{ id: "b2", type: "pen" } as never] });
+
+    useDocStore.getState().undo();
+    expect(annotationIds(0)).toEqual(["a1"]);
+    expect(annotationIds(1)).toEqual(["b2"]);
+
+    useDocStore.getState().redo();
+    expect(annotationIds(0)).toEqual(["a2"]);
+    expect(annotationIds(1)).toEqual(["b2"]);
+  });
+
+  it("interleaves a page edit with a structural insert", () => {
+    const tabId = useDocStore.getState().tabs[0].id;
+    useDocStore.getState().pushPageHistory(tabId, 1);
+    useDocStore.getState().updatePage(tabId, 1, { annotations: [{ id: "b1", type: "pen" } as never] });
+    useDocStore.getState().addPage();
+
+    const inserted = useDocStore.getState().tabs[0].pages;
+    expect(inserted.map((item) => item.id)).toEqual(["p1", expect.any(String), "p2"]);
+    expect(inserted[2].annotations.map((item) => item.id)).toEqual(["b1"]);
+
+    useDocStore.getState().undo();
+    expect(useDocStore.getState().tabs[0].pages).toHaveLength(2);
+    expect(annotationIds(1)).toEqual(["b1"]);
+
+    useDocStore.getState().undo();
+    expect(annotationIds(1)).toEqual([]);
+
+    useDocStore.getState().redo();
+    expect(annotationIds(1)).toEqual(["b1"]);
+    useDocStore.getState().redo();
+    expect(useDocStore.getState().tabs[0].pages).toHaveLength(3);
+  });
+
+  it("finds a page by id after a reorder", () => {
+    const tabId = useDocStore.getState().tabs[0].id;
+    useDocStore.getState().pushPageHistory(tabId, 0);
+    useDocStore.getState().updatePage(tabId, 0, { annotations: [{ id: "a2", type: "pen" } as never] });
+    useDocStore.getState().reorderPage(0, 1);
+
+    // The structural undo puts p1 back first, then the page undo restores its ink.
+    useDocStore.getState().undo();
+    useDocStore.getState().undo();
+    expect(useDocStore.getState().tabs[0].pages.map((item) => item.id)).toEqual(["p1", "p2"]);
+    expect(annotationIds(0)).toEqual(["a1"]);
+  });
+});

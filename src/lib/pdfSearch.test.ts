@@ -1,7 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { findTextMatches, normalizeSearchText, pdfTextRect, searchTab, searchTextContains } from "./pdfSearch";
 import type { TextAnnotation } from "./annotationTypes";
 import type { DocumentTab } from "./types";
+
+// The pre-filter must never need the detailed page text to reject a page.
+const pdfText = vi.hoisted(() => ({ plain: "", items: [] as unknown[], textCalls: 0 }));
+
+vi.mock("./pdfEngine", () => ({
+  getPdfPagePlainText: async () => pdfText.plain,
+  getPdfPageText: async () => {
+    pdfText.textCalls += 1;
+    return { items: pdfText.items, viewportHeight: 792 };
+  },
+}));
 
 const PT_TO_MM = 25.4 / 72;
 
@@ -129,5 +140,46 @@ describe("document-wide search", () => {
     const controller = new AbortController();
     controller.abort();
     expect(await searchTab(tab, "needle", { signal: controller.signal })).toHaveLength(0);
+  });
+});
+
+describe("PDF page pre-filter", () => {
+  function pdfTab(): DocumentTab {
+    return {
+      id: "doc-pdf",
+      title: "Pdf",
+      templateId: "paper-000",
+      landscape: false,
+      pageCount: 1,
+      pages: [
+        {
+          id: "page-0",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [],
+          pdf: { url: "blob:test", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+    };
+  }
+
+  it("skips the detailed items of a page that cannot match", async () => {
+    pdfText.plain = "unrelated prose";
+    pdfText.items = [{ str: "unrelated prose", transform: [1, 0, 0, 1, 20, 700], width: 60, height: 12 }];
+    pdfText.textCalls = 0;
+
+    expect(await searchTab(pdfTab(), "needle")).toHaveLength(0);
+    expect(pdfText.textCalls).toBe(0);
+  });
+
+  it("reads the detailed items of a page that can match", async () => {
+    pdfText.plain = "a needle in the text";
+    pdfText.items = [{ str: "a needle in the text", transform: [1, 0, 0, 1, 20, 700], width: 80, height: 12 }];
+    pdfText.textCalls = 0;
+
+    const matches = await searchTab(pdfTab(), "needle");
+    expect(matches).toHaveLength(1);
+    expect(matches[0].source).toBe("pdf");
+    expect(pdfText.textCalls).toBe(1);
   });
 });

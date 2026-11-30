@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Search, X } from "lucide-react";
 import { resolveStamp, useCustomStampStore } from "../lib/customStamps";
-import { stampGroups, stamps, userStamps } from "../lib/data";
+import { stampGroups, useStampCatalog } from "../lib/stampCatalog";
 import type { UserStamp } from "../lib/types";
 import { useToolStore } from "../stores/useToolStore";
 import { useUIStore } from "../stores/useUIStore";
@@ -15,25 +15,6 @@ interface GalleryItem {
   width: number;
   height: number;
 }
-
-const FACTORY_ITEMS: GalleryItem[] = stamps.map((stamp) => ({
-  id: stamp.id,
-  name: stamp.title.en,
-  sub: stamp.title.de,
-  imageUrl: stamp.imageUrl ?? "",
-  width: stamp.width,
-  height: stamp.height,
-}));
-const FACTORY_GROUP = new Map(stamps.map((stamp) => [stamp.id, stamp.groupSlug]));
-
-const USER_ITEMS: GalleryItem[] = userStamps.map((stamp: UserStamp) => ({
-  id: stamp.id,
-  name: stamp.name,
-  sub: stamp.groupName,
-  imageUrl: stamp.imageUrl,
-  width: stamp.inkWidth,
-  height: stamp.inkHeight,
-}));
 
 const TILE_PX = 72;
 const GAP = 8;
@@ -51,7 +32,34 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
   const customStamps = useCustomStampStore((state) => state.stamps);
   const removeCustomStamp = useCustomStampStore((state) => state.remove);
   const library = variant === "library";
-  const groups = useMemo(stampGroups, []);
+  // The catalog is async, so both lists are derived once it lands.
+  const { stamps, userStamps } = useStampCatalog();
+  const factoryItems = useMemo<GalleryItem[]>(
+    () =>
+      stamps.map((stamp) => ({
+        id: stamp.id,
+        name: stamp.title.en,
+        sub: stamp.title.de,
+        imageUrl: stamp.imageUrl ?? "",
+        width: stamp.width,
+        height: stamp.height,
+      })),
+    [stamps],
+  );
+  const factoryGroup = useMemo(() => new Map(stamps.map((stamp) => [stamp.id, stamp.groupSlug])), [stamps]);
+  const userItems = useMemo<GalleryItem[]>(
+    () =>
+      userStamps.map((stamp: UserStamp) => ({
+        id: stamp.id,
+        name: stamp.name,
+        sub: stamp.groupName,
+        imageUrl: stamp.imageUrl,
+        width: stamp.inkWidth,
+        height: stamp.inkHeight,
+      })),
+    [userStamps],
+  );
+  const groups = useMemo(() => stampGroups(), [stamps]);
   const columns = library ? 7 : 3;
 
   const customItems = useMemo<GalleryItem[]>(
@@ -73,17 +81,17 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
     const needle = query.trim().toLowerCase();
     const source =
       group === "user"
-        ? USER_ITEMS
+        ? userItems
         : group === "custom"
           ? customItems
           : group === "all"
-            ? [...FACTORY_ITEMS, ...USER_ITEMS, ...customItems]
-            : FACTORY_ITEMS.filter((item) => FACTORY_GROUP.get(item.id) === group);
+            ? [...factoryItems, ...userItems, ...customItems]
+            : factoryItems.filter((item) => factoryGroup.get(item.id) === group);
     if (!needle) return source;
     return source.filter(
       (item) => item.name.toLowerCase().includes(needle) || item.sub.toLowerCase().includes(needle),
     );
-  }, [customItems, group, query]);
+  }, [customItems, factoryGroup, factoryItems, group, query, userItems]);
 
   // A filter change starts the list over; a stale scrollTop would show blank rows.
   useEffect(() => {

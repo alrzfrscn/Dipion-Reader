@@ -9,8 +9,7 @@ export default defineConfig({
     // Windows 10/11 still ship WebView2 runtimes from the Edge 109 era; newer
     // syntax in the bundle throws before React mounts and leaves a blank window.
     target: "chrome109",
-    // The stamp catalogue is a single synchronous JSON payload (569 kB, 59 kB gzip); it is split
-    // from the app code but cannot be split further without lazy-loading stamp lookup everywhere.
+    // The stamp catalogue is lazy now: it is its own chunk, fetched after first paint.
     chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
@@ -23,7 +22,7 @@ export default defineConfig({
             if (id.includes("react")) return "react";
             return "vendor";
           }
-          if (/[\\/]src[\\/]lib[\\/]data\.ts$/.test(id)) return "stamp-data";
+          if (/[\\/]src[\\/]data[\\/](stamps|user_stamps)\.json$/.test(id)) return "stamp-data";
           return undefined;
         },
       },

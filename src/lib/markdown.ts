@@ -74,7 +74,11 @@ function uniqueSlug(text: string, used: Map<string, number>): string {
   return count === 0 ? base : `${base}-${count + 1}`;
 }
 
+/** The outline is derived from a note's whole text, so the last result is reused while typing. */
+let headingCache: { content: string; headings: MarkdownHeading[] } | null = null;
+
 export function extractMarkdownHeadings(content: string): MarkdownHeading[] {
+  if (headingCache?.content === content) return headingCache.headings;
   const lines = content.split(/\r?\n/);
   const used = new Map<string, number>();
   const headings: MarkdownHeading[] = [];
@@ -94,6 +98,7 @@ export function extractMarkdownHeadings(content: string): MarkdownHeading[] {
     if (!title) continue;
     headings.push({ id: uniqueSlug(title, used), title, level: match[1].length, line: index + 1 });
   }
+  headingCache = { content, headings };
   return headings;
 }
 

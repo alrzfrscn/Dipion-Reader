@@ -499,7 +499,8 @@ export function Inspector() {
   const pageNumber = Math.min(Math.max(1, pageIndex), tab.pages.length);
   const page = tab.pages[pageNumber - 1] ?? tab.pages[0];
   const size = pageSizeMm(tab, page);
-  const chosen = page.annotations.filter((annotation) => selection.includes(annotation.id));
+  const selectionSet = new Set(selection);
+  const chosen = page.annotations.filter((annotation) => selectionSet.has(annotation.id));
 
   if (!toolPopoverOpen) return null;
   // Direct-acting tools stay bare unless something is selected.

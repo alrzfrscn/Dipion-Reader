@@ -34,6 +34,7 @@ import type { ExportAssets } from "./pdfAssets";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { nativeReadFile } from "./nativeFiles";
 import { createRenderQueue } from "./renderQueue";
+import { normalizeSearchText } from "./searchText";
 import type { LineStyleName } from "./types";
 
 export const PT_PER_MM = 72 / 25.4;
@@ -436,6 +437,12 @@ export function releasePdfDocument(url: string): void {
   for (const key of [...pageTextCache.keys()]) {
     if (key.startsWith(prefix)) pageTextCache.delete(key);
   }
+  for (const key of [...pageTextPending.keys()]) {
+    if (key.startsWith(prefix)) pageTextPending.delete(key);
+  }
+  for (const key of [...pagePlainTextCache.keys()]) {
+    if (key.startsWith(prefix)) pagePlainTextCache.delete(key);
+  }
   for (const key of [...activeRenders.keys()]) {
     if (key.startsWith(prefix)) activeRenders.delete(key);
   }
@@ -470,27 +477,70 @@ export interface PdfPageText {
   viewportHeight: number;
 }
 
-/** Extracted text per page, keyed `${url}#${pageNumber}`; released with the document. */
-const pageTextCache = new Map<string, Promise<PdfPageText>>();
+/** Search needs every page's text but only keeps a few pages' items in memory. */
+const MAX_CACHED_PAGE_TEXT = 20;
+const pageTextCache = new Map<string, PdfPageText>();
+const pageTextPending = new Map<string, Promise<PdfPageText>>();
+/** Normalized page text: a few kB per page, so every page of an open book stays cheap. */
+const pagePlainTextCache = new Map<string, string>();
+
+function cachePageText(key: string, text: PdfPageText): void {
+  pageTextCache.delete(key);
+  pageTextCache.set(key, text);
+  while (pageTextCache.size > MAX_CACHED_PAGE_TEXT) {
+    const oldest = pageTextCache.keys().next().value;
+    if (oldest === undefined) break;
+    pageTextCache.delete(oldest);
+  }
+}
 
 export function getPdfPageText(url: string, pageNumber: number): Promise<PdfPageText> {
-  const key = `${url}#${pageNumber}`;
-  let cached = pageTextCache.get(key);
-  if (!cached) {
-    cached = getPdfDocument(url).then(async (doc) => {
+  const key = pageKey(url, pageNumber);
+  const cached = pageTextCache.get(key);
+  if (cached) {
+    cachePageText(key, cached);
+    return Promise.resolve(cached);
+  }
+  const pending = pageTextPending.get(key);
+  if (pending) return pending;
+  const request = getPdfDocument(url)
+    .then(async (doc) => {
       const page = await doc.getPage(pageNumber);
       try {
         const content = await page.getTextContent();
         return { items: content.items as unknown[], viewportHeight: page.getViewport({ scale: 1 }).height };
       } finally {
+        // Text extraction bypasses the render LRU; release the page as soon as it is idle.
         cleanupPageIfIdle(url, pageNumber, page);
+        cleanupPdfPageIfIdle(url, pageNumber);
       }
+    })
+    .then((text) => {
+      pageTextPending.delete(key);
+      cachePageText(key, text);
+      return text;
+    })
+    .catch((error: unknown) => {
+      // A failed extraction must not poison the cache.
+      pageTextPending.delete(key);
+      throw error;
     });
-    // A failed extraction must not poison the cache.
-    cached.catch(() => pageTextCache.delete(key));
-    pageTextCache.set(key, cached);
-  }
-  return cached;
+  pageTextPending.set(key, request);
+  return request;
+}
+
+/** Page text normalized for matching, without keeping the detailed items around. */
+export function getPdfPagePlainText(url: string, pageNumber: number): Promise<string> {
+  const key = pageKey(url, pageNumber);
+  const cached = pagePlainTextCache.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  return getPdfPageText(url, pageNumber).then((text) => {
+    const plain = normalizeSearchText(
+      (text.items as { str?: string }[]).map((item) => (typeof item.str === "string" ? item.str : "")).join(" "),
+    );
+    pagePlainTextCache.set(key, plain);
+    return plain;
+  });
 }
 
 /** One shared scratch canvas: only re-renders need it; it is serialized below. */
