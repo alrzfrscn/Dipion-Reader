@@ -305,7 +305,7 @@ describe("splitTablePages", () => {
 
 describe("exportMarkdownToPdf", () => {
   it("produces an A4 PDF", async () => {
-    const bytes = await exportMarkdownToPdf("Notes", renderMarkdown("# Notes\n\nBody"), "light");
+    const bytes = await exportMarkdownToPdf("Notes", renderMarkdown("# Notes\n\nBody"));
     expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
   });
 
@@ -330,7 +330,7 @@ describe("exportMarkdownToPdf", () => {
     try {
       const table = ["| # | Command |", "|---|---|", ...Array.from({ length: 30 }, (_, index) => `| ${index} | run ${index} |`)].join("\n");
       const source = `# Title\n\n---\n\n## Section\n\n${table}\n\n---\n\n\`\`\`bash\necho hi\n\`\`\`\n\n---\n\n### End\n\nTail text.\n`;
-      await exportMarkdownToPdf("Mixed", renderMarkdown(source), "light");
+      await exportMarkdownToPdf("Mixed", renderMarkdown(source));
 
       expect(rasterPages.length).toBeGreaterThan(1);
       const bodies = rasterPages.map((page) => page.replace(/<style>[\s\S]*?<\/style>/g, ""));

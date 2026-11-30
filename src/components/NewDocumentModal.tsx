@@ -197,7 +197,9 @@ function NewDocumentBody() {
                 className="tile flex flex-col items-center gap-1 px-2 pb-2 pt-1.5 text-center"
                 aria-pressed={selectedId === recipe.id}
                 onClick={() => setSelectedId(recipe.id)}
-                onDoubleClick={() => place(false)}
+                onDoubleClick={() => {
+                  if (!tab?.pdf) place(false);
+                }}
                 title={`${recipe.name}${recipe.detail ? ` · ${recipe.detail}` : ""}`}
               >
                 <TemplateThumb template={recipe} />

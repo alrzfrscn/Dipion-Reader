@@ -88,6 +88,21 @@ describe("word-level search", () => {
     expect(findTextMatches("Hello world", "hello")).toEqual([{ start: 0, end: 5 }]);
   });
 
+  it("composes a decomposed accent before mapping indices", () => {
+    expect(findTextMatches("Cafe\u0301 noir", "café")).toEqual([{ start: 0, end: 5 }]);
+  });
+
+  it("maps a non-BMP code point to its full UTF-16 range", () => {
+    // U+1D465 MATHEMATICAL ITALIC SMALL X folds to "x" under NFKC.
+    expect(findTextMatches("A\uD835\uDC65B", "x")).toEqual([{ start: 1, end: 3 }]);
+  });
+
+  it("uses whole code points for whole-word boundaries", () => {
+    // The math italic x folds to a letter, so "foo" is not a whole word there.
+    expect(findTextMatches("\uD835\uDC65foo", "foo", true)).toEqual([]);
+    expect(findTextMatches("\u{1F600}foo", "foo", true)).toEqual([{ start: 2, end: 5 }]);
+  });
+
   it("rejects a partial word when wholeWord is on", () => {
     expect(findTextMatches("water damage", "water", true)).toEqual([{ start: 0, end: 5 }]);
     expect(findTextMatches("waterfall", "water", true)).toEqual([]);

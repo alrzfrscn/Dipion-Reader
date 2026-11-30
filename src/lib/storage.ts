@@ -9,6 +9,7 @@ import { useFavoritesStore, type FavoriteTool } from "../stores/useFavoritesStor
 import { useUIStore } from "../stores/useUIStore";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { nativeReadFile } from "./nativeFiles";
+import { downloadBlob } from "./download";
 import { TOOL_BY_ID } from "./tools";
 
 /** Everything a `.pmbackup.json` carries besides tabs, pages and annotations. */
@@ -334,15 +335,11 @@ export async function workspaceBackup(
 /** Downloads the current workspace; shared by Settings and the autosave banner. */
 export async function downloadWorkspaceBackup(tabs: DocumentTab[], activeId: string): Promise<void> {
   if (typeof document === "undefined") return;
-  const anchor = document.createElement("a");
-  const url = URL.createObjectURL(await workspaceBackup(tabs, activeId));
-  anchor.href = url;
-  anchor.download = `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  // Revoking immediately can cancel the download in some browsers.
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  downloadBlob(
+    await workspaceBackup(tabs, activeId),
+    `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`,
+    "application/json",
+  );
 }
 
 const ALLOWED_IMAGE_PREFIXES = ["data:image/", "blob:", "/assets/"];

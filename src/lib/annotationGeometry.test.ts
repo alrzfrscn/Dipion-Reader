@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { FormulaAnnotation, InkPoint, MarkerAnnotation, TextAnnotation } from "./annotationTypes";
-import { annotationBounds, hitTest, regularPolygonPoints, rotateAnnotation, scaleAnnotation, subtractEraser } from "./annotationGeometry";
+import {
+  annotationBounds,
+  hitTest,
+  regularPolygonPoints,
+  rotateAnnotation,
+  scaleAnnotation,
+  scaleBoxAlong,
+  subtractEraser,
+} from "./annotationGeometry";
 
 const text: TextAnnotation = {
   id: "text-1",
@@ -82,6 +90,46 @@ describe("box annotation geometry", () => {
     expect(rotated.rotation).toBeCloseTo(40);
     expect(rotated.xMm + rotated.widthMm / 2).toBeCloseTo(50);
     expect(rotated.yMm + rotated.heightMm / 2).toBeCloseTo(38);
+  });
+
+  it("scales a rotated box along its own axes, not the page axes", () => {
+    const rotated = { ...text, rotation: 90 };
+    const scaled = scaleAnnotation(rotated, [0, 0], 2, 1);
+    expect(scaled.type).toBe("text");
+    if (scaled.type !== "text") return;
+    // A 90° box's local width runs down the page, so page-X growth must not widen it.
+    expect(scaled.widthMm).toBeCloseTo(60);
+    expect(scaled.heightMm).toBeCloseTo(32);
+    expect(scaled.fontSizePt).toBeCloseTo(18);
+    expect(scaled.xMm + scaled.widthMm / 2).toBeCloseTo(100);
+    expect(scaled.yMm + scaled.heightMm / 2).toBeCloseTo(38);
+  });
+
+  it("keeps the opposite corner pinned while resizing a rotated box", () => {
+    const rotated = { ...text, rotation: 90 };
+    const result = scaleBoxAlong(rotated, "se", [74, 68], false);
+    const bounds = annotationBounds(result.annotation);
+    expect(bounds.x).toBeCloseTo(42);
+    expect(bounds.y).toBeCloseTo(8);
+    expect(bounds.width).toBeCloseTo(32);
+    expect(bounds.height).toBeCloseTo(60);
+    expect(result.annotation.type).toBe("text");
+    if (result.annotation.type !== "text") return;
+    expect(result.annotation.widthMm).toBeCloseTo(60);
+    expect(result.annotation.heightMm).toBeCloseTo(32);
+    expect(result.annotation.fontSizePt).toBeCloseTo(18);
+    // A second identical drag commits exactly the box the preview showed.
+    expect(scaleBoxAlong(rotated, "se", [74, 68], false)).toEqual(result);
+  });
+
+  it("keeps the opposite corner pinned when a 180° box grows", () => {
+    const rotated = { ...text, rotation: 180 };
+    const result = scaleBoxAlong(rotated, "se", [140, 62], false);
+    const bounds = annotationBounds(result.annotation);
+    expect(bounds.x).toBeCloseTo(20);
+    expect(bounds.y).toBeCloseTo(30);
+    expect(bounds.width).toBeCloseTo(120);
+    expect(bounds.height).toBeCloseTo(32);
   });
 });
 

@@ -358,6 +358,8 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   } | null>(null);
   const drag = useRef<{ x: number; y: number; panX: number; panY: number; scroll: boolean } | null>(null);
   const programmaticScrollUntil = useRef(0);
+  // A re-fit for the same request keeps the reader's place; a new one starts at the page top.
+  const fitScrollKey = useRef("");
   const [pan, setPan] = useState({ x: 0, y: 0 });
   // A second finger takes over from the one-finger pan; its pointerdown must not start one.
   const pinching = useRef(false);
@@ -708,13 +710,17 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       useDocStore.setState({ zoom: nextZoom });
       setPan({ x: 0, y: 0 });
       if (continuous) {
+        const key = `${fitEpoch}|${tab.id}|${viewMode}`;
+        const jump = fitScrollKey.current !== key;
+        fitScrollKey.current = key;
         programmaticScrollUntil.current = Date.now() + 400;
         requestAnimationFrame(() => {
           const active = useDocStore.getState().page - 1;
           const scroller = scrollRef.current;
           if (!scroller) return;
           centerPage(active, scroller);
-          scrollPageToTop(active);
+          // A rail or window resize re-fits; jumping to the top there would lose the reader.
+          if (jump) scrollPageToTop(active);
         });
       }
     };

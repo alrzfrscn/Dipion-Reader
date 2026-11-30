@@ -25,25 +25,60 @@ export interface TextRunMatch {
 
 interface NormalizedRun {
   text: string;
-  /** normalized index → index in the original string. */
-  map: number[];
+  /** normalized UTF-16 index → source cluster start. */
+  starts: number[];
+  /** normalized UTF-16 index → source cluster end, exclusive. */
+  ends: number[];
 }
 
 /**
- * Per-character normalisation that keeps a 1-to-1 map back to `item.str`.
- * Whitespace and combining marks collapse out of `text`, never out of the map.
+ * Normalises whole code-point clusters so NFKC can compose `e` + `◌́` and fold
+ * non-BMP letters, while every normalized unit still maps to its source range.
  */
 function normalizeWithMap(value: string): NormalizedRun {
   const chars: string[] = [];
-  const map: number[] = [];
-  for (let index = 0; index < value.length; index += 1) {
-    const normalized = normalizeSearchText(value[index]);
-    for (const char of normalized) {
-      chars.push(char);
-      map.push(index);
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let clusterStart = 0;
+  let clusterEnd = 0;
+  let cluster = "";
+  const flush = () => {
+    if (!cluster) return;
+    const normalized = normalizeSearchText(cluster);
+    for (let index = 0; index < normalized.length; index += 1) {
+      chars.push(normalized[index]);
+      starts.push(clusterStart);
+      ends.push(clusterEnd);
     }
+  };
+  for (let index = 0; index < value.length; ) {
+    const char = String.fromCodePoint(value.codePointAt(index)!);
+    if (cluster && /\p{M}/u.test(char)) {
+      cluster += char;
+    } else {
+      flush();
+      cluster = char;
+      clusterStart = index;
+    }
+    clusterEnd = index + char.length;
+    index += char.length;
   }
-  return { text: chars.join(""), map };
+  flush();
+  return { text: chars.join(""), starts, ends };
+}
+
+function codePointBefore(value: string, index: number): string | undefined {
+  if (index <= 0) return undefined;
+  const low = value.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = value.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return value.slice(index - 2, index);
+  }
+  return value[index - 1];
+}
+
+function codePointAfter(value: string, index: number): string | undefined {
+  return index < value.length ? String.fromCodePoint(value.codePointAt(index)!) : undefined;
 }
 
 function isWordChar(char: string | undefined): boolean {
@@ -60,9 +95,9 @@ export function findTextMatches(value: string, query: string, wholeWord = false)
   while (from <= run.text.length - needle.length) {
     const index = run.text.indexOf(needle, from);
     if (index < 0) break;
-    const start = run.map[index] ?? 0;
-    const end = (run.map[index + needle.length - 1] ?? value.length - 1) + 1;
-    if (!wholeWord || (!isWordChar(value[start - 1]) && !isWordChar(value[end]))) {
+    const start = run.starts[index] ?? 0;
+    const end = run.ends[index + needle.length - 1] ?? value.length;
+    if (!wholeWord || (!isWordChar(codePointBefore(value, start)) && !isWordChar(codePointAfter(value, end)))) {
       matches.push({ start, end });
     }
     from = index + Math.max(1, needle.length);

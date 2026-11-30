@@ -74,7 +74,6 @@ export interface StampAnnotation extends AnnotationBase {
   stampId: string;
   /** Only kept when the stamp library cannot resolve `stampId`. */
   imageUrl?: string;
-  svgPath?: string | null;
   xMm: number;
   yMm: number;
   widthMm: number;
@@ -141,7 +140,6 @@ export type Annotation =
   | StampAnnotation
   | TextAnnotation
   | FormulaAnnotation;
-export type AnnotationType = Annotation["type"];
 
 /** Multi-line, wrapped text layout shared by the canvas and the PDF export. */
 export interface TextLine {
@@ -156,18 +154,6 @@ export interface TextLayout {
   lineHeightMm: number;
   /** Width of the widest line, in millimetres. */
   widthMm: number;
-}
-
-export interface TextMeasureOptions {
-  fontFamily: string;
-  bold: boolean;
-  italic: boolean;
-  fontSizePt: number;
-  align: TextAlign;
-  autoFit: boolean;
-  widthMm: number;
-  heightMm: number;
-  paddingMm?: number;
 }
 
 /** Loose property patch used by the Inspector across mixed selections. */
@@ -209,8 +195,6 @@ export interface AnnotationPatch {
 }
 
 export const TEXT_FONTS = ["Helvetica", "TimesRoman", "Courier"] as const;
-
-export type TextFontFamily = (typeof TEXT_FONTS)[number];
 
 export type AlignMode = "left" | "center" | "right" | "top" | "middle" | "bottom";
 

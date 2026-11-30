@@ -8,6 +8,67 @@ export function normalizeAngle(angle: number): number {
   return wrapped < 0 ? wrapped + 360 : wrapped;
 }
 
+export type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "rotate";
+export type ResizeHandle = Exclude<HandleId, "rotate">;
+
+export function handlePoints(box: BBox, rotateGapMm: number): Record<HandleId, Pt> {
+  const x0 = box.x;
+  const y0 = box.y;
+  const x1 = box.x + box.width;
+  const y1 = box.y + box.height;
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  return {
+    nw: [x0, y0],
+    n: [cx, y0],
+    ne: [x1, y0],
+    e: [x1, cy],
+    se: [x1, y1],
+    s: [cx, y1],
+    sw: [x0, y1],
+    w: [x0, cy],
+    rotate: [cx, y0 - rotateGapMm],
+  };
+}
+
+const OPPOSITE_HANDLE: Record<HandleId, HandleId> = {
+  nw: "se",
+  n: "s",
+  ne: "sw",
+  e: "w",
+  se: "nw",
+  s: "n",
+  sw: "ne",
+  w: "e",
+  rotate: "se",
+};
+
+/** Scale and anchor for a resize handle dragged to `point`; both drag and commit use it. */
+export function scaleFromPointer(
+  box: BBox,
+  handle: ResizeHandle,
+  point: Pt,
+  uniform: boolean,
+): { anchor: Pt; sx: number; sy: number } {
+  const handles = handlePoints(box, 0);
+  const anchor = handles[OPPOSITE_HANDLE[handle]];
+  const grip = handles[handle];
+  const horizontal = handle !== "n" && handle !== "s";
+  const vertical = handle !== "e" && handle !== "w";
+  let sx = horizontal ? (point[0] - anchor[0]) / (grip[0] - anchor[0]) : 1;
+  let sy = vertical ? (point[1] - anchor[1]) / (grip[1] - anchor[1]) : 1;
+  if (!Number.isFinite(sx) || Math.abs(sx) < 0.02) sx = 0.02;
+  if (!Number.isFinite(sy) || Math.abs(sy) < 0.02) sy = 0.02;
+  sx = Math.max(0.02, sx);
+  sy = Math.max(0.02, sy);
+  if (uniform && horizontal && vertical) {
+    const factor = Math.max(sx, sy);
+    sx = factor;
+    sy = factor;
+  }
+  return { anchor, sx, sy };
+}
+
 export function ptDistance(a: Pt, b: Pt): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
@@ -277,34 +338,74 @@ export function translateAnnotation<T extends Annotation>(annotation: T, dx: num
   return mapPoints(annotation, ([x, y]) => [x + dx, y + dy]);
 }
 
+type BoxAnnotation = Extract<Annotation, { type: "stamp" | "text" | "formula" }>;
+
+/** Scales a box along its own rotated axes, keeping its centre where the page-axis map puts it. */
+function scaleBox<T extends BoxAnnotation>(annotation: T, origin: Pt, scaleX: number, scaleY: number): T {
+  const angle = annotation.rotation * RAD;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  // A rotated box's local width/height follow the image of its basis vectors,
+  // not the page axes the drag was measured in.
+  const widthScale = annotation.rotation === 0 ? Math.abs(scaleX) : Math.hypot(scaleX * cos, scaleY * sin);
+  const heightScale = annotation.rotation === 0 ? Math.abs(scaleY) : Math.hypot(scaleX * sin, scaleY * cos);
+  const widthMm = Math.max(0.5, annotation.widthMm * widthScale);
+  const heightMm = Math.max(0.5, annotation.heightMm * heightScale);
+  const centerX = origin[0] + (annotation.xMm + annotation.widthMm / 2 - origin[0]) * scaleX;
+  const centerY = origin[1] + (annotation.yMm + annotation.heightMm / 2 - origin[1]) * scaleY;
+  const scaled = {
+    ...annotation,
+    xMm: centerX - widthMm / 2,
+    yMm: centerY - heightMm / 2,
+    widthMm,
+    heightMm,
+  };
+  if (scaled.type === "text" || scaled.type === "formula") {
+    const factor = (widthScale + heightScale) / 2;
+    return { ...scaled, fontSizePt: Math.max(4, scaled.fontSizePt * factor) };
+  }
+  return scaled;
+}
+
 export function scaleAnnotation(
   annotation: Annotation,
   origin: Pt,
   scaleX: number,
   scaleY: number,
 ): Annotation {
+  if (annotation.type === "stamp" || annotation.type === "text" || annotation.type === "formula") {
+    return scaleBox(annotation, origin, scaleX, scaleY);
+  }
   const map = ([x, y]: Pt): Pt => [origin[0] + (x - origin[0]) * scaleX, origin[1] + (y - origin[1]) * scaleY];
   const next = mapPoints(annotation, map);
   const factor = (Math.abs(scaleX) + Math.abs(scaleY)) / 2;
   if (next.type === "pen" || next.type === "marker") {
     return { ...next, thicknessMm: Math.max(0.1, next.thicknessMm * factor) };
   }
-  if (next.type === "shape") {
-    return { ...next, lineWidthMm: Math.max(0.05, next.lineWidthMm * factor) };
-  }
-  const source = annotation as Extract<Annotation, { type: "stamp" | "text" | "formula" }>;
-  const target = next as Extract<Annotation, { type: "stamp" | "text" | "formula" }>;
-  const scaled = {
-    ...target,
-    xMm: origin[0] + (source.xMm - origin[0]) * scaleX,
-    yMm: origin[1] + (source.yMm - origin[1]) * scaleY,
-    widthMm: Math.max(0.5, source.widthMm * Math.abs(scaleX)),
-    heightMm: Math.max(0.5, source.heightMm * Math.abs(scaleY)),
+  return { ...next, lineWidthMm: Math.max(0.05, next.lineWidthMm * factor) };
+}
+
+/**
+ * One box resized by its selection handle: page-axis scale from the handle,
+ * then applied along the box's own axes and pinned at the opposite corner.
+ */
+export function scaleBoxAlong<T extends BoxAnnotation>(
+  annotation: T,
+  handle: ResizeHandle,
+  point: Pt,
+  uniform: boolean,
+): { annotation: T; anchor: Pt; sx: number; sy: number } {
+  const bounds = annotationBounds(annotation);
+  const { anchor, sx, sy } = scaleFromPointer(bounds, handle, point, uniform);
+  const scaled = scaleBox(annotation, anchor, sx, sy);
+  const next = annotationBounds(scaled);
+  const nextAnchor = handlePoints(next, 0)[OPPOSITE_HANDLE[handle]];
+  return {
+    annotation: translateAnnotation(scaled, anchor[0] - nextAnchor[0], anchor[1] - nextAnchor[1]),
+    anchor,
+    sx,
+    sy,
   };
-  if (scaled.type === "text" || scaled.type === "formula") {
-    return { ...scaled, fontSizePt: Math.max(4, scaled.fontSizePt * factor) };
-  }
-  return scaled;
 }
 
 export function rotateAnnotation<T extends Annotation>(annotation: T, center: Pt, degrees: number): T {

@@ -281,7 +281,7 @@ export async function exportMarkdownAsPdf(annotate = false): Promise<void> {
   ui.setSaving(true);
   ui.setToast(annotate ? "Preparing annotatable PDF…" : "Exporting PDF…");
   try {
-    const bytes = await exportMarkdownToPdf(tab.title, renderMarkdown(tab.markdown.content), ui.theme);
+    const bytes = await exportMarkdownToPdf(tab.title, renderMarkdown(tab.markdown.content));
     const name = `${cleanTitle(tab.title)}.pdf`;
     if (annotate) {
       await useDocStore.getState().openPdfBytes(bytes, `${cleanTitle(tab.title)} (PDF).pdf`);
@@ -297,6 +297,22 @@ export async function exportMarkdownAsPdf(annotate = false): Promise<void> {
   }
 }
 
+/** Prints a flattened PDF through a hidden frame; the frame lives until the print dialog closes. */
+function printPdfBytes(bytes: Uint8Array): void {
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  frame.src = url;
+  frame.onload = () => {
+    frame.contentWindow?.print();
+    window.setTimeout(() => {
+      frame.remove();
+      URL.revokeObjectURL(url);
+    }, 60000);
+  };
+  document.body.appendChild(frame);
+}
+
 /** Prints every page by handing the flattened export to the browser. */
 export async function printActiveDocument(): Promise<void> {
   const ui = useUIStore.getState();
@@ -310,19 +326,30 @@ export async function printActiveDocument(): Promise<void> {
   }
   ui.setSaving(true);
   try {
-    const bytes = await exportPdf(await exportInputFromTab(tab, "flattened"));
-    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }));
-    const frame = document.createElement("iframe");
-    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
-    frame.src = url;
-    frame.onload = () => {
-      frame.contentWindow?.print();
-      window.setTimeout(() => {
-        frame.remove();
-        URL.revokeObjectURL(url);
-      }, 60000);
-    };
-    document.body.appendChild(frame);
+    printPdfBytes(await exportPdf(await exportInputFromTab(tab, "flattened")));
+  } catch (error) {
+    ui.setToast(`Could not print: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    ui.setSaving(false);
+  }
+}
+
+/** Prints only the page in view, with its annotations. */
+export async function printCurrentPage(): Promise<void> {
+  const ui = useUIStore.getState();
+  const state = useDocStore.getState();
+  const tab = state.tabs.find((item) => item.id === state.activeId);
+  if (!tab || ui.saving) return;
+  if (isMarkdownTab(tab)) {
+    window.print();
+    return;
+  }
+  const index = state.page - 1;
+  if (!tab.pages[index]) return;
+  ui.setSaving(true);
+  try {
+    const input = await exportInputFromTab(tab, "flattened");
+    printPdfBytes(await exportPdf({ ...input, title: `${tab.title} page ${index + 1}`, pages: [input.pages[index]] }));
   } catch (error) {
     ui.setToast(`Could not print: ${error instanceof Error ? error.message : String(error)}`);
   } finally {

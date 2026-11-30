@@ -13,30 +13,9 @@ import {
   Ungroup,
   Unlock,
 } from "lucide-react";
-import type { BBox, Pt } from "../../lib/annotationTypes";
+import type { BBox } from "../../lib/annotationTypes";
+import { handlePoints, type HandleId } from "../../lib/annotationGeometry";
 import { PX_PER_MM } from "../../lib/paper";
-
-export type HandleId = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "rotate";
-
-export function handlePoints(box: BBox, rotateGapMm: number): Record<HandleId, Pt> {
-  const x0 = box.x;
-  const y0 = box.y;
-  const x1 = box.x + box.width;
-  const y1 = box.y + box.height;
-  const cx = box.x + box.width / 2;
-  const cy = box.y + box.height / 2;
-  return {
-    nw: [x0, y0],
-    n: [cx, y0],
-    ne: [x1, y0],
-    e: [x1, cy],
-    se: [x1, y1],
-    s: [cx, y1],
-    sw: [x0, y1],
-    w: [x0, cy],
-    rotate: [cx, y0 - rotateGapMm],
-  };
-}
 
 export type SelectionAction =
   | "style"

@@ -20,7 +20,7 @@ import {
   translateAnnotation,
 } from "../lib/annotationGeometry";
 import type { DocumentPage } from "../lib/types";
-import { makeId, setSelectionResetHook, useDocStore } from "./useDocStore";
+import { makeId, setSelectionResetHook, useDocStore, cloneAnnotationsWithNewIds } from "./useDocStore";
 
 export function cloneAnnotations(annotations: Annotation[]): Annotation[] {
   return structuredClone(annotations);
@@ -225,15 +225,8 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     const chosen = selectedAnnotations(state, ctx);
     if (chosen.length === 0) return;
     const groups = new Map<string, string>();
-    const copies = chosen.map((annotation) => {
-      const copy = structuredClone(annotation);
-      copy.id = makeId("a");
+    const copies = cloneAnnotationsWithNewIds(chosen, groups).map((copy) => {
       copy.locked = false;
-      if (annotation.groupId) {
-        const groupId = groups.get(annotation.groupId) ?? makeId("g");
-        groups.set(annotation.groupId, groupId);
-        copy.groupId = groupId;
-      }
       return translateAnnotation(copy, 5, 5);
     });
     get().addMany(copies);
@@ -250,17 +243,8 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
       if (index === ctx.pageIndex) return page;
       // Each page gets its own ids, and its own group ids, so pages stay independent.
       const groups = new Map<string, string>();
-      const copies = chosen.map((annotation) => {
-        const copy = structuredClone(annotation);
-        copy.id = makeId("a");
-        copy.locked = false;
-        if (annotation.groupId) {
-          const groupId = groups.get(annotation.groupId) ?? makeId("g");
-          groups.set(annotation.groupId, groupId);
-          copy.groupId = groupId;
-        }
-        return copy;
-      });
+      const copies = cloneAnnotationsWithNewIds(chosen, groups);
+      for (const copy of copies) copy.locked = false;
       return { ...page, annotations: [...page.annotations, ...copies] };
     });
     useDocStore.getState().setPages(ctx.tabId, pages);
@@ -288,16 +272,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
       dx = at[0] - sourceBounds.x;
       dy = at[1] - sourceBounds.y;
     }
-    const copies = source.map((annotation) => {
-      const copy = structuredClone(annotation);
-      copy.id = makeId("a");
-      if (annotation.groupId) {
-        const groupId = groups.get(annotation.groupId) ?? makeId("g");
-        groups.set(annotation.groupId, groupId);
-        copy.groupId = groupId;
-      }
-      return translateAnnotation(copy, dx, dy);
-    });
+    const copies = cloneAnnotationsWithNewIds(source, groups).map((copy) => translateAnnotation(copy, dx, dy));
     get().addMany(copies);
   },
 
