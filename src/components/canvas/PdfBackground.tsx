@@ -43,7 +43,7 @@ export const PdfBackground = memo(function PdfBackground({ page, widthMm, height
     const timer = window.setTimeout(() => {
       if (cancelled) return;
       void renderPdfPage(page.url, page.pageNumber, canvas, widthMm * PX_PER_MM, heightMm * PX_PER_MM, renderQuality);
-    }, 70);
+    }, 120);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

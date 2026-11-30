@@ -5,7 +5,7 @@ import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
-import { inspectPdf, loadSidecar, mergeSidecarPages, releasePdfDocument, stripBakedInkStreams, type InspectedPdf } from "../lib/pdfEngine";
+import { inspectPdf, loadAndStripSidecar, mergeSidecarPages, releasePdfDocument, type InspectedPdf } from "../lib/pdfEngine";
 import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
@@ -609,11 +609,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     try {
       // A PDF saved by this app bakes its ink for other viewers; strip it before
       // pdf.js sees the file so live annotations are not drawn twice.
-      const sidecar = await loadSidecar(bytes).catch(() => null);
-      const clean =
-        sidecar?.bakedInkStream === true
-          ? await stripBakedInkStreams(bytes, sidecar).catch(() => bytes)
-          : bytes;
+      const { sidecar, bytes: clean } = await loadAndStripSidecar(bytes).catch(() => ({ sidecar: null, bytes }));
       // Blob accepts the typed array view directly; copying the PDF here would
       // double memory before the tab even opens.
       url = URL.createObjectURL(new Blob([clean as BlobPart], { type: "application/pdf" }));
@@ -872,8 +868,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         try {
           if (meta.hasSidecar) {
             let bytes = await nativeReadFile(meta.id);
-            const sidecar = await loadSidecar(bytes).catch(() => null);
-            if (sidecar?.bakedInkStream) bytes = await stripBakedInkStreams(bytes, sidecar).catch(() => bytes);
+            bytes = (await loadAndStripSidecar(bytes).catch(() => null))?.bytes ?? bytes;
             const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
             return {
               ...tab,

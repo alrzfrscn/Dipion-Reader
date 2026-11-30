@@ -29,7 +29,7 @@ const MarkdownViewport = lazy(() =>
 const ROW_GAP_PX = 20;
 const DOC_PAD_TOP = 24;
 const DOC_PAD_BOTTOM = 48;
-const VIRTUAL_OVERSCAN = 400;
+const VIRTUAL_OVERSCAN = 250;
 
 function buildRows(count: number, twoPage: boolean, cover: boolean): number[][] {
   if (!twoPage) return Array.from({ length: count }, (_, index) => [index]);

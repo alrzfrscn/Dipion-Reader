@@ -24,21 +24,21 @@ import type { DocumentPage, PaperTemplate, DocumentTab, PdfBookmark } from "./ty
 import type { Annotation, FormulaAnnotation, Pt, TextAnnotation } from "./annotationTypes";
 import { formatDimension } from "./annotationGeometry";
 import { inkPath, markerOpacity, markerPath, penStyleOptions, polylinePath } from "./ink";
-import { layoutText, measureTextWidthMm, TEXT_PADDING_MM, PT_TO_MM } from "./textLayout";
-import { latexToPng } from "./formula";
-import { rasterizeTextAnnotation } from "./raster";
+import { layoutText, measureTextWidthMm, isWinAnsiText, TEXT_PADDING_MM, PT_TO_MM } from "./textLayout";
 import { paperById } from "./data";
 import { paperGeometry } from "./paper";
 import { pageSizeMm } from "./pageUtils";
-import { resolveStamp } from "./customStamps";
+import { formulaAssetKey, textAssetKey } from "./exportAssetKeys";
+import { STAMP_URL_PREFIXES } from "./stampUrls";
+import type { ExportAssets } from "./pdfAssets";
 import { base64ToBytes, bytesToBase64 } from "./base64";
 import { nativeReadFile } from "./nativeFiles";
+import { createRenderQueue } from "./renderQueue";
 import type { LineStyleName } from "./types";
 
 export const PT_PER_MM = 72 / 25.4;
 export const SIDECAR_KEY = "PDFMasterAnnotations";
 const SIDECAR_PREFIX = "pm1:";
-const STAMP_URL_PREFIXES = ["data:image/", "blob:", "/assets/"];
 
 export interface PdfOutlineEntry {
   title: string;
@@ -127,9 +127,14 @@ const documentCache = new Map<string, Promise<PdfDocument>>();
 const renderTasks = new WeakMap<HTMLCanvasElement, { cancel: () => void }>();
 const MAX_CANVAS_SIDE = 8192;
 const MAX_CANVAS_PIXELS = 8_000_000;
-const MAX_CACHED_PAGES = 12;
+const MAX_CACHED_PAGES = 6;
+/** Idle window and render count that trigger a PDF.js worker cache purge. */
+const DOC_CLEANUP_IDLE_MS = 600;
+const DOC_CLEANUP_RENDER_THRESHOLD = 12;
 
 const pageKey = (url: string, pageNumber: number) => `${url}#${pageNumber}`;
+/** Max two pdf.js rasters at once; the newest scroll target starts first. */
+const renderQueue = createRenderQueue(2);
 /** Renders currently drawing a page; cleanup must wait for them. */
 const activeRenders = new Map<string, number>();
 /** Main-viewport pages; a mounted page keeps its operator list warm. */
@@ -142,6 +147,77 @@ interface PageCache {
   order: number[];
 }
 const pageCache = new Map<string, PageCache>();
+
+interface DocumentRenderState {
+  /** Renders drawing right now for this URL. */
+  active: number;
+  /** Renders waiting in the queue for this URL. */
+  queued: number;
+  /** Completed renders since the last doc.cleanup(true). */
+  rendered: number;
+  timer: number | null;
+  cleaning: Promise<void> | null;
+}
+const documentRenders = new Map<string, DocumentRenderState>();
+
+function documentRenderState(url: string): DocumentRenderState {
+  let state = documentRenders.get(url);
+  if (!state) {
+    state = { active: 0, queued: 0, rendered: 0, timer: null, cleaning: null };
+    documentRenders.set(url, state);
+  }
+  return state;
+}
+
+function cancelScheduledDocCleanup(state: DocumentRenderState): void {
+  if (state.timer === null) return;
+  window.clearTimeout(state.timer);
+  state.timer = null;
+}
+
+/** After a scroll burst, purge non-mounted pages and PDF.js's worker image caches. */
+function scheduleDocCleanup(url: string): void {
+  const state = documentRenderState(url);
+  if (state.timer !== null || state.cleaning) return;
+  if (state.active > 0 || state.queued > 0) return;
+  if (state.rendered < DOC_CLEANUP_RENDER_THRESHOLD) return;
+  state.timer = window.setTimeout(() => {
+    state.timer = null;
+    void cleanDocumentIfIdle(url);
+  }, DOC_CLEANUP_IDLE_MS);
+}
+
+async function cleanDocumentIfIdle(url: string): Promise<void> {
+  const state = documentRenderState(url);
+  if (state.cleaning || state.active > 0 || state.queued > 0) return;
+  if (state.rendered < DOC_CLEANUP_RENDER_THRESHOLD) return;
+  state.rendered = 0;
+  const work = (async () => {
+    const cache = pageCache.get(url);
+    if (cache) {
+      for (const pageNumber of [...cache.order]) {
+        if ((mountedPages.get(pageKey(url, pageNumber)) ?? 0) > 0) continue;
+        const page = cache.pages.get(pageNumber);
+        cache.pages.delete(pageNumber);
+        const at = cache.order.indexOf(pageNumber);
+        if (at >= 0) cache.order.splice(at, 1);
+        if (page) cleanupPageIfIdle(url, pageNumber, page);
+      }
+    }
+    const doc = await getPdfDocument(url);
+    await doc.cleanup(true);
+  })();
+  // New renders wait on this gate: PDF.js forbids cleanup during a render.
+  state.cleaning = work;
+  try {
+    await work;
+  } catch {
+    // Cleanup is best effort; the next render still works from a cold cache.
+  } finally {
+    state.cleaning = null;
+  }
+  scheduleDocCleanup(url);
+}
 
 /** True for the native range-backed URLs, including duplicate-tab `?copy=` variants. */
 export function isStreamingPdfUrl(url: string): boolean {
@@ -176,6 +252,7 @@ export function getPdfDocument(url: string) {
 
 /** Cancel the in-flight raster for a canvas and release its buffer. */
 export function cancelPdfRender(canvas: HTMLCanvasElement): void {
+  renderQueue.cancel(canvas);
   const task = renderTasks.get(canvas);
   if (!task) return;
   renderTasks.delete(canvas);
@@ -279,6 +356,11 @@ export function releasePdfDocument(url: string): void {
   for (const key of [...pendingCleanup.keys()]) {
     if (key.startsWith(prefix)) pendingCleanup.delete(key);
   }
+  const renderState = documentRenders.get(url);
+  if (renderState) {
+    cancelScheduledDocCleanup(renderState);
+    documentRenders.delete(url);
+  }
   pageCache.delete(url);
   const cached = documentCache.get(url);
   if (!cached) return;
@@ -316,6 +398,33 @@ export function getPdfPageText(url: string, pageNumber: number): Promise<PdfPage
   return cached;
 }
 
+/** One shared scratch canvas: only re-renders need it; it is serialized below. */
+let scratchCanvas: HTMLCanvasElement | null = null;
+let scratchLock: Promise<unknown> = Promise.resolve();
+
+function getScratchCanvas(): HTMLCanvasElement {
+  scratchCanvas ??= document.createElement("canvas");
+  return scratchCanvas;
+}
+
+/** Serialize scratch use: two concurrent pdf.js rasters cannot share one buffer. */
+function withScratch<T>(work: (scratch: HTMLCanvasElement) => Promise<T>): Promise<T> {
+  const run = scratchLock.then(
+    () => work(getScratchCanvas()),
+    () => work(getScratchCanvas()),
+  );
+  scratchLock = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function zeroCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 /** Rasterise one page into a canvas at `quality` device pixels per CSS pixel. */
 export async function renderPdfPage(
   url: string,
@@ -325,61 +434,164 @@ export async function renderPdfPage(
   cssHeightPx: number,
   quality: number,
 ): Promise<void> {
-  const page = await getCachedPdfPage(url, pageNumber);
-  const base = page.getViewport({ scale: 1 });
-  // 0.75 is deliberate: low zoom reuses a smaller raster instead of flooring at 1x.
-  let pixelRatio = Math.max(0.75, Math.min(4, quality));
-  // A huge page at high zoom would allocate a canvas the browser refuses.
-  const limit = Math.min(
-    MAX_CANVAS_SIDE / (cssWidthPx * pixelRatio),
-    MAX_CANVAS_SIDE / (cssHeightPx * pixelRatio),
-    Math.sqrt(MAX_CANVAS_PIXELS / (cssWidthPx * cssHeightPx * pixelRatio * pixelRatio)),
-  );
-  if (limit < 1) pixelRatio *= limit;
-  const width = Math.max(1, Math.round(cssWidthPx * pixelRatio));
-  const height = Math.max(1, Math.round(cssHeightPx * pixelRatio));
-  renderTasks.get(canvas)?.cancel();
-  // Draw into an offscreen buffer first: resizing the visible canvas clears it,
-  // which would flash white until pdf.js finishes the new raster.
-  const buffer = document.createElement("canvas");
-  buffer.width = width;
-  buffer.height = height;
-  const viewport = page.getViewport({ scale: width / base.width });
-  const context = buffer.getContext("2d");
-  if (!context) {
-    buffer.width = 0;
-    buffer.height = 0;
-    return;
+  const wasConnected = canvas.isConnected;
+  const state = documentRenderState(url);
+  state.queued += 1;
+  let started = false;
+  try {
+    await renderQueue.run({
+      id: canvas,
+      // Unmounted while queued: skip the raster. Offscreen snapshots were never
+      // connected and must still render.
+      isValid: () => !wasConnected || canvas.isConnected,
+      run: async (isCancelled) => {
+        started = true;
+        state.queued -= 1;
+        // PDF.js forbids doc.cleanup() during a render, so wait for the gate.
+        if (state.cleaning) await state.cleaning;
+        if (isCancelled() || (wasConnected && !canvas.isConnected)) return;
+        cancelScheduledDocCleanup(state);
+        state.active += 1;
+        let painted = false;
+        try {
+          painted = await rasterizePage(url, pageNumber, canvas, cssWidthPx, cssHeightPx, quality, isCancelled, wasConnected);
+        } finally {
+          state.active -= 1;
+          if (painted) state.rendered += 1;
+          scheduleDocCleanup(url);
+        }
+      },
+    });
+  } finally {
+    // A skipped job never entered `run`, so release its queued slot here.
+    if (!started) {
+      state.queued -= 1;
+      scheduleDocCleanup(url);
+    }
+  }
+}
+
+async function rasterizePage(
+  url: string,
+  pageNumber: number,
+  canvas: HTMLCanvasElement,
+  cssWidthPx: number,
+  cssHeightPx: number,
+  quality: number,
+  isCancelled: () => boolean,
+  wasConnected: boolean,
+): Promise<boolean> {
+  // A newer render supersedes the in-flight one for this canvas.
+  const previous = renderTasks.get(canvas);
+  if (previous) {
+    renderTasks.delete(canvas);
+    previous.cancel();
   }
   const key = pageKey(url, pageNumber);
-  let task: { promise: Promise<void>; cancel: () => void } | null = null;
-  const wasConnected = canvas.isConnected;
+  activeRenders.set(key, (activeRenders.get(key) ?? 0) + 1);
   try {
-    activeRenders.set(key, (activeRenders.get(key) ?? 0) + 1);
-    task = page.render({ canvas: buffer, viewport });
-    renderTasks.set(canvas, task);
-    await task.promise;
-    // A newer render owns the canvas, or the page scrolled away: drop it.
-    // An offscreen canvas (snapshot export) was never connected and is valid.
-    if ((wasConnected && !canvas.isConnected) || renderTasks.get(canvas) !== task) return;
-    // Resize and blit in one synchronous step, so the old bitmap never disappears.
-    canvas.width = width;
-    canvas.height = height;
-    canvas.getContext("2d")?.drawImage(buffer, 0, 0);
-  } catch {
-    // A cancelled render is expected while zooming or switching pages.
+    const page = await getCachedPdfPage(url, pageNumber);
+    if (isCancelled() || (wasConnected && !canvas.isConnected)) return false;
+    const base = page.getViewport({ scale: 1 });
+    // 0.75 is deliberate: low zoom reuses a smaller raster instead of flooring at 1x.
+    let pixelRatio = Math.max(0.75, Math.min(4, quality));
+    // A huge page at high zoom would allocate a canvas the browser refuses.
+    const limit = Math.min(
+      MAX_CANVAS_SIDE / (cssWidthPx * pixelRatio),
+      MAX_CANVAS_SIDE / (cssHeightPx * pixelRatio),
+      Math.sqrt(MAX_CANVAS_PIXELS / (cssWidthPx * cssHeightPx * pixelRatio * pixelRatio)),
+    );
+    if (limit < 1) pixelRatio *= limit;
+    const width = Math.max(1, Math.round(cssWidthPx * pixelRatio));
+    const height = Math.max(1, Math.round(cssHeightPx * pixelRatio));
+    const viewport = page.getViewport({ scale: width / base.width });
+    // A zero backing store marks an unpainted canvas: paint it directly instead
+    // of allocating a full offscreen buffer just to blit it over.
+    if (canvas.width === 0 || canvas.height === 0) {
+      return await renderDirect(page, canvas, viewport, width, height, isCancelled, wasConnected);
+    }
+    return await renderIntoScratch(page, canvas, viewport, width, height, isCancelled);
   } finally {
-    if (task && renderTasks.get(canvas) === task) renderTasks.delete(canvas);
     const active = (activeRenders.get(key) ?? 1) - 1;
     if (active > 0) activeRenders.set(key, active);
     else {
       activeRenders.delete(key);
       finishPendingCleanup(key);
     }
-    // Free the backing store even when the render was cancelled.
-    buffer.width = 0;
-    buffer.height = 0;
   }
+}
+
+async function renderDirect(
+  page: PdfPage,
+  canvas: HTMLCanvasElement,
+  viewport: ReturnType<PdfPage["getViewport"]>,
+  width: number,
+  height: number,
+  isCancelled: () => boolean,
+  wasConnected: boolean,
+): Promise<boolean> {
+  canvas.width = width;
+  canvas.height = height;
+  if (!canvas.getContext("2d", { alpha: false })) {
+    zeroCanvas(canvas);
+    return false;
+  }
+  let task: { promise: Promise<void>; cancel: () => void } | null = null;
+  try {
+    task = page.render({ canvas, viewport });
+    renderTasks.set(canvas, task);
+    await task.promise;
+    // A newer render owns the canvas, or the page scrolled away: drop it.
+    // An offscreen canvas (snapshot export) was never connected and is valid.
+    if (isCancelled() || (wasConnected && !canvas.isConnected) || renderTasks.get(canvas) !== task) {
+      if (!renderTasks.get(canvas) || renderTasks.get(canvas) === task) zeroCanvas(canvas);
+      return false;
+    }
+    return true;
+  } catch {
+    // A cancelled render is expected while zooming or switching pages.
+    if (!renderTasks.get(canvas) || renderTasks.get(canvas) === task) zeroCanvas(canvas);
+    return false;
+  } finally {
+    if (task && renderTasks.get(canvas) === task) renderTasks.delete(canvas);
+  }
+}
+
+async function renderIntoScratch(
+  page: PdfPage,
+  canvas: HTMLCanvasElement,
+  viewport: ReturnType<PdfPage["getViewport"]>,
+  width: number,
+  height: number,
+  isCancelled: () => boolean,
+): Promise<boolean> {
+  return withScratch(async (scratch) => {
+    scratch.width = width;
+    scratch.height = height;
+    if (!scratch.getContext("2d", { alpha: false })) {
+      zeroCanvas(scratch);
+      return false;
+    }
+    let task: { promise: Promise<void>; cancel: () => void } | null = null;
+    try {
+      task = page.render({ canvas: scratch, viewport });
+      renderTasks.set(canvas, task);
+      await task.promise;
+      if (isCancelled() || renderTasks.get(canvas) !== task) return false;
+      // Resize and blit in one synchronous step, so the old bitmap never disappears.
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext("2d", { alpha: false })?.drawImage(scratch, 0, 0);
+      return true;
+    } catch {
+      // A cancelled re-render keeps the previously painted bitmap.
+      return false;
+    } finally {
+      if (task && renderTasks.get(canvas) === task) renderTasks.delete(canvas);
+      // Free the backing store even when the render was cancelled.
+      zeroCanvas(scratch);
+    }
+  });
 }
 
 export type PersistenceMode = "editable" | "flattened";
@@ -403,6 +615,8 @@ export interface PdfExportInput {
   mode: PersistenceMode;
   /** Outline entries kept in the sidecar so a reopened tab has its bookmarks back. */
   bookmarks?: PdfBookmark[];
+  /** True when sourceBytes is ephemeral and may be transferred, not copied. */
+  transferSource?: boolean;
 }
 
 export interface SerializedPage {
@@ -464,21 +678,55 @@ export function decodeSidecar(value: string): SerializedDocument | null {
 function containsAscii(bytes: Uint8Array, text: string): boolean {
   const needle = new TextEncoder().encode(text);
   const limit = bytes.length - needle.length;
-  outer: for (let index = 0; index <= limit; index += 1) {
-    for (let offset = 0; offset < needle.length; offset += 1) {
-      if (bytes[index + offset] !== needle[offset]) continue outer;
-    }
-    return true;
+  let index = bytes.indexOf(needle[0]);
+  while (index >= 0 && index <= limit) {
+    let offset = 1;
+    while (offset < needle.length && bytes[index + offset] === needle[offset]) offset += 1;
+    if (offset === needle.length) return true;
+    index = bytes.indexOf(needle[0], index + 1);
   }
   return false;
+}
+
+function readSidecar(doc: PDFDocument): SerializedDocument | null {
+  const value = doc.catalog.lookup(PDFName.of(SIDECAR_KEY));
+  return value instanceof PDFString ? decodeSidecar(value.decodeText()) : null;
 }
 
 /** Async sidecar reader used by the import path and tests. */
 export async function loadSidecar(bytes: Uint8Array): Promise<SerializedDocument | null> {
   if (!containsAscii(bytes, SIDECAR_KEY)) return null;
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
-  const value = doc.catalog.lookup(PDFName.of(SIDECAR_KEY));
-  return value instanceof PDFString ? decodeSidecar(value.decodeText()) : null;
+  return readSidecar(doc);
+}
+
+/** Loads a saved PDF once, returning its sidecar and the bytes with baked ink removed. */
+export async function loadAndStripSidecarCore(
+  bytes: Uint8Array,
+): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
+  if (!containsAscii(bytes, SIDECAR_KEY)) return { sidecar: null, bytes };
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+  const sidecar = readSidecar(pdf);
+  if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
+  return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
+}
+
+/**
+ * Opens a saved PDF: the parse and ink strip run in the worker when possible,
+ * with the same core on the main thread as the fallback. Files without the
+ * sidecar marker (almost all third-party PDFs) never leave this thread.
+ */
+export async function loadAndStripSidecar(
+  bytes: Uint8Array,
+): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
+  if (!containsAscii(bytes, SIDECAR_KEY)) return { sidecar: null, bytes };
+  if (typeof Worker === "undefined") return loadAndStripSidecarCore(bytes);
+  try {
+    const client = await import("./pdfWorkerClient");
+    return await client.stripInWorker(bytes);
+  } catch {
+    return loadAndStripSidecarCore(bytes);
+  }
 }
 
 function hexToRgb(hex: string) {
@@ -536,6 +784,10 @@ interface DrawContext {
   fonts: Map<StandardFonts, Promise<PDFFont>>;
   images: Map<string, Promise<PDFImage | null>>;
   formulas: Map<string, Promise<PDFImage | null>>;
+  /** Present when running from precomputed assets (worker or its fallback). */
+  assets?: ExportAssets;
+  /** Precomputed raster for this annotation's non-WinAnsi text. */
+  textRaster?: Uint8Array;
 }
 
 /** One shared `/Multiply` graphics state per exported document. */
@@ -614,17 +866,32 @@ function rotatedLowerLeft(
 }
 
 /** An annotation keeps no copy when its library stamp still resolves. */
-function stampImageUrl(annotation: Extract<Annotation, { type: "stamp" }>): string | undefined {
-  return annotation.imageUrl || resolveStamp(annotation.stampId)?.imageUrl;
+async function stampImageUrl(
+  annotation: Extract<Annotation, { type: "stamp" }>,
+  assets?: ExportAssets,
+): Promise<string | undefined> {
+  if (annotation.imageUrl) return annotation.imageUrl;
+  if (assets) return assets.stampUrls[annotation.stampId];
+  const { resolveStamp } = await import("./customStamps");
+  return resolveStamp(annotation.stampId)?.imageUrl;
 }
 
-async function embedStampImage(pdf: PDFDocument, imageUrl: string): Promise<PDFImage | null> {
+async function embedStampImage(pdf: PDFDocument, imageUrl: string, assets?: ExportAssets): Promise<PDFImage | null> {
   // Only self-produced stamps may be fetched; anything else is ignored.
   if (!STAMP_URL_PREFIXES.some((prefix) => imageUrl.startsWith(prefix))) return null;
   const embed = async (bytes: Uint8Array): Promise<PDFImage | null> => {
     const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
     return isJpeg ? pdf.embedJpg(bytes) : pdf.embedPng(bytes);
   };
+  if (assets) {
+    const bytes = assets.stampBytes[imageUrl];
+    if (!bytes) return null;
+    try {
+      return await embed(bytes);
+    } catch {
+      return null;
+    }
+  }
   try {
     if (imageUrl.startsWith("data:")) {
       const comma = imageUrl.indexOf(",");
@@ -681,7 +948,7 @@ async function drawAnnotation(context: DrawContext, annotation: Annotation): Pro
       return;
     }
     case "stamp": {
-      const url = stampImageUrl(annotation);
+      const url = await stampImageUrl(annotation, context.assets);
       const image = url ? await context.images.get(url) : null;
       if (!image) return;
       const width = annotation.widthMm * PT_PER_MM;
@@ -769,18 +1036,6 @@ function drawBoxFill(
   });
 }
 
-const WINANSI_EXTRA = new Set("€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ");
-
-/** pdf-lib's standard fonts only encode WinAnsi; anything else needs a raster. */
-export function isWinAnsiText(text: string): boolean {
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff) || WINANSI_EXTRA.has(char)) continue;
-    return false;
-  }
-  return true;
-}
-
 async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Promise<void> {
   const { page, heightMm } = context;
   const box: BoxFrame = {
@@ -819,10 +1074,18 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
   const layout = layoutText(annotation);
   if (layout.lines.some((line) => line.text && !isWinAnsiText(line.text))) {
     // Persian, CJK, Cyrillic and emoji cannot be written with a standard font.
-    const raster = await rasterizeTextAnnotation(annotation);
-    if (!raster) return;
+    let rasterBytes: Uint8Array | null = null;
+    if (context.assets) {
+      rasterBytes = context.textRaster ?? null;
+    } else {
+      const { rasterizeTextAnnotation } = await import("./raster");
+      const raster = await rasterizeTextAnnotation(annotation);
+      const comma = raster?.dataUrl.indexOf(",") ?? -1;
+      if (raster && comma >= 0) rasterBytes = base64ToBytes(raster.dataUrl.slice(comma + 1));
+    }
+    if (!rasterBytes) return;
     try {
-      const image = await context.pdf.embedPng(raster.dataUrl);
+      const image = await context.pdf.embedPng(rasterBytes);
       const corner = rotatedLowerLeft(
         { xMm: annotation.xMm, yMm: annotation.yMm, widthMm: annotation.widthMm, heightMm: annotation.heightMm },
         annotation.rotation,
@@ -884,16 +1147,24 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
 }
 
 async function formulaImage(context: DrawContext, annotation: FormulaAnnotation): Promise<PDFImage | null> {
-  const key = `${annotation.latex}::${annotation.fontSizePt}::${annotation.color}::${Math.round(annotation.widthMm * 10)}x${Math.round(annotation.heightMm * 10)}`;
+  const key = formulaAssetKey(annotation);
   let pending = context.formulas.get(key);
   if (!pending) {
-    const widthPx = Math.max(48, Math.ceil(annotation.widthMm * 8));
-    const heightPx = Math.max(24, Math.ceil(annotation.heightMm * 8));
-    const fontSizePx = Math.max(8, annotation.fontSizePt * PT_TO_MM * 8);
-    pending = latexToPng(annotation.latex, fontSizePx, widthPx, heightPx, annotation.color).then((raster) =>
-      raster ? context.pdf.embedPng(raster.dataUrl) : null,
-    );
-    pending = pending.catch(() => null);
+    if (context.assets) {
+      const bytes = context.assets.formulaBytes[key];
+      pending = bytes ? context.pdf.embedPng(bytes).catch(() => null) : Promise.resolve(null);
+    } else {
+      const widthPx = Math.max(48, Math.ceil(annotation.widthMm * 8));
+      const heightPx = Math.max(24, Math.ceil(annotation.heightMm * 8));
+      const fontSizePx = Math.max(8, annotation.fontSizePt * PT_TO_MM * 8);
+      pending = import("./formulaRaster")
+        .then(({ latexToPng }) =>
+          latexToPng(annotation.latex, fontSizePx, widthPx, heightPx, annotation.color).then((raster) =>
+            raster ? context.pdf.embedPng(raster.dataUrl) : null,
+          ),
+        )
+        .catch(() => null);
+    }
     context.formulas.set(key, pending);
   }
   return pending;
@@ -1268,6 +1539,11 @@ export async function stripBakedInkStreams(
 ): Promise<Uint8Array> {
   if (!sidecar?.bakedInkStream) return bytes;
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+  return stripBakedInkInPlace(pdf, sidecar) ? pdf.save({ useObjectStreams: false }) : bytes;
+}
+
+function stripBakedInkInPlace(pdf: PDFDocument, sidecar: SerializedDocument | null): boolean {
+  if (!sidecar?.bakedInkStream) return false;
   let changed = false;
   const setContents = (page: PDFPage, entries: PDFObject[]) => {
     if (entries.length === 0) {
@@ -1288,22 +1564,28 @@ export async function stripBakedInkStreams(
   pdf.getPages().forEach((page, index) => {
     const saved = sidecar.pages[index];
     if (!saved || saved.sourceKind !== "pdf") return;
+    // A page with nothing baked was never touched by the exporter; do not
+    // decompress its (possibly huge) original content streams.
+    if (!saved.annotations.length && !saved.addedRotation && !saved.appliedCropBox) return;
     let keep = contentStreamEntries(page);
-    if (keep.length > 0) {
-      const withoutInk = keep.filter((entry) => !isInkStream(pdf, entry));
-      if (withoutInk.length !== keep.length) {
-        // Never blank a page that had original content: if every stream carried
-        // the marker, something is wrong with the file, so leave it alone.
-        if (withoutInk.length > 0 || (saved.cleanStreamCount ?? 0) === 0) {
-          keep = withoutInk;
-          changed = true;
-          setContents(page, keep);
-        }
+    // Ink streams are appended last. Walk from the end and stop at the first
+    // original stream, so original vector content is never decompressed.
+    let inkAt = keep.length;
+    while (inkAt > 0 && isInkStream(pdf, keep[inkAt - 1])) inkAt -= 1;
+    if (inkAt < keep.length) {
+      const withoutInk = keep.slice(0, inkAt);
+      // Never blank a page that had original content: if every stream carried
+      // the marker, something is wrong with the file, so leave it alone.
+      if (withoutInk.length > 0 || (saved.cleanStreamCount ?? 0) === 0) {
+        keep = withoutInk;
+        changed = true;
+        setContents(page, keep);
       }
     }
 
     // pdf-lib wraps a copied page in `q`/`Q` streams before appending ink.
     // Remove that wrapper as well, or every save/reopen cycle nests another pair.
+    // Run this after the ink removal so the last remaining stream is the Q.
     while (keep.length >= 3) {
       const first = trimmedContent(keep[0]);
       const last = trimmedContent(keep[keep.length - 1]);
@@ -1329,7 +1611,7 @@ export async function stripBakedInkStreams(
       changed = true;
     }
   });
-  return changed ? pdf.save({ useObjectStreams: false }) : bytes;
+  return changed;
 }
 
 /** Writes a real outline tree so viewers list the bookmarks, not only the sidecar. */
@@ -1379,19 +1661,119 @@ function writeOutlines(pdf: PDFDocument, bookmarks: PdfBookmark[] | undefined): 
 }
 
 /**
- * Rebuilds the page tree from scratch: source pages are copied one by one in
- * tab order, paper pages are drawn fresh, then rotation and crop are applied.
- * Reordering, duplicating or deleting pages therefore survives an export
- * instead of silently keeping the source document's page order. Editable mode
- * bakes annotations into one marked ink stream per source page (so other
- * viewers show them) and records how to strip that stream on reopen.
+ * Applies tab-side settings and annotations to one output page and records
+ * what a reopen needs in order to undo them.
  */
-export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
+async function applyExportPage(
+  pdf: PDFDocument,
+  page: PDFPage,
+  pageInput: PdfExportPage,
+  pageIndex: number,
+  fromPdf: boolean,
+  flatten: boolean,
+  fonts: Map<StandardFonts, Promise<PDFFont>>,
+  images: Map<string, Promise<PDFImage | null>>,
+  formulas: Map<string, Promise<PDFImage | null>>,
+  assets?: ExportAssets,
+): Promise<PageTrace> {
+  let addedRotation: number | undefined;
+  let appliedCropBox = false;
+  let sourceCropBox: [number, number, number, number] | undefined;
+  if (pageInput.rotation) {
+    page.setRotation(degrees((page.getRotation().angle + pageInput.rotation) % 360));
+    addedRotation = pageInput.rotation;
+  }
+
+  if (pageInput.cropBox) {
+    // Remember the copied page's own crop before ours replaces it, so a
+    // reopen can restore the untouched source page.
+    if (fromPdf) {
+      const existing = page.node.has(PDFName.of("CropBox")) ? page.node.CropBox() : undefined;
+      if (existing) {
+        const rect = existing.asRectangle();
+        sourceCropBox = [rect.x, rect.y, rect.width, rect.height];
+      }
+      appliedCropBox = true;
+    }
+    const crop = pageInput.cropBox;
+    page.setCropBox(
+      crop.xMm * PT_PER_MM,
+      (pageInput.heightMm - crop.yMm - crop.heightMm) * PT_PER_MM,
+      crop.widthMm * PT_PER_MM,
+      crop.heightMm * PT_PER_MM,
+    );
+  }
+
+  const cleanStreamCount = fromPdf ? contentStreamCount(page) : undefined;
+  for (let annotationIndex = 0; annotationIndex < pageInput.annotations.length; annotationIndex += 1) {
+    try {
+      await drawAnnotation(
+        {
+          pdf,
+          page,
+          widthMm: pageInput.widthMm,
+          heightMm: pageInput.heightMm,
+          fonts,
+          images,
+          formulas,
+          assets,
+          textRaster: assets?.textBytes[textAssetKey(pageIndex, annotationIndex)],
+        },
+        pageInput.annotations[annotationIndex],
+      );
+    } catch {
+      // One unencodable annotation must never abort the whole save or print.
+    }
+  }
+  // Editable pages bake their ink for other viewers, inside a stream a reopen strips.
+  if (!flatten && fromPdf && pageInput.annotations.length > 0) {
+    markInkStream(pdf, page, cleanStreamCount ?? 0);
+  }
+  return {
+    sourceKind: fromPdf ? "pdf" : "paper",
+    ...(cleanStreamCount !== undefined ? { cleanStreamCount } : {}),
+    ...(addedRotation ? { addedRotation } : {}),
+    ...(appliedCropBox
+      ? { appliedCropBox: true, ...(sourceCropBox ? { sourceCropBox } : {}) }
+      : {}),
+  };
+}
+
+/**
+ * Duplicate pages from one `copyPages` call share indirect `/Contents`
+ * arrays. Give each occurrence its own array before any ink is drawn, or the
+ * baked annotations of one copy would appear on the other.
+ */
+function detachPageContents(pdf: PDFDocument, page: PDFPage): void {
+  const entries = contentStreamEntries(page);
+  if (entries.length === 0) return;
+  const array = PDFArray.withContext(pdf.context);
+  for (const entry of entries) array.push(entry);
+  page.node.set(PDFName.of("Contents"), array);
+}
+
+function savePdfChecked(pdf: PDFDocument): Promise<Uint8Array> {
+  // Object streams would hide the sidecar key from the cheap byte scan on import.
+  return pdf.save({ useObjectStreams: false }).then((outBytes) => {
+    const header =
+      outBytes[0] === 0x25 && outBytes[1] === 0x50 && outBytes[2] === 0x44 && outBytes[3] === 0x46 && outBytes[4] === 0x2d;
+    if (outBytes.length <= 100 || !header) throw new Error("Export produced an empty or invalid PDF");
+    return outBytes;
+  });
+}
+
+/**
+ * Exports a tab. When the page order still matches the source PDF exactly the
+ * source document is mutated in place: no copy of a 600-page document is made.
+ * Reordering, duplicating, deleting or paper pages rebuild the page tree with
+ * a single batched `copyPages`. Editable mode bakes annotations into one
+ * marked ink stream per source page (so other viewers show them) and records
+ * how to strip that stream on reopen.
+ */
+export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets): Promise<Uint8Array> {
   // A tab with no pages would otherwise produce a valid, blank PDF.
   if (input.pages.length === 0) throw new Error("Nothing to export: the document has no pages");
-  const pdf = await PDFDocument.create();
-  pdf.setTitle(input.title);
-  pdf.setProducer("PDF Master");
+  const flatten = input.mode === "flattened";
 
   const needsSource = input.pages.some((page) => page.pdfPageIndex !== undefined);
   let source: PDFDocument | null = null;
@@ -1404,13 +1786,21 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
     }
   }
 
-  const flatten = input.mode === "flattened";
+  const inPlace =
+    source !== null &&
+    input.pages.length === source.getPageCount() &&
+    input.pages.every((page, index) => page.pdfPageIndex === index + 1);
+
+  const pdf = inPlace ? source! : await PDFDocument.create();
+  pdf.setTitle(input.title);
+  pdf.setProducer("PDF Master");
+
   const images = new Map<string, Promise<PDFImage | null>>();
   for (const pageInput of input.pages) {
     for (const annotation of pageInput.annotations) {
       if (annotation.type !== "stamp") continue;
-      const url = stampImageUrl(annotation);
-      if (url && !images.has(url)) images.set(url, embedStampImage(pdf, url));
+      const url = await stampImageUrl(annotation, assets);
+      if (url && !images.has(url)) images.set(url, embedStampImage(pdf, url, assets));
     }
   }
 
@@ -1418,74 +1808,51 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
   const formulas = new Map<string, Promise<PDFImage | null>>();
   const traces: PageTrace[] = [];
 
-  for (const pageInput of input.pages) {
-    const sourceIndex = pageInput.pdfPageIndex;
-    let page: PDFPage;
-    let fromPdf = false;
-    let addedRotation: number | undefined;
-    let appliedCropBox = false;
-    let sourceCropBox: [number, number, number, number] | undefined;
-    if (sourceIndex !== undefined) {
+  if (inPlace) {
+    const pages = pdf.getPages();
+    for (let index = 0; index < input.pages.length; index += 1) {
+      traces.push(
+        await applyExportPage(pdf, pages[index], input.pages[index], index, true, flatten, fonts, images, formulas, assets),
+      );
+    }
+    // The fast path keeps the source catalog; drop stale outlines a rebuild would not have.
+    if (!input.bookmarks?.length) {
+      pdf.catalog.delete(PDFName.of("Outlines"));
+      pdf.catalog.delete(PDFName.of("PageMode"));
+    }
+  } else {
+    const sourceIndices: number[] = [];
+    for (const pageInput of input.pages) {
+      const sourceIndex = pageInput.pdfPageIndex;
+      if (sourceIndex === undefined) continue;
       if (!source || sourceIndex < 1 || sourceIndex > source.getPageCount()) {
         throw new Error("Source PDF bytes are unavailable or unreadable");
       }
-      const [copy] = await pdf.copyPages(source, [sourceIndex - 1]);
-      page = pdf.addPage(copy);
-      if (pageInput.rotation) {
-        page.setRotation(degrees((page.getRotation().angle + pageInput.rotation) % 360));
-        addedRotation = pageInput.rotation;
-      }
-      fromPdf = true;
-    } else {
-      page = pdf.addPage([pageInput.widthMm * PT_PER_MM, pageInput.heightMm * PT_PER_MM]);
-      if (pageInput.rotation) page.setRotation(degrees(pageInput.rotation));
-      const template = paperById.get(pageInput.templateId);
-      if (template) drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm);
+      sourceIndices.push(sourceIndex - 1);
+    }
+    // One copier pass: shared fonts, images and original streams are copied once.
+    const copies = sourceIndices.length > 0 ? await pdf.copyPages(source!, sourceIndices) : [];
+    const occurrences = new Map<number, number>();
+    for (const index of sourceIndices) occurrences.set(index, (occurrences.get(index) ?? 0) + 1);
+    let copyIndex = 0;
+    for (const pageInput of input.pages) {
+      if (pageInput.pdfPageIndex === undefined) continue;
+      const copy = copies[copyIndex++];
+      if ((occurrences.get(pageInput.pdfPageIndex - 1) ?? 0) > 1) detachPageContents(pdf, copy);
     }
 
-    if (pageInput.cropBox) {
-      // Remember the copied page's own crop before ours replaces it, so a
-      // reopen can restore the untouched source page.
-      if (fromPdf) {
-        const existing = page.node.has(PDFName.of("CropBox")) ? page.node.CropBox() : undefined;
-        if (existing) {
-          const rect = existing.asRectangle();
-          sourceCropBox = [rect.x, rect.y, rect.width, rect.height];
-        }
-        appliedCropBox = true;
+    copyIndex = 0;
+    for (let index = 0; index < input.pages.length; index += 1) {
+      const pageInput = input.pages[index];
+      if (pageInput.pdfPageIndex !== undefined) {
+        const page = pdf.addPage(copies[copyIndex++]);
+        traces.push(await applyExportPage(pdf, page, pageInput, index, true, flatten, fonts, images, formulas, assets));
+      } else {
+        const page = pdf.addPage([pageInput.widthMm * PT_PER_MM, pageInput.heightMm * PT_PER_MM]);
+        const template = paperById.get(pageInput.templateId);
+        if (template) drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm);
+        traces.push(await applyExportPage(pdf, page, pageInput, index, false, flatten, fonts, images, formulas, assets));
       }
-      const crop = pageInput.cropBox;
-      page.setCropBox(
-        crop.xMm * PT_PER_MM,
-        (pageInput.heightMm - crop.yMm - crop.heightMm) * PT_PER_MM,
-        crop.widthMm * PT_PER_MM,
-        crop.heightMm * PT_PER_MM,
-      );
-    }
-
-    const cleanStreamCount = fromPdf ? contentStreamCount(page) : undefined;
-    traces.push({
-      sourceKind: fromPdf ? "pdf" : "paper",
-      ...(cleanStreamCount !== undefined ? { cleanStreamCount } : {}),
-      ...(addedRotation ? { addedRotation } : {}),
-      ...(appliedCropBox
-        ? { appliedCropBox: true, ...(sourceCropBox ? { sourceCropBox } : {}) }
-        : {}),
-    });
-
-    for (const annotation of pageInput.annotations) {
-      try {
-        await drawAnnotation(
-          { pdf, page, widthMm: pageInput.widthMm, heightMm: pageInput.heightMm, fonts, images, formulas },
-          annotation,
-        );
-      } catch {
-        // One unencodable annotation must never abort the whole save or print.
-      }
-    }
-    // Editable pages bake their ink for other viewers, inside a stream a reopen strips.
-    if (!flatten && fromPdf && pageInput.annotations.length > 0) {
-      markInkStream(pdf, page, cleanStreamCount ?? 0);
     }
   }
 
@@ -1494,12 +1861,34 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
     pdf.catalog.set(PDFName.of(SIDECAR_KEY), PDFString.of(encodeSidecar(serializedFromInput(input, traces))));
   }
 
-  // Object streams would hide the sidecar key from the cheap byte scan on import.
-  const outBytes = await pdf.save({ useObjectStreams: false });
-  const header =
-    outBytes[0] === 0x25 && outBytes[1] === 0x50 && outBytes[2] === 0x44 && outBytes[3] === 0x46 && outBytes[4] === 0x2d;
-  if (outBytes.length <= 100 || !header) throw new Error("Export produced an empty or invalid PDF");
-  return outBytes;
+  return savePdfChecked(pdf);
+}
+
+/**
+ * Public export: precomputes DOM-only assets on the main thread and runs the
+ * pdf-lib work in a module worker when the platform has one. Tests and jsdom
+ * fall back to the same core on the main thread.
+ */
+export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
+  if (typeof Worker === "undefined") return exportPdfCore(input);
+  let assets: Awaited<ReturnType<typeof import("./pdfAssets").prepareExportAssets>>;
+  let client: typeof import("./pdfWorkerClient");
+  try {
+    const [pdfAssets, pdfClient] = await Promise.all([import("./pdfAssets"), import("./pdfWorkerClient")]);
+    assets = await pdfAssets.prepareExportAssets(input);
+    client = pdfClient;
+  } catch {
+    // Worker or asset preparation failed before any transfer; the core path still works.
+    return exportPdfCore(input);
+  }
+  try {
+    return await client.exportInWorker(input, assets);
+  } catch (error) {
+    // A transferred source belongs to the worker now; only retry when the job
+    // never left this thread (for example a worker that could not start).
+    if (input.transferSource && !(error instanceof client.WorkerJobError && !error.transferred)) throw error;
+    return exportPdfCore(input);
+  }
 }
 
 /** Merges PDFs page by page into one flat document, in the order given. */
@@ -1520,17 +1909,18 @@ export async function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode
   // A streaming native tab has no bytes; read them only for this export, then
   // let the caller release them. A sidecar file is cleaned before pdf-lib sees it.
   let sourceBytes = tab.pdf?.bytes;
+  let transferSource = false;
   if (!sourceBytes && tab.pdf?.native && tab.fileId) {
     sourceBytes = await nativeReadFile(tab.fileId);
-    const sidecar = await loadSidecar(sourceBytes).catch(() => null);
-    if (sidecar?.bakedInkStream) {
-      sourceBytes = await stripBakedInkStreams(sourceBytes, sidecar).catch(() => sourceBytes);
-    }
+    sourceBytes = (await loadAndStripSidecar(sourceBytes).catch(() => null))?.bytes ?? sourceBytes;
+    // Freshly read for this export only, so the worker may take ownership.
+    transferSource = true;
   }
   return {
     title: tab.title,
     mode,
     sourceBytes,
+    ...(transferSource ? { transferSource } : {}),
     bookmarks: tab.pdf?.bookmarks,
     pages: tab.pages.map((page) => {
       const size = pageSizeMm(tab, page);
