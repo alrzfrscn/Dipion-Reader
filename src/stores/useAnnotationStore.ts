@@ -43,17 +43,47 @@ interface ActiveContext {
   pages: DocumentPage[];
 }
 
-function activeContext(): ActiveContext | null {
-  const state = useDocStore.getState();
-  const tab = state.tabs.find((item) => item.id === state.activeId);
-  const pageIndex = state.page - 1;
+function contextAt(tabId: string, pageIndex: number): ActiveContext | null {
+  const tab = useDocStore.getState().tabs.find((item) => item.id === tabId);
   const page = tab?.pages[pageIndex];
   if (!tab || !page) return null;
-  return { tabId: tab.id, pageIndex, page, pages: tab.pages };
+  return { tabId, pageIndex, page, pages: tab.pages };
+}
+
+function activeContext(): ActiveContext | null {
+  const state = useDocStore.getState();
+  return contextAt(state.activeId, state.page - 1);
 }
 
 function replacePage(ctx: ActiveContext, page: DocumentPage): DocumentPage[] {
   return ctx.pages.map((item, index) => (index === ctx.pageIndex ? page : item));
+}
+
+function addAnnotation(ctx: ActiveContext, annotation: Annotation): void {
+  withHistory(ctx);
+  const pages = replacePage(ctx, { ...ctx.page, annotations: [...ctx.page.annotations, annotation] });
+  useDocStore.getState().setPages(ctx.tabId, pages);
+}
+
+function updateAnnotations(
+  ctx: ActiveContext,
+  ids: string[],
+  patch: AnnotationPatch,
+  recordHistory: boolean,
+): void {
+  const wanted = new Set(ids);
+  const canEdit = (annotation: Annotation) =>
+    wanted.has(annotation.id) &&
+    (!annotation.locked || patch.locked !== undefined || patch.hidden !== undefined);
+  if (!ctx.page.annotations.some(canEdit)) return;
+  if (recordHistory) withHistory(ctx);
+  const annotations = ctx.page.annotations.map((annotation) => {
+    if (!wanted.has(annotation.id)) return annotation;
+    // A locked annotation only accepts an explicit unlock or a visibility change.
+    if (annotation.locked && patch.locked === undefined && patch.hidden === undefined) return annotation;
+    return { ...annotation, ...patch } as Annotation;
+  });
+  useDocStore.getState().setPages(ctx.tabId, replacePage(ctx, { ...ctx.page, annotations }));
 }
 
 interface AnnotationState {
@@ -63,8 +93,12 @@ interface AnnotationState {
   toggle: (id: string) => void;
   clearSelection: () => void;
   add: (annotation: Annotation) => void;
+  /** Adds to an explicit tab/page, even when it is no longer the active one. */
+  addAt: (tabId: string, pageIndex: number, annotation: Annotation) => void;
   addMany: (annotations: Annotation[]) => void;
   update: (ids: string[], patch: AnnotationPatch, recordHistory?: boolean) => void;
+  /** Updates an explicit tab/page; no-ops if it was closed while the editor was open. */
+  updateAt: (tabId: string, pageIndex: number, ids: string[], patch: AnnotationPatch, recordHistory?: boolean) => void;
   transform: (fn: (annotation: Annotation) => Annotation) => void;
   mutate: (fn: (annotations: Annotation[]) => Annotation[], history?: boolean) => void;
   remove: (ids: string[]) => void;
@@ -110,10 +144,13 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
   add: (annotation) => {
     const ctx = activeContext();
     if (!ctx) return;
-    withHistory(ctx);
-    const pages = replacePage(ctx, { ...ctx.page, annotations: [...ctx.page.annotations, annotation] });
-    useDocStore.getState().setPages(ctx.tabId, pages);
+    addAnnotation(ctx, annotation);
     set({ selection: [annotation.id] });
+  },
+  addAt: (tabId, pageIndex, annotation) => {
+    const ctx = contextAt(tabId, pageIndex);
+    if (!ctx) return;
+    addAnnotation(ctx, annotation);
   },
   addMany: (annotations) => {
     if (annotations.length === 0) return;
@@ -129,19 +166,12 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
   update: (ids, patch, recordHistory = true) => {
     const ctx = activeContext();
     if (!ctx) return;
-    const wanted = new Set(ids);
-    const canEdit = (annotation: Annotation) =>
-      wanted.has(annotation.id) &&
-      (!annotation.locked || patch.locked !== undefined || patch.hidden !== undefined);
-    if (!ctx.page.annotations.some(canEdit)) return;
-    if (recordHistory) withHistory(ctx);
-    const annotations = ctx.page.annotations.map((annotation) => {
-      if (!wanted.has(annotation.id)) return annotation;
-      // A locked annotation only accepts an explicit unlock or a visibility change.
-      if (annotation.locked && patch.locked === undefined && patch.hidden === undefined) return annotation;
-      return { ...annotation, ...patch } as Annotation;
-    });
-    useDocStore.getState().setPages(ctx.tabId, replacePage(ctx, { ...ctx.page, annotations }));
+    updateAnnotations(ctx, ids, patch, recordHistory);
+  },
+  updateAt: (tabId, pageIndex, ids, patch, recordHistory = true) => {
+    const ctx = contextAt(tabId, pageIndex);
+    if (!ctx) return;
+    updateAnnotations(ctx, ids, patch, recordHistory);
   },
 
   transform: (fn) => {

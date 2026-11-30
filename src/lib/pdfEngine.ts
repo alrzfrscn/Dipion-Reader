@@ -32,6 +32,7 @@ import { formulaAssetKey, textAssetKey } from "./exportAssetKeys";
 import { STAMP_URL_PREFIXES } from "./stampUrls";
 import type { ExportAssets } from "./pdfAssets";
 import { base64ToBytes, bytesToBase64 } from "./base64";
+import { sanitizeAnnotation } from "./annotationSanitize";
 import { nativeReadFile } from "./nativeFiles";
 import { createRenderQueue } from "./renderQueue";
 import { normalizeSearchText } from "./searchText";
@@ -812,13 +813,13 @@ export function decodeSidecar(value: string): SerializedDocument | null {
     const json = new TextDecoder().decode(base64ToBytes(value.slice(SIDECAR_PREFIX.length)));
     const parsed = JSON.parse(json) as SerializedDocument;
     if (!((parsed.version === 1 || parsed.version === 2) && Array.isArray(parsed.pages))) return null;
-    // A sidecar may come from an untrusted PDF; stamps may only point at local images.
+    // A sidecar may come from an untrusted PDF: every annotation is validated and
+    // colours are forced to plain hex, and stamps may only point at local images.
     for (const page of parsed.pages) {
-      for (const annotation of page.annotations) {
-        if (annotation.type !== "stamp") continue;
-        const imageUrl = annotation.imageUrl;
-        if (imageUrl && !STAMP_URL_PREFIXES.some((prefix) => imageUrl.startsWith(prefix))) delete annotation.imageUrl;
-      }
+      if (!page || !Array.isArray(page.annotations)) continue;
+      page.annotations = page.annotations
+        .map((annotation) => sanitizeAnnotation(annotation))
+        .filter((annotation): annotation is Annotation => annotation !== null);
     }
     return parsed;
   } catch {

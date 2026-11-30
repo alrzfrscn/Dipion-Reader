@@ -34,7 +34,7 @@ import type { ToolId } from "./lib/types";
 import { isMarkdownTab } from "./lib/types";
 import { useAnnotationStore } from "./stores/useAnnotationStore";
 import { keepsNativeMenu } from "./stores/useContextMenuStore";
-import { useDocStore } from "./stores/useDocStore";
+import { initialTabs, useDocStore } from "./stores/useDocStore";
 import { useToolStore } from "./stores/useToolStore";
 import { useUIStore } from "./stores/useUIStore";
 
@@ -123,7 +123,22 @@ export default function App() {
     void Promise.all([readBootQuery(), loadWorkspace()]).then(async ([query, saved]) => {
       if (cancelled) return;
       const boot = parseBootArgs(query);
-      if (saved) await useDocStore.getState().restore(saved.tabs, saved.activeId);
+      if (saved) {
+        // The user may have opened a file or edited a default tab while the async
+        // restore was loading; never let the restore overwrite that work.
+        const current = useDocStore.getState();
+        const early = current.tabs.filter(
+          (tab) => tab.dirty || !initialTabs.some((base) => base.id === tab.id),
+        );
+        // An early tab wins over its older restored copy with the same id.
+        const earlyIds = new Set(early.map((tab) => tab.id));
+        const keepActive = early.some((tab) => tab.id === current.activeId);
+        const restored = saved.tabs.filter((tab) => !earlyIds.has(tab.id));
+        await useDocStore
+          .getState()
+          .restore([...restored, ...early], keepActive ? current.activeId : saved.activeId);
+        if (keepActive) useDocStore.setState({ page: current.page });
+      }
       // The IndexedDB mirror survives a cleared localStorage; only a newer copy wins.
       void loadMirroredStamps().then((mirrored) => {
         if (!cancelled && mirrored) useCustomStampStore.getState().restoreIfNewer(mirrored);

@@ -98,6 +98,8 @@ function openDb(): Promise<IDBDatabase | null> {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => resolve(null);
+    // Another tab holding an older version open blocks the upgrade; never hang startup.
+    request.onblocked = () => resolve(null);
   });
 }
 
@@ -127,27 +129,32 @@ async function mirror(library: StampLibrary): Promise<StampWriteResult> {
 export async function loadMirroredStamps(): Promise<StampLibrary | null> {
   const db = await openDb();
   if (!db) return null;
-  const library = await new Promise<StampLibrary | null>((resolve) => {
-    const transaction = db.transaction(STORE, "readonly");
-    const request = transaction.objectStore(STORE).getAll();
-    request.onsuccess = () => {
-      const records = request.result as unknown[];
-      const envelope = records.find(
-        (record): record is StampLibrary & { id: string } =>
-          typeof record === "object" && record !== null && Array.isArray((record as StampLibrary).stamps),
-      );
-      if (envelope) {
-        resolve({ updatedAt: envelope.updatedAt ?? EPOCH, stamps: validStamps(envelope.stamps) });
-        return;
-      }
-      // Legacy mirror: one record per stamp, no timestamp.
-      const stamps = validStamps(records);
-      resolve(stamps.length ? { updatedAt: EPOCH, stamps } : null);
-    };
-    request.onerror = () => resolve(null);
-  });
-  db.close();
-  return library;
+  try {
+    return await new Promise<StampLibrary | null>((resolve) => {
+      const transaction = db.transaction(STORE, "readonly");
+      const request = transaction.objectStore(STORE).getAll();
+      request.onsuccess = () => {
+        const records = request.result as unknown[];
+        const envelope = records.find(
+          (record): record is StampLibrary & { id: string } =>
+            typeof record === "object" && record !== null && Array.isArray((record as StampLibrary).stamps),
+        );
+        if (envelope) {
+          resolve({ updatedAt: envelope.updatedAt ?? EPOCH, stamps: validStamps(envelope.stamps) });
+          return;
+        }
+        // Legacy mirror: one record per stamp, no timestamp.
+        const stamps = validStamps(records);
+        resolve(stamps.length ? { updatedAt: EPOCH, stamps } : null);
+      };
+      request.onerror = () => resolve(null);
+    });
+  } catch {
+    // A transaction that cannot open leaves an empty mirror, not a crash loop.
+    return null;
+  } finally {
+    db.close();
+  }
 }
 
 function persist(library: StampLibrary): void {

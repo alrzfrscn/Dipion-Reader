@@ -227,6 +227,28 @@ describe("PDF engine", () => {
     expect(local?.pages[0].annotations[0]).toMatchObject({ imageUrl: PNG });
   });
 
+  it("sanitises an executable colour payload from the sidecar", () => {
+    const payload = '"><img src=x onerror=alert(1)>';
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 0 as const,
+      widthMm: 210,
+      heightMm: 297,
+    };
+    const decoded = decodeSidecar(
+      encodeSidecar({
+        version: 2,
+        title: "XSS",
+        savedAt: new Date().toISOString(),
+        pages: [{ ...page, annotations: [{ ...formula, color: payload }] }],
+      }),
+    );
+    const annotation = decoded?.pages[0].annotations[0];
+    expect(annotation).toMatchObject({ id: "formula-1", color: "#101114" });
+    expect(annotation?.type === "formula" && annotation.color).not.toContain("onerror");
+  });
+
   it("exports a vector PDF with an editable sidecar", async () => {
     const bytes = await exportPdf(input("editable"));
     const pdf = await PDFDocument.load(bytes);

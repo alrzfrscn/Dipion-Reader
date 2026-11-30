@@ -31,7 +31,7 @@ export function newPage(templateId: string, annotations: DocumentPage["annotatio
   return { id: makeId("page"), templateId, rotation: 0, annotations };
 }
 
-const initialTabs: DocumentTab[] = [
+export const initialTabs: DocumentTab[] = [
   {
     id: "doc-a4",
     title: "A4 Blank",

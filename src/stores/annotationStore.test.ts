@@ -73,6 +73,28 @@ describe("annotation store", () => {
     expect(useAnnotationStore.getState().selection).toEqual(["a1"]);
   });
 
+  it("writes an explicit tab/page commit instead of the newly active tab", () => {
+    const first = setup();
+    const second: DocumentTab = { ...first, id: "doc-other", title: "Other", pages: [newPage("paper-000")] };
+    useDocStore.setState({ tabs: [first, second], activeId: second.id, page: 1 });
+    const mark = pen("pen-target", 20);
+    const target = () => useDocStore.getState().tabs.find((tab) => tab.id === first.id)?.pages[0].annotations ?? [];
+    const other = () => useDocStore.getState().tabs.find((tab) => tab.id === second.id)?.pages[0].annotations ?? [];
+
+    useAnnotationStore.getState().addAt(first.id, 0, mark);
+    expect(target().map((annotation) => annotation.id)).toEqual(["pen-target"]);
+    expect(other()).toEqual([]);
+
+    useAnnotationStore.getState().updateAt(first.id, 0, [mark.id], { opacity: 0.4 });
+    expect(target()[0]).toMatchObject({ opacity: 0.4 });
+    expect(other()).toEqual([]);
+
+    // The tab/page was closed while the editor was open: a safe no-op, never a
+    // write to whichever tab is active now.
+    expect(() => useAnnotationStore.getState().updateAt("closed-tab", 0, [mark.id], { opacity: 0.2 })).not.toThrow();
+    expect(() => useAnnotationStore.getState().addAt("closed-tab", 0, pen("late", 30))).not.toThrow();
+  });
+
   it("translates every selected annotation", () => {
     useAnnotationStore.getState().add(shape("a1", 10, 10));
     useAnnotationStore.getState().add(shape("a2", 40, 40));

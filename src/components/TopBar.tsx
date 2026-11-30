@@ -162,6 +162,13 @@ export function TopBar() {
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
   const markdownTab = isMarkdownTab(activeTab);
 
+  // An open canvas text/formula editor commits to its own tab on blur, so blur
+  // it before the switch instead of letting the edit land on the new tab.
+  const activateTab = (id: string) => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setActive(id);
+  };
+
   const [filesOpen, setFilesOpen] = useState(false);
   const [combineOpen, setCombineOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -232,7 +239,7 @@ export function TopBar() {
         icon: Save,
         shortcut: "Ctrl+S",
         onSelect: () => {
-          doc.setActive(tab.id);
+          activateTab(tab.id);
           void (isMarkdownTab(tab) ? saveMarkdownDocument() : saveActiveDocument("editable"));
         },
       },
@@ -240,7 +247,7 @@ export function TopBar() {
         label: "Save As...",
         icon: Save,
         onSelect: () => {
-          doc.setActive(tab.id);
+          activateTab(tab.id);
           void (isMarkdownTab(tab) ? saveMarkdownDocument(true) : saveActiveDocument("editable", true));
         },
       },
@@ -463,7 +470,7 @@ export function TopBar() {
                     type="button"
                     className="max-w-[190px] truncate pl-2.5 pr-1 text-[11.5px] font-medium"
                     style={{ color: selected ? "var(--fg)" : "var(--muted)" }}
-                    onClick={() => setActive(tab.id)}
+                    onClick={() => activateTab(tab.id)}
                     title={tab.dirty ? `${tab.title} (unsaved changes)` : tab.title}
                   >
                     {tab.dirty && (
