@@ -6,6 +6,7 @@ import {
   nativePdfUrl,
   nativeReadFile,
   nativeReleaseFile,
+  nativeSaveIncremental,
   nativeWriteFile,
   pmpdfUrl,
   restoreNativeFile,
@@ -47,6 +48,17 @@ describe("binary file bridge", () => {
 
     expect(invoke).toHaveBeenCalledWith("write_file_atomic", bytes, {
       headers: { "x-file-path": encodeURIComponent("C:\\docs\\A B + 100%.pdf") },
+    });
+  });
+
+  it("sends an incremental payload as raw bytes with the file id", async () => {
+    const invoke = vi.fn(async () => 12);
+    shell(invoke);
+    const body = new Uint8Array([4, 0, 0, 0, 123]);
+
+    expect(await nativeSaveIncremental("file-7", body)).toBe(12);
+    expect(invoke).toHaveBeenCalledWith("save_pdf_incremental", body, {
+      headers: { "x-file-id": "file-7" },
     });
   });
 

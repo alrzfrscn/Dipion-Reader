@@ -260,4 +260,11 @@ export interface PdfSource {
   /** Loaded from disk; with no bytes it streams through `pmpdf` on demand. */
   native?: boolean;
   bookmarks: PdfBookmark[];
+  /**
+   * Length of the clean base inside an incrementally saved file. When present,
+   * a native save may append a tail instead of rebuilding the whole PDF.
+   */
+  baseLength?: number;
+  /** The path the native registry `fileId` points at; Save As changes `filePath` only. */
+  nativePath?: string;
 }

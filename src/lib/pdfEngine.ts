@@ -715,6 +715,8 @@ export interface PdfExportInput {
   bookmarks?: PdfBookmark[];
   /** True when sourceBytes is ephemeral and may be transferred, not copied. */
   transferSource?: boolean;
+  /** Transparent annotation-only sheet: no paper, outlines or sidecar. */
+  overlayOnly?: boolean;
 }
 
 export interface SerializedPage {
@@ -746,6 +748,8 @@ export interface SerializedDocument {
   bookmarks?: PdfBookmark[];
   /** v2: annotated source pages carry one marked `/PDFMasterInk` content stream. */
   bakedInkStream?: boolean;
+  /** An incremental save: the clean base's length inside the file. */
+  baseByteLength?: number;
 }
 
 export function encodeSidecar(document: SerializedDocument): string {
@@ -805,6 +809,12 @@ export async function loadAndStripSidecarCore(
   if (!containsAscii(bytes, SIDECAR_KEY)) return { sidecar: null, bytes };
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
   const sidecar = readSidecar(pdf);
+  // An incremental file's first `baseByteLength` bytes are the untouched PDF;
+  // the tail carries the baked ink. Never let a reopen draw both copies.
+  const baseLength = sidecar?.baseByteLength;
+  if (baseLength && baseLength > 0 && baseLength < bytes.length) {
+    return { sidecar, bytes: bytes.slice(0, baseLength) };
+  }
   if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
   return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
 }
@@ -1646,7 +1656,9 @@ export async function stripBakedInkStreams(
 }
 
 function stripBakedInkInPlace(pdf: PDFDocument, sidecar: SerializedDocument | null): boolean {
-  if (!sidecar?.bakedInkStream) return false;
+  // An incremental file's clean base is sliced off by the caller; there is no
+  // marked ink inside it to remove.
+  if (!sidecar?.bakedInkStream || sidecar.baseByteLength) return false;
   let changed = false;
   const setContents = (page: PDFPage, entries: PDFObject[]) => {
     if (entries.length === 0) {
@@ -1964,12 +1976,16 @@ export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets
         traces.push(await applyExportPage(pdf, page, pageInput, index, true, flatten, fonts, images, formulas, assets));
       } else {
         const page = pdf.addPage([pageInput.widthMm * PT_PER_MM, pageInput.heightMm * PT_PER_MM]);
-        const template = paperById.get(pageInput.templateId);
+        // An incremental overlay must stay transparent: the source page beneath
+        // it already carries the paper, and an opaque sheet would hide it.
+        const template = input.overlayOnly ? undefined : paperById.get(pageInput.templateId);
         if (template) drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm);
         traces.push(await applyExportPage(pdf, page, pageInput, index, false, flatten, fonts, images, formulas, assets));
       }
     }
   }
+
+  if (input.overlayOnly) return savePdfChecked(pdf);
 
   writeOutlines(pdf, input.bookmarks);
   if (input.mode === "editable") {
@@ -2027,6 +2043,11 @@ export async function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode
   let transferSource = false;
   if (!sourceBytes && tab.pdf?.native && tab.fileId) {
     sourceBytes = await nativeReadFile(tab.fileId);
+    // A full export must copy only the clean base; drawing the tail's ink too
+    // would bake every annotation twice.
+    if (tab.pdf.baseLength && sourceBytes.length > tab.pdf.baseLength) {
+      sourceBytes = sourceBytes.slice(0, tab.pdf.baseLength);
+    }
     sourceBytes = (await loadAndStripSidecar(sourceBytes).catch(() => null))?.bytes ?? sourceBytes;
     // Freshly read for this export only, so the worker may take ownership.
     transferSource = true;

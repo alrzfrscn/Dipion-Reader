@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PDFDocument } from "pdf-lib";
 import { clearSaveHandle, rememberSaveHandle, saveActiveDocument } from "./save";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
@@ -209,5 +210,98 @@ describe("saveActiveDocument", () => {
 
     expect(useUIStore.getState().toast).toMatch(/^Save failed: /);
     expect(useUIStore.getState().saving).toBe(false);
+  });
+
+  it("appends an incremental tail instead of exporting the whole PDF", async () => {
+    const invoke = vi.fn(async (command: string, _args?: unknown, _options?: unknown) => {
+      if (command === "save_pdf_incremental") return 4096;
+      throw new Error(`unexpected ${command}`);
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    const base = tabFor("doc-incremental", "Incremental");
+    useDocStore.setState({
+      activeId: "doc-incremental",
+      tabs: [
+        {
+          ...base,
+          filePath: "C:\\docs\\incremental.pdf",
+          fileId: "file-1",
+          pages: [
+            {
+              id: "page-incremental",
+              templateId: "paper-000",
+              rotation: 0 as const,
+              annotations: [],
+              pdf: { url: "pmpdf://file-1", pageNumber: 1, widthMm: 210, heightMm: 297 },
+            },
+          ],
+          pdf: {
+            url: "pmpdf://file-1",
+            name: "incremental.pdf",
+            pageCount: 1,
+            bookmarks: [],
+            native: true,
+            baseLength: 2048,
+            nativePath: "C:\\docs\\incremental.pdf",
+          },
+        },
+      ],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable");
+
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["save_pdf_incremental"]);
+    expect(invoke.mock.calls[0][2]).toMatchObject({ headers: { "x-file-id": "file-1" } });
+    expect(useUIStore.getState().toast).toBe("Saved Incremental.pdf");
+  });
+
+  it("falls back to the full export when the incremental save fails", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]);
+    const source = await doc.save();
+    const calls: string[] = [];
+    const invoke = vi.fn(async (command: string) => {
+      calls.push(command);
+      if (command === "save_pdf_incremental") throw new Error("This page has its own rotation");
+      return source.length;
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    const base = tabFor("doc-incremental", "Incremental");
+    useDocStore.setState({
+      activeId: "doc-incremental",
+      tabs: [
+        {
+          ...base,
+          filePath: "C:\\docs\\incremental.pdf",
+          fileId: "file-1",
+          pages: [
+            {
+              id: "page-incremental",
+              templateId: "paper-000",
+              rotation: 0 as const,
+              annotations: [],
+              pdf: { url: "pmpdf://file-1", pageNumber: 1, widthMm: 210, heightMm: 297 },
+            },
+          ],
+          pdf: {
+            url: "pmpdf://file-1",
+            name: "incremental.pdf",
+            pageCount: 1,
+            bookmarks: [],
+            bytes: source,
+            native: true,
+            baseLength: source.length,
+            nativePath: "C:\\docs\\incremental.pdf",
+          },
+        },
+      ],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable");
+
+    expect(calls).toEqual(["save_pdf_incremental", "write_file_atomic"]);
+    expect(useUIStore.getState().toast).toBe("Saved Incremental.pdf");
   });
 });

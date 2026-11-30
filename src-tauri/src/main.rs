@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod pdf_incremental;
+
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -18,6 +20,9 @@ struct NativeFileMeta {
     name: String,
     size: u64,
     has_sidecar: bool,
+    /// Present for an incrementally saved file: the sidecar lives in the tail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inline_sidecar: Option<String>,
 }
 
 #[derive(Clone)]
@@ -27,6 +32,9 @@ struct FileEntry {
     /// The file actually served for `id`. It becomes a snapshot after a save so
     /// the PDF.js document keeps reading the bytes its xref table was built from.
     backing: PathBuf,
+    /// For an incremental save the viewer only sees `0..byte_limit`; the tail
+    /// carries the baked ink and is never streamed to PDF.js.
+    byte_limit: Option<u64>,
 }
 
 struct FileRegistry {
@@ -398,7 +406,13 @@ fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .ok_or_else(|| format!("{} has no file name", path.display()))?;
-    let has_sidecar = scan_sidecar(path);
+    // An incremental file knows its clean base length from the final trailer;
+    // the sidecar in the tail then needs no 70 MB read in the webview.
+    let tail = if is_markdown(path) { None } else { pdf_incremental::read_tail(path) };
+    let has_sidecar = tail.is_some() || scan_sidecar(path);
+    let inline_sidecar = tail.as_ref().map(|tail| tail.sidecar.clone());
+    let size = tail.as_ref().map(|tail| tail.base_len).unwrap_or(metadata.len());
+    let byte_limit = tail.as_ref().map(|tail| tail.base_len);
     let id = {
         let mut registry = registry()
             .lock()
@@ -410,6 +424,7 @@ fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
             FileEntry {
                 path: path.to_path_buf(),
                 backing: path.to_path_buf(),
+                byte_limit,
             },
         );
         id
@@ -418,23 +433,30 @@ fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
         id,
         path: path.to_string_lossy().to_string(),
         name,
-        size: metadata.len(),
+        size,
         has_sidecar,
+        inline_sidecar,
     })
 }
 
-fn registered_backing(id: &str) -> Option<PathBuf> {
+fn registered_entry(id: &str) -> Option<(PathBuf, Option<u64>)> {
     registry()
         .lock()
         .ok()?
         .entries
         .get(id)
-        .map(|entry| entry.backing.clone())
+        .map(|entry| (entry.backing.clone(), entry.byte_limit))
 }
 
 fn read_registered(id: &str) -> Result<Vec<u8>, String> {
-    let path = registered_backing(id).ok_or_else(|| "Unknown file id".to_string())?;
-    std::fs::read(&path).map_err(|error| format!("Could not read {}: {error}", path.display()))
+    let (path, limit) = registered_entry(id).ok_or_else(|| "Unknown file id".to_string())?;
+    let file = std::fs::File::open(&path)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(limit.unwrap_or(u64::MAX))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    Ok(bytes)
 }
 
 /// The first positional argument that names an existing PDF or Markdown file.
@@ -624,23 +646,34 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> Result<u64, String> {
         let _ = std::fs::remove_file(&temp);
         return Err(format!("Could not write {} completely", temp.display()));
     }
+    commit_temp(&temp, target, written)
+}
+
+/// Atomically moves a fully written temp file over its target after moving open
+/// ids to an untouched snapshot.
+fn commit_temp(temp: &Path, target: &Path, expected: u64) -> Result<u64, String> {
+    let written = std::fs::metadata(temp).map(|meta| meta.len()).unwrap_or(0);
+    if written != expected {
+        let _ = std::fs::remove_file(temp);
+        return Err(format!("Could not write {} completely", temp.display()));
+    }
     // Before a save replaces the target, open ids move to an untouched snapshot
     // so their xref tables and annotation-free bytes stay valid.
     if let Err(error) = snapshot_open_files(target) {
-        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_file(temp);
         return Err(error);
     }
     // Windows refuses to rename over a target a viewer or antivirus holds open
     // for a moment. Retry, then fail: truncating the original is never allowed.
     let mut last_error = None;
     for _ in 0..6 {
-        match std::fs::rename(&temp, target) {
-            Ok(()) => return Ok(bytes.len() as u64),
+        match std::fs::rename(temp, target) {
+            Ok(()) => return Ok(expected),
             Err(error) => last_error = Some(error),
         }
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
-    let _ = std::fs::remove_file(&temp);
+    let _ = std::fs::remove_file(temp);
     Err(format!(
         "Could not replace {}: {}",
         target.display(),
@@ -670,6 +703,80 @@ async fn write_file_atomic(request: tauri::ipc::Request<'_>) -> Result<u64, Stri
     })
     .await
     .map_err(|error| format!("File write task failed: {error}"))?
+}
+
+/// Appends an incremental update to a native PDF. The body is
+/// `[u32 LE manifest length][manifest JSON][overlay PDF]`; the base bytes never
+/// cross IPC. Any failure leaves the original file untouched so JS can fall
+/// back to the full export.
+#[tauri::command]
+async fn save_pdf_incremental(request: tauri::ipc::Request<'_>) -> Result<u64, String> {
+    let id = request
+        .headers()
+        .get("x-file-id")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| "Missing x-file-id header".to_string())?
+        .to_string();
+    let body = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected a raw byte payload".into()),
+    };
+    if body.len() < 4 {
+        return Err("The incremental save payload is incomplete".into());
+    }
+    let manifest_len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+    if manifest_len > body.len() - 4 {
+        return Err("The incremental manifest is incomplete".into());
+    }
+    let manifest: pdf_incremental::Manifest = serde_json::from_slice(&body[4..4 + manifest_len])
+        .map_err(|error| format!("Could not read the incremental manifest: {error}"))?;
+    let overlay = body[4 + manifest_len..].to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (target, base_path, byte_limit) = {
+            let registry = registry()
+                .lock()
+                .map_err(|_| "File registry is unavailable".to_string())?;
+            let entry = registry.entries.get(&id).ok_or_else(|| "Unknown file id".to_string())?;
+            (entry.path.clone(), entry.backing.clone(), entry.byte_limit)
+        };
+        let base_len = manifest.base_byte_length;
+        if base_len < 100 {
+            return Err("The incremental base is too small".into());
+        }
+        if let Some(limit) = byte_limit {
+            if limit != base_len {
+                return Err("The incremental base changed while the document was open".into());
+            }
+        }
+        let backing_len = std::fs::metadata(&base_path)
+            .map_err(|error| format!("Could not read {}: {error}", base_path.display()))?
+            .len();
+        if base_len > backing_len || (byte_limit.is_none() && base_len != backing_len) {
+            return Err("The PDF changed on disk since it was opened".into());
+        }
+        let temp = sibling_path(&target, "tmp");
+        let saved = match pdf_incremental::save_to_temp(&base_path, base_len, &manifest, &overlay, &temp) {
+            Ok(saved) => saved,
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(error);
+            }
+        };
+        if let Err(error) = commit_temp(&temp, &target, saved) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+        // The tab keeps this id for its next Ctrl+S; serving only the clean base
+        // is still correct after the file on disk gained a tail.
+        if let Ok(mut registry) = registry().lock() {
+            if let Some(entry) = registry.entries.get_mut(&id) {
+                entry.byte_limit = Some(base_len);
+            }
+        }
+        Ok(saved)
+    })
+    .await
+    .map_err(|error| format!("Incremental save task failed: {error}"))?
 }
 
 /// The frontend no longer needs the file (all tabs sharing the id are gone).
@@ -856,11 +963,14 @@ fn pdf_headers() -> tauri::http::response::Builder {
     )
 }
 
-fn file_response(path: &Path, method: &Method, range: Option<&str>) -> Response<Vec<u8>> {
-    let len = match std::fs::metadata(path) {
+fn file_response(path: &Path, method: &Method, range: Option<&str>, limit: Option<u64>) -> Response<Vec<u8>> {
+    let file_len = match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => metadata.len(),
         _ => return empty_response(StatusCode::NOT_FOUND, None),
     };
+    // An incremental file serves its clean base only; the tail must never reach
+    // PDF.js, or the baked ink would be drawn twice.
+    let len = limit.unwrap_or(file_len).min(file_len);
     if method.as_str() == "OPTIONS" {
         return empty_response(StatusCode::NO_CONTENT, None);
     }
@@ -890,13 +1000,21 @@ fn file_response(path: &Path, method: &Method, range: Option<&str>) -> Response<
         )
         .body(Vec::new())
         .unwrap_or_else(|_| Response::new(Vec::new())),
-        _ => match std::fs::read(path) {
-            Ok(bytes) => pdf_headers()
-                .header(header::CONTENT_LENGTH, bytes.len().to_string())
-                .body(bytes)
-                .unwrap_or_else(|_| Response::new(Vec::new())),
-            Err(_) => empty_response(StatusCode::INTERNAL_SERVER_ERROR, None),
-        },
+        _ => {
+            let bytes = std::fs::File::open(path)
+                .and_then(|file| {
+                    let mut bytes = Vec::with_capacity(len as usize);
+                    file.take(len).read_to_end(&mut bytes)?;
+                    Ok(bytes)
+                });
+            match bytes {
+                Ok(bytes) => pdf_headers()
+                    .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                    .body(bytes)
+                    .unwrap_or_else(|_| Response::new(Vec::new())),
+                Err(_) => empty_response(StatusCode::INTERNAL_SERVER_ERROR, None),
+            }
+        }
     }
 }
 
@@ -945,8 +1063,8 @@ fn main() {
                 .map(str::to_owned);
             let id = request.uri().path().trim_start_matches('/').to_string();
             tauri::async_runtime::spawn_blocking(move || {
-                let response = match registered_backing(&id) {
-                    Some(path) => file_response(&path, &method, range.as_deref()),
+                let response = match registered_entry(&id) {
+                    Some((path, limit)) => file_response(&path, &method, range.as_deref(), limit),
                     None => empty_response(StatusCode::NOT_FOUND, None),
                 };
                 responder.respond(response);
@@ -983,6 +1101,7 @@ fn main() {
             pick_save_file,
             read_file_raw,
             write_file_atomic,
+            save_pdf_incremental,
             release_native_file,
             restore_native_file,
             clear_webview_cache,
@@ -1211,7 +1330,7 @@ mod tests {
         let data: Vec<u8> = (0..100).collect();
         std::fs::write(&path, &data).unwrap();
 
-        let partial = file_response(&path, &Method::GET, Some("bytes=10-19"));
+        let partial = file_response(&path, &Method::GET, Some("bytes=10-19"), None);
         assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(partial.body(), &data[10..20]);
         assert_eq!(
@@ -1227,11 +1346,11 @@ mod tests {
             "Range"
         );
 
-        let full = file_response(&path, &Method::GET, None);
+        let full = file_response(&path, &Method::GET, None, None);
         assert_eq!(full.status(), StatusCode::OK);
         assert_eq!(full.body(), &data);
 
-        let head = file_response(&path, &Method::HEAD, None);
+        let head = file_response(&path, &Method::HEAD, None, None);
         assert_eq!(head.status(), StatusCode::OK);
         assert!(head.body().is_empty());
         assert_eq!(
@@ -1239,16 +1358,60 @@ mod tests {
             "100"
         );
 
-        let unsatisfiable = file_response(&path, &Method::GET, Some("bytes=100-"));
+        let unsatisfiable = file_response(&path, &Method::GET, Some("bytes=100-"), None);
         assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(
             unsatisfiable.headers().get(header::CONTENT_RANGE).unwrap().to_str().unwrap(),
             "bytes */100"
         );
 
-        let missing = file_response(&dir.join("missing.pdf"), &Method::GET, None);
+        let missing = file_response(&dir.join("missing.pdf"), &Method::GET, None, None);
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn byte_limited_ids_serve_only_the_clean_base() {
+        let dir = temp_dir("byte-limit");
+        let path = dir.join("incremental.pdf");
+        let base = b"%PDF-1.4 clean base";
+        let mut data = base.to_vec();
+        data.extend_from_slice(b"TAIL WITH BAKED INK");
+        std::fs::write(&path, &data).unwrap();
+        let id = "test-byte-limit".to_string();
+        super::registry().lock().unwrap().entries.insert(
+            id.clone(),
+            super::FileEntry {
+                path: path.clone(),
+                backing: path.clone(),
+                byte_limit: Some(base.len() as u64),
+            },
+        );
+
+        assert_eq!(read_registered(&id).unwrap(), base);
+        let full = file_response(&path, &Method::GET, None, Some(base.len() as u64));
+        assert_eq!(full.body(), base);
+        let head = file_response(&path, &Method::HEAD, None, Some(base.len() as u64));
+        assert_eq!(
+            head.headers().get(header::CONTENT_LENGTH).unwrap().to_str().unwrap(),
+            base.len().to_string()
+        );
+        let partial = file_response(
+            &path,
+            &Method::GET,
+            Some(&format!("bytes={}-", base.len() - 4)),
+            Some(base.len() as u64),
+        );
+        assert_eq!(partial.body(), &base[base.len() - 4..]);
+        let beyond = file_response(&path, &Method::GET, Some("bytes=14-"), Some(14));
+        assert_eq!(beyond.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            beyond.headers().get(header::CONTENT_RANGE).unwrap().to_str().unwrap(),
+            "bytes */14"
+        );
+
+        super::registry().lock().unwrap().entries.remove(&id);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

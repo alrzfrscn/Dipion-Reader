@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "PDF Master desktop shell"
 authors = ["PDF Master"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.88"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -12,6 +12,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+lopdf = { version = "0.47", default-features = false, features = ["rayon"] }
 rfd = { version = "0.17", default-features = false }
 tauri-plugin-single-instance = "2"
 
