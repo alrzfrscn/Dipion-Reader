@@ -4,6 +4,7 @@ import { isMarkdownTab } from "./types";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { isNativeShell, nativePickSaveFile, nativeWriteFile } from "./nativeFiles";
+import { canSaveIncrementally, saveIncrementally } from "./incrementalSave";
 
 export interface SaveFileHandle {
   createWritable: () => Promise<{ write: (data: Uint8Array) => Promise<void>; close: () => Promise<void> }>;
@@ -173,32 +174,49 @@ export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = fals
   ui.setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
   let saved = false;
   try {
-    const bytes = await exportPdf(await exportInputFromTab(tab, mode));
     const name = fileName(tab.title, mode);
-    const key = handleKey(tab.id, mode);
-    const result = await writeFile({
-      bytes,
-      name,
-      kind: "pdf",
-      key,
-      alwaysAsk,
-      // A flattened export never overwrites the editable document.
-      nativePath: mode === "editable" ? tab.filePath : nativeTargets.get(key),
-    });
-    saved = result.saved;
-    if (result.saved) {
-      if (mode === "editable") {
+    if (canSaveIncrementally(tab, mode, alwaysAsk)) {
+      try {
+        await saveIncrementally(tab);
+        saved = true;
         const current = useDocStore.getState().tabs.find((item) => item.id === tab.id);
-        // An edit made while the export ran is not in the file just written.
+        // An edit made while the save ran is not in the file just written.
         if (current?.pages === tab.pages) useDocStore.getState().markSaved(tab.id);
-        if (result.path) useDocStore.getState().setFilePath(tab.id, result.path);
-      } else if (result.path) {
-        nativeTargets.set(key, result.path);
+        useUIStore.getState().setToast(`Saved ${name}`);
+      } catch (error) {
+        // The fast path is an optimisation: any failure falls back to the full
+        // export, so a save can never fail because of it.
+        console.warn("Incremental save failed; falling back to a full export.", error);
+        useUIStore.getState().setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
       }
     }
-    // Confirm before the autosave flush: a slow IndexedDB write must not hide it.
-    const label = (mode === "flattened" || alwaysAsk) ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
-    useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
+    if (!saved) {
+      const bytes = await exportPdf(await exportInputFromTab(tab, mode));
+      const key = handleKey(tab.id, mode);
+      const result = await writeFile({
+        bytes,
+        name,
+        kind: "pdf",
+        key,
+        alwaysAsk,
+        // A flattened export never overwrites the editable document.
+        nativePath: mode === "editable" ? tab.filePath : nativeTargets.get(key),
+      });
+      saved = result.saved;
+      if (result.saved) {
+        if (mode === "editable") {
+          const current = useDocStore.getState().tabs.find((item) => item.id === tab.id);
+          // An edit made while the export ran is not in the file just written.
+          if (current?.pages === tab.pages) useDocStore.getState().markSaved(tab.id);
+          if (result.path) useDocStore.getState().setFilePath(tab.id, result.path);
+        } else if (result.path) {
+          nativeTargets.set(key, result.path);
+        }
+      }
+      // Confirm before the autosave flush: a slow IndexedDB write must not hide it.
+      const label = (mode === "flattened" || alwaysAsk) ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
+      useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
+    }
   } catch (error) {
     useUIStore
       .getState()

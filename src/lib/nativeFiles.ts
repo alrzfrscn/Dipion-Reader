@@ -5,6 +5,11 @@ export interface NativeFileMeta {
   name: string;
   size: number;
   hasSidecar: boolean;
+  /**
+   * An incremental file: the sidecar from the tail, while `pmpdf` serves only
+   * the clean base. Opening can then skip reading the file into the webview.
+   */
+  inlineSidecar?: string;
 }
 
 interface InvokeOptions {
@@ -70,6 +75,16 @@ export async function nativeReadFile(id: string): Promise<Uint8Array> {
 export async function nativeWriteFile(path: string, bytes: Uint8Array): Promise<number> {
   return call<number>("write_file_atomic", bytes, {
     headers: { "x-file-path": encodeURIComponent(path) },
+  });
+}
+
+/**
+ * Appends an incremental update to the file behind `id`: the manifest JSON and
+ * a tiny overlay PDF, framed as `[u32 LE manifest length][manifest][overlay]`.
+ */
+export async function nativeSaveIncremental(id: string, body: Uint8Array): Promise<number> {
+  return call<number>("save_pdf_incremental", body, {
+    headers: { "x-file-id": id },
   });
 }
 

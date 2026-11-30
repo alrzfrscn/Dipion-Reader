@@ -5,7 +5,7 @@ import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
-import { inspectPdf, loadAndStripSidecar, mergeSidecarPages, releasePdfDocument, setPdfPageSizeHook, type InspectedPdf } from "../lib/pdfEngine";
+import { decodeSidecar, inspectPdf, loadAndStripSidecar, mergeSidecarPages, releasePdfDocument, setPdfPageSizeHook, type InspectedPdf } from "../lib/pdfEngine";
 import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
@@ -205,6 +205,24 @@ function pdfPages(info: InspectedPdf, url: string): DocumentPage[] {
     annotations: [],
     pdf: { url, pageNumber: index + 1, widthMm: size.widthMm, heightMm: size.heightMm },
   }));
+}
+
+/** Sidecar bookmarks win: they include custom ones an export round-trip kept. */
+function pdfBookmarks(
+  pages: DocumentPage[],
+  sidecar: ReturnType<typeof decodeSidecar>,
+  info: InspectedPdf,
+): PdfBookmark[] {
+  return (
+    sidecar?.bookmarks?.length
+      ? sidecar.bookmarks
+      : info.bookmarks.map((entry) => ({
+          id: makeId("bm"),
+          title: entry.title,
+          pageIndex: entry.pageIndex,
+          depth: entry.depth,
+        }))
+  ).map((entry) => ({ ...entry, id: entry.id || makeId("bm"), pageId: pages[entry.pageIndex]?.id }));
 }
 
 /** A copy gets its own URL so closing one tab cannot destroy the other's document. */
@@ -641,17 +659,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       const purePaper = pages.every((page) => !page.pdf);
       const firstPdf = pages[0]?.pdf;
       const firstSaved = sidecar?.pages[0];
-      // The sidecar carries outline entries across an export round-trip, including custom ones.
-      const bookmarks: PdfBookmark[] = (
-        sidecar?.bookmarks?.length
-          ? sidecar.bookmarks
-          : info.bookmarks.map((entry) => ({
-              id: makeId("bm"),
-              title: entry.title,
-              pageIndex: entry.pageIndex,
-              depth: entry.depth,
-            }))
-      ).map((entry) => ({ ...entry, id: entry.id || makeId("bm"), pageId: pages[entry.pageIndex]?.id }));
+      const bookmarks = pdfBookmarks(pages, sidecar, info);
       const tab: DocumentTab = {
         id: makeId("doc"),
         title,
@@ -711,6 +719,57 @@ export const useDocStore = create<DocState>((set, get) => ({
     }
   },
   openNativePdf: async (file) => {
+    // An incremental file streams its clean base through `pmpdf`; the sidecar
+    // comes from the Rust tail, so neither a 70 MB read nor an ink strip is needed.
+    if (file.inlineSidecar) {
+      set({ lastError: null });
+      try {
+        const sidecar = decodeSidecar(file.inlineSidecar);
+        if (!sidecar) {
+          const bytes = await nativeReadFile(file.id);
+          await get().openPdfBytes(bytes, file.name, file.path, undefined, file.id);
+          return;
+        }
+        const url = nativePdfUrl(file.id);
+        const info = await inspectPdf(url);
+        const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
+        const title = file.name.replace(/\.pdf$/i, "");
+        const firstPdf = pages[0]?.pdf;
+        const firstSaved = sidecar.pages[0];
+        const tab: DocumentTab = {
+          id: makeId("doc"),
+          title,
+          templateId: pages[0]?.templateId ?? DEFAULT_TEMPLATE_ID,
+          landscape:
+            (firstPdf?.widthMm ?? firstSaved?.widthMm ?? 210) > (firstPdf?.heightMm ?? firstSaved?.heightMm ?? 297),
+          pageCount: pages.length,
+          pages,
+          pdf: {
+            url,
+            name: file.name,
+            pageCount: pages.length,
+            bookmarks: pdfBookmarks(pages, sidecar, info),
+            native: true,
+            baseLength: file.size,
+            nativePath: file.path,
+          },
+          filePath: file.path,
+          fileId: file.id,
+        };
+        set((state) => ({
+          tabs: [...state.tabs, tab],
+          activeId: tab.id,
+          page: 1,
+          fitMode: "page",
+          zoom: 0.8,
+          pageByTab: rememberPage(state),
+        }));
+      } catch (error) {
+        void nativeReleaseFile(file.id).catch(() => {});
+        set({ lastError: `Could not open ${file.name}: ${error instanceof Error ? error.message : String(error)}` });
+      }
+      return;
+    }
     // A file this app saved carries its annotations twice; read it once to strip
     // the baked ink. Untouched PDFs stream straight from disk with no buffer.
     if (file.hasSidecar) {
@@ -729,13 +788,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       const info = await inspectPdf(url);
       const pages = pdfPages(info, url);
       const title = file.name.replace(/\.pdf$/i, "");
-      const bookmarks: PdfBookmark[] = info.bookmarks.map((entry) => ({
-        id: makeId("bm"),
-        title: entry.title,
-        pageIndex: entry.pageIndex,
-        depth: entry.depth,
-        pageId: pages[entry.pageIndex]?.id,
-      }));
+      const bookmarks = pdfBookmarks(pages, null, info);
       const first = pages[0]?.pdf;
       const tab: DocumentTab = {
         id: makeId("doc"),
@@ -750,6 +803,9 @@ export const useDocStore = create<DocState>((set, get) => ({
           pageCount: pages.length,
           bookmarks,
           native: true,
+          // A clean file is all base: the first Ctrl+S can append a tail.
+          baseLength: file.size,
+          nativePath: file.path,
         },
         filePath: file.path,
         fileId: file.id,
@@ -887,6 +943,17 @@ export const useDocStore = create<DocState>((set, get) => ({
           };
         }
         try {
+          if (meta.inlineSidecar) {
+            const url = nativePdfUrl(meta.id);
+            return {
+              ...tab,
+              fileId: meta.id,
+              pageCount: pages.length,
+              pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
+              pdf: { ...tab.pdf, url, native: true, baseLength: meta.size, nativePath: meta.path },
+              filePath: meta.path,
+            };
+          }
           if (meta.hasSidecar) {
             let bytes = await nativeReadFile(meta.id);
             bytes = (await loadAndStripSidecar(bytes).catch(() => null))?.bytes ?? bytes;
@@ -896,7 +963,8 @@ export const useDocStore = create<DocState>((set, get) => ({
               fileId: meta.id,
               pageCount: pages.length,
               pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
-              pdf: { ...tab.pdf, url, bytes, native: true },
+              // A full export baked its base, so only the full export is safe here.
+              pdf: { ...tab.pdf, url, bytes, native: true, baseLength: undefined, nativePath: meta.path },
               filePath: meta.path,
             };
           }
@@ -906,7 +974,7 @@ export const useDocStore = create<DocState>((set, get) => ({
             fileId: meta.id,
             pageCount: pages.length,
             pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
-            pdf: { ...tab.pdf, url, native: true },
+            pdf: { ...tab.pdf, url, native: true, baseLength: meta.size, nativePath: meta.path },
             filePath: meta.path,
           };
         } catch {

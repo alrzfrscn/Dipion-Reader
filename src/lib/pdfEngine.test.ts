@@ -156,6 +156,26 @@ async function decodedContents(pdf: PDFDocument, index: number): Promise<string>
 }
 
 describe("PDF engine", () => {
+  it("exports a transparent annotation-only overlay with no paper or sidecar", async () => {
+    const bytes = await exportPdf({
+      title: "Overlay",
+      mode: "flattened",
+      overlayOnly: true,
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, annotations: [rectangle] },
+      ],
+    });
+    const pdf = await PDFDocument.load(bytes);
+    expect(pdf.getPageCount()).toBe(1);
+    const size = pdf.getPage(0).getSize();
+    expect(size.width).toBeCloseTo(210 * (72 / 25.4));
+    expect(size.height).toBeCloseTo(297 * (72 / 25.4));
+    // An opaque paper sheet would hide the source page the overlay is drawn over.
+    expect(await decodedContents(pdf, 0)).not.toContain("1 1 0.973 rg");
+    expect(pdf.catalog.has(PDFName.of("PDFMasterAnnotations"))).toBe(false);
+    expect(pdf.catalog.has(PDFName.of("Outlines"))).toBe(false);
+  });
+
   it("encodes and decodes the annotation sidecar", () => {
     const serialized = {
       version: 1 as const,
