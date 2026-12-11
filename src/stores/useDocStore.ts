@@ -6,7 +6,18 @@ import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
-import { decodeSidecar, inspectPdf, loadAndStripSidecar, mergeSidecarPages, releasePdfDocument, setPdfPageSizeHook, type InspectedPdf } from "../lib/pdfEngine";
+import {
+  decodeSidecar,
+  hasSidecarMarker,
+  inspectPdf,
+  loadAndStripSidecar,
+  loadAndStripSidecarCore,
+  mergeSidecarPages,
+  releasePdfDocument,
+  setPdfPageSizeHook,
+  type InspectedPdf,
+} from "../lib/pdfEngine";
+import { useUIStore } from "./useUIStore";
 import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
@@ -112,6 +123,16 @@ function restoreSnapshot(tab: DocumentTab, snapshot: HistorySnapshot | DocumentP
 const MARKDOWN_HISTORY_GAP_MS = 700;
 const markdownHistoryAt = new Map<string, number>();
 
+/** Exactly where a tab's reader was left: page, zoom, fit and scroll/pan offsets. */
+export interface TabViewState {
+  page: number;
+  zoom: number;
+  fitMode: "page" | "width" | null;
+  scrollTop: number;
+  scrollLeft: number;
+  pan: { x: number; y: number };
+}
+
 interface DocState {
   tabs: DocumentTab[];
   activeId: string;
@@ -120,13 +141,15 @@ interface DocState {
   /** Bumped by an explicit fit request so the same fit mode re-applies. */
   fitEpoch: number;
   page: number;
-  /** Last page visited per tab, so switching back restores it. */
-  pageByTab: Record<string, number>;
+  /** Per-tab reader position, so switching back restores it exactly. */
+  viewByTab: Record<string, TabViewState>;
   history: Record<string, HistoryEntry>;
   lastError: string | null;
   /** The tab closed most recently; kept for 15 s so Undo can put it back. */
   lastClosedTab: { tab: DocumentTab; index: number } | null;
   setActive: (id: string) => void;
+  /** Merges a tab's live scroll/pan/zoom into its saved view; unknown tabs are ignored. */
+  saveTabView: (tabId: string, patch: Partial<TabViewState>) => void;
   newTab: (templateId: string, title: string, landscape?: boolean) => void;
   duplicateTab: (id?: string) => void;
   renameTab: (id: string, title: string) => void;
@@ -165,6 +188,8 @@ interface DocState {
   setMarkdownMode: (tabId: string, mode: MarkdownMode) => void;
   /** Remembers where Save/Ctrl+S writes without asking. */
   setFilePath: (tabId: string, filePath: string) => void;
+  /** Drops the incremental-save base after a full export rewrote the file. */
+  clearTabBaseLength: (tabId: string) => void;
   /** A successful save clears the tab's unsaved-changes mark. */
   markSaved: (tabId: string) => void;
   addBookmark: (title: string) => void;
@@ -180,8 +205,20 @@ interface DocState {
 const HISTORY_LIMIT = 40;
 
 /** Opening a tab remembers where the reader was in the tab it leaves. */
-function rememberPage(state: DocState): Record<string, number> {
-  return state.activeId ? { ...state.pageByTab, [state.activeId]: state.page } : state.pageByTab;
+function rememberView(state: DocState): Record<string, TabViewState> {
+  if (!state.activeId) return state.viewByTab;
+  const previous = state.viewByTab[state.activeId];
+  return {
+    ...state.viewByTab,
+    [state.activeId]: {
+      page: state.page,
+      zoom: state.zoom,
+      fitMode: state.fitMode,
+      scrollTop: previous?.scrollTop ?? 0,
+      scrollLeft: previous?.scrollLeft ?? 0,
+      pan: previous?.pan ?? { x: 0, y: 0 },
+    },
+  };
 }
 
 /** Structural history stores page snapshots; every mutation replaces objects, so a shallow copy is enough. */
@@ -297,20 +334,58 @@ export const useDocStore = create<DocState>((set, get) => ({
   fitMode: "page",
   fitEpoch: 0,
   page: 1,
-  pageByTab: {},
+  viewByTab: {},
   history: {},
   lastError: null,
   lastClosedTab: null,
 
   setActive: (activeId) => {
-    const target = get().tabs.find((tab) => tab.id === activeId);
-    set((state) => ({
-      activeId,
-      fitMode: isMarkdownTab(target) ? null : "page",
-      zoom: isMarkdownTab(target) ? 1 : 0.8,
-      page: activeId === state.activeId ? state.page : state.pageByTab[activeId] ?? 1,
-      pageByTab: rememberPage(state),
-    }));
+    set((state) => {
+      const target = state.tabs.find((tab) => tab.id === activeId);
+      const saved = state.viewByTab[activeId];
+      const markdown = isMarkdownTab(target);
+      return {
+        activeId,
+        fitMode: saved ? saved.fitMode : markdown ? null : "page",
+        zoom: saved ? saved.zoom : markdown ? 1 : 0.8,
+        page:
+          activeId === state.activeId
+            ? state.page
+            : saved
+              ? clamp(saved.page, 1, Math.max(1, target?.pages.length ?? 1))
+              : 1,
+        viewByTab: rememberView(state),
+      };
+    });
+  },
+  saveTabView: (tabId, patch) => {
+    const state = get();
+    const tab = state.tabs.find((item) => item.id === tabId);
+    if (!tab) return;
+    const previous = state.viewByTab[tabId];
+    const isActive = tabId === state.activeId;
+    const base: TabViewState = previous ?? {
+      page: isActive ? state.page : 1,
+      zoom: isActive ? state.zoom : isMarkdownTab(tab) ? 1 : 0.8,
+      fitMode: isActive ? state.fitMode : isMarkdownTab(tab) ? null : "page",
+      scrollTop: 0,
+      scrollLeft: 0,
+      pan: { x: 0, y: 0 },
+    };
+    const next: TabViewState = { ...base, ...patch, pan: patch.pan ?? base.pan };
+    if (
+      previous &&
+      previous.page === next.page &&
+      previous.zoom === next.zoom &&
+      previous.fitMode === next.fitMode &&
+      previous.scrollTop === next.scrollTop &&
+      previous.scrollLeft === next.scrollLeft &&
+      previous.pan.x === next.pan.x &&
+      previous.pan.y === next.pan.y
+    ) {
+      return;
+    }
+    set({ viewByTab: { ...state.viewByTab, [tabId]: next } });
   },
   newTab: (templateId, title, landscape = false) => {
     const tab: DocumentTab = {
@@ -326,7 +401,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       activeId: tab.id,
       fitMode: "page",
       page: 1,
-      pageByTab: rememberPage(state),
+      viewByTab: rememberView(state),
     }));
   },
   duplicateTab: (id) => {
@@ -370,7 +445,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       activeId: tab.id,
       fitMode: isMarkdownTab(tab) ? null : "page",
       page: 1,
-      pageByTab: rememberPage(state),
+      viewByTab: rememberView(state),
       ...(isMarkdownTab(tab) ? { zoom: 1 } : {}),
     }));
   },
@@ -381,7 +456,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     set((state) => ({ tabs: state.tabs.map((item) => (item.id === id ? { ...item, title: next, dirty: true } : item)) }));
   },
   closeTab: (id) => {
-    const { tabs, activeId, history, lastClosedTab, pageByTab } = get();
+    const { tabs, activeId, history, lastClosedTab, viewByTab } = get();
     const index = tabs.findIndex((tab) => tab.id === id);
     const closing = tabs[index];
     if (!closing) return;
@@ -391,8 +466,8 @@ export const useDocStore = create<DocState>((set, get) => ({
     if (lastClosedTab) disposeTab(lastClosedTab.tab, tabs.filter((tab) => tab.id !== lastClosedTab.tab.id));
     const nextHistory = { ...history };
     delete nextHistory[id];
-    const nextPageByTab = { ...pageByTab };
-    delete nextPageByTab[id];
+    const nextViewByTab = { ...viewByTab };
+    delete nextViewByTab[id];
 
     // Closing the last tab leaves a calm empty workspace; it is recoverable for 15 s.
     if (tabs.length === 1) {
@@ -403,7 +478,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         history: nextHistory,
         activeId: "",
         page: 1,
-        pageByTab: nextPageByTab,
+        viewByTab: nextViewByTab,
         lastClosedTab: annotated ? { tab: closing, index: 0 } : null,
       });
       if (!annotated) {
@@ -424,12 +499,19 @@ export const useDocStore = create<DocState>((set, get) => ({
     const next = tabs.filter((tab) => tab.id !== id);
     const closingActive = activeId === id;
     const nextActiveId = closingActive ? next[Math.max(0, index - 1)].id : activeId;
+    const neighborTab = next.find((tab) => tab.id === nextActiveId);
+    const neighborView = closingActive ? nextViewByTab[nextActiveId] : undefined;
     set({
       tabs: next,
       history: nextHistory,
       activeId: nextActiveId,
-      page: closingActive ? nextPageByTab[nextActiveId] ?? 1 : get().page,
-      pageByTab: nextPageByTab,
+      page: closingActive
+        ? neighborView
+          ? clamp(neighborView.page, 1, Math.max(1, neighborTab?.pages.length ?? 1))
+          : 1
+        : get().page,
+      ...(neighborView ? { zoom: neighborView.zoom, fitMode: neighborView.fitMode } : {}),
+      viewByTab: nextViewByTab,
       lastClosedTab: { tab: closing, index },
     });
     if (closeTimer) globalThis.clearTimeout(closeTimer);
@@ -447,7 +529,17 @@ export const useDocStore = create<DocState>((set, get) => ({
     if (!state.tabs.some((tab) => tab.id === keep)) return;
     for (const tab of state.tabs) if (tab.id !== keep) get().closeTab(tab.id);
     const after = get();
-    set({ activeId: keep, page: after.activeId === keep ? after.page : after.pageByTab[keep] ?? 1 });
+    const keepView = after.viewByTab[keep];
+    const keepTab = after.tabs.find((tab) => tab.id === keep);
+    set({
+      activeId: keep,
+      page:
+        after.activeId === keep
+          ? after.page
+          : keepView
+            ? clamp(keepView.page, 1, Math.max(1, keepTab?.pages.length ?? 1))
+            : 1,
+    });
   },
   undoCloseTab: () => {
     const closed = get().lastClosedTab;
@@ -685,7 +777,18 @@ export const useDocStore = create<DocState>((set, get) => ({
     try {
       // A PDF saved by this app bakes its ink for other viewers; strip it before
       // pdf.js sees the file so live annotations are not drawn twice.
-      const { sidecar, bytes: clean } = await loadAndStripSidecar(bytes).catch(() => ({ sidecar: null, bytes }));
+      // Worker strip first; if that fails on a marked file, retry on the main
+      // thread and warn rather than silently baking annotations into the page.
+      const loaded = await loadAndStripSidecar(bytes).catch(() =>
+        loadAndStripSidecarCore(bytes).catch(() => null),
+      );
+      if (!loaded && hasSidecarMarker(bytes)) {
+        useUIStore
+          .getState()
+          .setToast("This PDF Master file could not be cleaned on open; annotations may appear baked in.");
+      }
+      const sidecar = loaded?.sidecar ?? null;
+      const clean = loaded?.bytes ?? bytes;
       // Blob accepts the typed array view directly; copying the PDF here would
       // double memory before the tab even opens.
       url = URL.createObjectURL(new Blob([clean as BlobPart], { type: "application/pdf" }));
@@ -730,7 +833,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         page: 1,
         fitMode: "page",
         zoom: 0.8,
-        pageByTab: rememberPage(state),
+        viewByTab: rememberView(state),
       }));
       if (handle) rememberSaveHandle(tab.id, "editable", handle);
     } catch (error) {
@@ -799,7 +902,7 @@ export const useDocStore = create<DocState>((set, get) => ({
           page: 1,
           fitMode: "page",
           zoom: 0.8,
-          pageByTab: rememberPage(state),
+          viewByTab: rememberView(state),
         }));
       } catch (error) {
         void nativeReleaseFile(file.id).catch(() => {});
@@ -853,7 +956,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         page: 1,
         fitMode: "page",
         zoom: 0.8,
-        pageByTab: rememberPage(state),
+        viewByTab: rememberView(state),
       }));
     } catch (error) {
       void nativeReleaseFile(file.id).catch(() => {});
@@ -876,7 +979,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       page: 1,
       fitMode: null,
       zoom: 1,
-      pageByTab: rememberPage(state),
+      viewByTab: rememberView(state),
     }));
     if (handle) rememberSaveHandle(tab.id, "markdown", handle);
   },
@@ -888,7 +991,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       page: 1,
       fitMode: null,
       zoom: 1,
-      pageByTab: rememberPage(state),
+      viewByTab: rememberView(state),
     }));
   },
   updateMarkdownContent: (tabId, content, recordHistory = true) => {
@@ -917,6 +1020,15 @@ export const useDocStore = create<DocState>((set, get) => ({
   setFilePath: (tabId, filePath) => {
     set((state) => ({
       tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, filePath } : tab)),
+    }));
+  },
+  clearTabBaseLength: (tabId) => {
+    set((state) => ({
+      tabs: state.tabs.map((tab) => {
+        if (tab.id !== tabId || !tab.pdf?.baseLength) return tab;
+        const { baseLength: _dropped, ...pdf } = tab.pdf;
+        return { ...tab, pdf };
+      }),
     }));
   },
   markSaved: (tabId) => {
@@ -1043,7 +1155,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       history: {},
       lastClosedTab: null,
       lastError: missing.length ? `Could not reopen: ${missing.join(", ")}` : null,
-      pageByTab: {},
+      viewByTab: {},
     });
   },
 

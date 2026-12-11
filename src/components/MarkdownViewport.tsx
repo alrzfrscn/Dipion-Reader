@@ -14,6 +14,7 @@ import { isMarkdownTab, type DocumentTab, type MarkdownMode } from "../lib/types
 import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
+import { wheelZoomFactor } from "../lib/canvasInput";
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
@@ -21,6 +22,7 @@ const MAX_ZOOM = 2.5;
 export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
   const zoom = useDocStore((state) => state.zoom);
   const rootRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const marksRef = useRef<HTMLElement[]>([]);
@@ -36,6 +38,26 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
     if (markdown) useDocStore.getState().setMarkdownMode(tab.id, mode);
   };
 
+  // Per-tab scroll restoration: zoom already round-trips through the store's
+  // viewByTab; the scroll container's offset is flushed on unmount.
+  useLayoutEffect(() => {
+    const saved = useDocStore.getState().viewByTab[tab.id];
+    const scroller = scrollRef.current;
+    if (saved && scroller && saved.scrollTop !== 0) scroller.scrollTop = saved.scrollTop;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(
+    () => () => {
+      useDocStore.getState().saveTabView(tab.id, {
+        scrollTop: scrollRef.current?.scrollTop ?? 0,
+        zoom: useDocStore.getState().zoom,
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   // Ctrl/⌘ + wheel and touchpad pinch scale the reading column.
   useEffect(() => {
     const node = rootRef.current;
@@ -44,7 +66,7 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       const current = useDocStore.getState().zoom;
-      const next = current + (event.deltaY < 0 ? 0.1 : -0.1);
+      const next = current * wheelZoomFactor(event.deltaY, event.deltaMode);
       useDocStore.getState().setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next)));
     };
     node.addEventListener("wheel", onWheel, { passive: false });
@@ -303,7 +325,7 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
   );
 
   const reader = (
-    <div className="doc-scroll h-full overflow-y-auto">
+    <div ref={scrollRef} className="doc-scroll h-full overflow-y-auto">
       <article
         ref={articleRef}
         className="md-doc mx-auto w-full max-w-[780px] px-6 py-10"

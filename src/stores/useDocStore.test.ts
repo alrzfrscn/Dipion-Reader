@@ -376,3 +376,92 @@ describe("page-delta history", () => {
     expect(annotationIds(0)).toEqual(["a1"]);
   });
 });
+
+describe("per-tab view state", () => {
+  function twoTabs() {
+    const a: DocumentTab = {
+      ...tabWith(Array.from({ length: 5 }, (_, i) => page(`a${i + 1}`))),
+      id: "tab-a",
+      title: "A",
+    };
+    const b: DocumentTab = {
+      ...tabWith(Array.from({ length: 3 }, (_, i) => page(`b${i + 1}`))),
+      id: "tab-b",
+      title: "B",
+    };
+    useDocStore.setState({
+      tabs: [a, b],
+      activeId: "tab-a",
+      page: 5,
+      zoom: 1.75,
+      fitMode: null,
+      viewByTab: {},
+      history: {},
+      lastClosedTab: null,
+    });
+    return { a, b };
+  }
+
+  it("restores each tab's exact page, zoom, fit mode and scroll/pan across switches", () => {
+    const { a, b } = twoTabs();
+    useDocStore.getState().saveTabView(a.id, { scrollTop: 420, scrollLeft: 12, pan: { x: 3, y: 4 } });
+
+    useDocStore.getState().setActive(b.id);
+    let state = useDocStore.getState();
+    expect(state.page).toBe(1);
+    expect(state.zoom).toBeCloseTo(0.8);
+    expect(state.fitMode).toBe("page");
+
+    useDocStore.setState({ page: 2, zoom: 0.6, fitMode: "width" });
+    useDocStore.getState().setActive(a.id);
+    state = useDocStore.getState();
+    expect(state.page).toBe(5);
+    expect(state.zoom).toBeCloseTo(1.75);
+    expect(state.fitMode).toBeNull();
+    expect(state.viewByTab[a.id]).toMatchObject({ scrollTop: 420, scrollLeft: 12, pan: { x: 3, y: 4 } });
+
+    useDocStore.getState().setActive(b.id);
+    state = useDocStore.getState();
+    expect(state.page).toBe(2);
+    expect(state.zoom).toBeCloseTo(0.6);
+    expect(state.fitMode).toBe("width");
+  });
+
+  it("clamps a restored page to the tab's page count", () => {
+    const { a, b } = twoTabs();
+    useDocStore.getState().saveTabView(a.id, { page: 99 });
+    useDocStore.getState().setActive(b.id);
+    useDocStore.getState().setActive(a.id);
+    expect(useDocStore.getState().page).toBe(5);
+  });
+
+  it("cleans up the view entry when a tab closes and ignores unknown tabs", () => {
+    const { a } = twoTabs();
+    useDocStore.getState().saveTabView(a.id, { scrollTop: 10 });
+    useDocStore.getState().saveTabView("tab-missing", { scrollTop: 10 });
+    expect(useDocStore.getState().viewByTab["tab-missing"]).toBeUndefined();
+
+    useDocStore.getState().closeTab(a.id);
+    expect(useDocStore.getState().viewByTab[a.id]).toBeUndefined();
+    // A late unmount flush for the closed tab must not resurrect its entry.
+    useDocStore.getState().saveTabView(a.id, { scrollTop: 10 });
+    expect(useDocStore.getState().viewByTab[a.id]).toBeUndefined();
+  });
+
+  it("clearTabBaseLength drops the incremental base after a full export", () => {
+    const { a } = twoTabs();
+    useDocStore.setState({
+      tabs: useDocStore.getState().tabs.map((tab) =>
+        tab.id === a.id
+          ? { ...tab, pdf: { url: "", name: "a.pdf", pageCount: 5, bookmarks: [], baseLength: 12345 } }
+          : tab,
+      ),
+    });
+    useDocStore.getState().clearTabBaseLength(a.id);
+    const tab = useDocStore.getState().tabs.find((item) => item.id === a.id);
+    expect(tab?.pdf?.baseLength).toBeUndefined();
+    // Unknown tabs and tabs without a base are untouched no-ops.
+    useDocStore.getState().clearTabBaseLength("tab-missing");
+    expect(useDocStore.getState().tabs.find((item) => item.id === a.id)?.pdf?.name).toBe("a.pdf");
+  });
+});

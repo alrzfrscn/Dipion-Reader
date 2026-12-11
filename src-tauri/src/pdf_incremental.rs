@@ -86,7 +86,17 @@ pub fn read_tail(path: &Path) -> Option<Tail> {
     }
     let chunk_len = (startxref_abs - xref_at).min(1024 * 1024) as usize;
     let chunk = read_at(path, xref_at, chunk_len)?;
-    let base_len = trailer_number(&chunk, BASE_KEY)?;
+    // An xref stream's dictionary sits at the section start, but a classic
+    // xref's trailer dictionary sits at the section END, just before
+    // startxref — a section over 1 MB would hide it from the first window.
+    let mut base_len = trailer_number(&chunk, BASE_KEY);
+    if base_len.is_none() {
+        let tail_len = (startxref_abs - xref_at).min(64 * 1024) as usize;
+        if let Some(tail_chunk) = read_at(path, startxref_abs - tail_len as u64, tail_len) {
+            base_len = trailer_number(&tail_chunk, BASE_KEY);
+        }
+    }
+    let base_len = base_len?;
     if base_len < 100 || base_len >= file_len || base_len >= xref_at {
         return None;
     }
@@ -767,6 +777,8 @@ mod tests {
         doc.version = if classic { "1.4".into() } else { "1.5".into() };
         if classic {
             doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        } else {
+            doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
         }
         let pages_id = doc.new_object_id();
         let font_id = doc.add_object(dictionary! {

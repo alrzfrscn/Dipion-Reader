@@ -18,5 +18,9 @@ lopdf = { version = "0.47", default-features = false, features = ["rayon"] }
 rfd = { version = "0.17", default-features = false }
 tauri-plugin-single-instance = "2"
 
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]

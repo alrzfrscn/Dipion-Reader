@@ -81,7 +81,7 @@ const SIDECAR_HINT: &[u8] = b"%PDFMaster";
 /// Files this small are cheaper to scan whole than to seek around.
 const SIDECAR_SMALL_FILE: u64 = 4 * 1024 * 1024;
 const SIDECAR_HEAD_BYTES: u64 = 256 * 1024;
-const SIDECAR_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+const SIDECAR_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 const SIDECAR_CATALOG_BYTES: u64 = 64 * 1024;
 const KNOWN_LIMIT: usize = 500;
 
@@ -329,30 +329,34 @@ fn root_object(tail: &[u8]) -> Option<u64> {
 }
 
 /// Classic xref entry offset for `object`; compressed xrefs return None.
+/// Subsection headers are read in small windows and the matching entry is
+/// read at its absolute offset, so xref tables of any size work (the old
+/// fixed 64 KB window silently missed catalogs past ~3,276 objects).
 fn xref_object_offset(file: &mut std::fs::File, xref_at: u64, object: u64) -> Option<u64> {
-    let bytes = read_at(file, xref_at, 64 * 1024).ok()?;
-    let start = skip_space(&bytes, 0);
-    if !bytes[start..].starts_with(b"xref") {
+    let head = read_at(file, xref_at, 8192).ok()?;
+    let start = skip_space(&head, 0);
+    if !head[start..].starts_with(b"xref") {
         return None;
     }
-    let mut at = start + 4;
+    let mut pos = xref_at + (start + 4) as u64;
     loop {
-        at = skip_space(&bytes, at);
-        if bytes[at..].starts_with(b"trailer") {
+        let window = read_at(file, pos, 128).ok()?;
+        let at = skip_space(&window, 0);
+        if at >= window.len() {
             return None;
         }
-        let (first, next) = read_number(&bytes, at)?;
-        let (count, count_end) = read_number(&bytes, skip_space(&bytes, next))?;
-        let entries = skip_space(&bytes, count_end);
+        if window[at..].starts_with(b"trailer") {
+            return None;
+        }
+        let (first, next) = read_number(&window, at)?;
+        let (count, count_end) = read_number(&window, skip_space(&window, next))?;
+        let entries_abs = pos + skip_space(&window, count_end) as u64;
         if object >= first && object < first + count {
-            let entry = entries + ((object - first) as usize) * 20;
-            let digits = &bytes.get(entry..entry + 10)?;
-            return std::str::from_utf8(digits).ok()?.parse().ok();
+            let entry_at = entries_abs + (object - first) * 20;
+            let entry = read_at(file, entry_at, 10).ok()?;
+            return std::str::from_utf8(&entry).ok()?.trim().parse().ok();
         }
-        at = entries.checked_add(count as usize * 20)?;
-        if at >= bytes.len() {
-            return None;
-        }
+        pos = entries_abs.checked_add(count * 20)?;
     }
 }
 
@@ -392,7 +396,15 @@ fn scan_sidecar(path: &Path) -> bool {
     }
 
     // A foreign re-save may move the catalog; only then pay for the full scan.
-    if contains(&head, SIDECAR_HINT) || contains(&tail, SIDECAR_HINT) {
+    // Full exports carry /Creator (PDFMaster) and /Producer (PDF Master) in
+    // the tail Info dictionary, so either string earns the scan.
+    if contains(&head, SIDECAR_HINT)
+        || contains(&tail, SIDECAR_HINT)
+        || contains(&head, b"PDFMaster")
+        || contains(&tail, b"PDFMaster")
+        || contains(&head, b"PDF Master")
+        || contains(&tail, b"PDF Master")
+    {
         let _ = file.seek(SeekFrom::Start(0));
         return contains_marker(std::io::BufReader::new(file), 1024 * 1024).unwrap_or(false);
     }
@@ -501,6 +513,46 @@ fn get_boot_query() -> String {
 fn force_close_window(window: tauri::WebviewWindow) -> Result<(), String> {
     FORCE_CLOSE.store(true, Ordering::SeqCst);
     window.destroy().map_err(|error| error.to_string())
+}
+
+/// Only plain https URLs may be handed to the OS opener (About tab links).
+fn valid_external_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.len() > 8
+        && !url
+            .chars()
+            .any(|c| c <= ' ' || c == '"' || c == '<' || c == '>' || c == '`')
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !valid_external_url(&url) {
+        return Err("Only https:// URLs can be opened".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url.as_str()])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1092,6 +1144,27 @@ fn main() {
                     }
                 }
             }
+            // zoomHotkeysEnabled:false also disables pinch zoom in wry, which
+            // suppresses Precision Touchpad pinch wheel events entirely.
+            // Re-enable pinch only; Ctrl +/- scaling stays off.
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.with_webview(|webview| {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings5;
+                    use windows_core::Interface;
+                    unsafe {
+                        if let Ok(settings) = webview
+                            .controller()
+                            .CoreWebView2()
+                            .and_then(|core| core.Settings())
+                        {
+                            if let Ok(settings5) = settings.cast::<ICoreWebView2Settings5>() {
+                                let _ = settings5.SetIsPinchZoomEnabled(true);
+                            }
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1105,7 +1178,8 @@ fn main() {
             release_native_file,
             restore_native_file,
             clear_webview_cache,
-            force_close_window
+            force_close_window,
+            open_external_url
         ])
         // Let the frontend decide whether closing would lose edits.
         .on_window_event(|window, event| {
@@ -1130,7 +1204,8 @@ mod tests {
     use super::{
         allow_path, contains_marker, decode_component, file_response, find_startup_pdf_in,
         native_meta, parse_range, read_known_file, read_registered, release_native_file,
-        restore_candidate, scan_sidecar, write_atomic, write_known_file, RangeRequest, FILE_SEQ,
+        restore_candidate, scan_sidecar, valid_external_url, write_atomic, write_known_file,
+        RangeRequest, FILE_SEQ,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
@@ -1138,6 +1213,19 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn validates_https_only_external_urls() {
+        assert!(valid_external_url("https://github.com/alrzfrscn/PDF-Master"));
+        assert!(!valid_external_url("http://example.com"));
+        assert!(!valid_external_url("javascript:alert(1)"));
+        assert!(!valid_external_url("data:text/plain,hi"));
+        assert!(!valid_external_url(""));
+        assert!(!valid_external_url("https://"));
+        assert!(!valid_external_url("https://example.com/\"x"));
+        assert!(!valid_external_url("https://example.com/a b"));
+        assert!(!valid_external_url("https://example.com/`x`"));
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -1255,7 +1343,8 @@ mod tests {
     #[test]
     fn skips_a_middle_marker_without_a_hint() {
         let marker = b"PDFMasterAnnotations";
-        let (dir, path) = write_large("sidecar-middle", 5 * 1024 * 1024, 1024 * 1024, marker);
+        // 512 KB is past the 256 KB head and before the 4 MB tail window.
+        let (dir, path) = write_large("sidecar-middle", 5 * 1024 * 1024, 512 * 1024, marker);
         assert!(!scan_sidecar(&path));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1286,6 +1375,34 @@ mod tests {
             "xref\n0 2\n0000000000 65535 f \n{catalog_at:010} 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
         );
         data[xref_at..xref_at + xref.len()].copy_from_slice(xref.as_bytes());
+        std::fs::write(&path, &data).unwrap();
+
+        assert!(scan_sidecar(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_a_catalog_past_object_5000_in_a_large_classic_xref() {
+        let dir = temp_dir("sidecar-big-xref");
+        let path = dir.join("large.pdf");
+        let size = 5 * 1024 * 1024;
+        let mut data = vec![b' '; size];
+        // Catalog object 6000 in the dead zone: past the head window and
+        // before the tail window, so only the xref lookup can find it.
+        let catalog_at = 512 * 1024u64;
+        let catalog = b"6000 0 obj\n<< /Type /Catalog /PDFMasterAnnotations (pm1:x) >>\nendobj\n";
+        data[catalog_at as usize..catalog_at as usize + catalog.len()].copy_from_slice(catalog);
+        let xref_at = 2 * 1024 * 1024u64;
+        let mut xref = format!("xref\n0 6001\n0000000000 65535 f \n");
+        for _ in 1..6000 {
+            xref.push_str("0000000000 65535 f \n");
+        }
+        xref.push_str(&format!("{catalog_at:010} 00000 n \n"));
+        xref.push_str(&format!(
+            "trailer\n<< /Size 6001 /Root 6000 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+        ));
+        assert!(xref.len() > 64 * 1024, "fixture must exceed the old 64 KB window");
+        data[xref_at as usize..xref_at as usize + xref.len()].copy_from_slice(xref.as_bytes());
         std::fs::write(&path, &data).unwrap();
 
         assert!(scan_sidecar(&path));

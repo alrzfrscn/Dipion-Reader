@@ -2,7 +2,17 @@ import { memo, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import { FilePlus, FileText, FolderOpen, Image as ImageIcon, MoveHorizontal, Play, Scan, Search, Settings } from "lucide-react";
 import { clamp, clampPan, getWorkspaceInsets, PX_PER_MM, workspaceSafeArea, type PanOffset } from "../../lib/paper";
 import { measureRows, rowAt, visibleRows } from "../../lib/pageLayout";
-import { CANVAS_TOUCH_ACTION, pansFromBackground } from "../../lib/canvasInput";
+import {
+  CANVAS_TOUCH_ACTION,
+  canStartPinch,
+  isPinchPointer,
+  penRejectsTouch,
+  pinchDistance,
+  type PenTrackingState,
+  type PinchPair,
+  pansFromBackground,
+  wheelZoomFactor,
+} from "../../lib/canvasInput";
 import { pageSizeMm, pageTemplate } from "../../lib/pageUtils";
 import { markPdfScrollActivity } from "../../lib/pdfEngine";
 import { addImageStamp } from "../../lib/images";
@@ -10,7 +20,7 @@ import { openDocumentFile, pickAndOpenDocuments } from "../../lib/openFiles";
 import { readImageFile } from "../../lib/raster";
 import { useSearchStore } from "../../lib/pdfSearch";
 import { usePrefsStore } from "../../lib/prefs";
-import { useDocStore } from "../../stores/useDocStore";
+import { useDocStore, type TabViewState } from "../../stores/useDocStore";
 import { useContextMenuStore, keepsNativeMenu } from "../../stores/useContextMenuStore";
 import { useToolStore } from "../../stores/useToolStore";
 import { useUIStore, type GridStyle } from "../../stores/useUIStore";
@@ -138,6 +148,8 @@ interface PageViewProps {
   deferRender: boolean;
   register: (index: number, node: HTMLDivElement | null) => void;
   onActivate: (index: number) => void;
+  /** True while a stroke or pinch owns the input: page activation stays put. */
+  inputLocked?: boolean;
 }
 
 // Memoised with primitives: editing one page must not re-render every sheet.
@@ -159,6 +171,7 @@ const PageView = memo(function PageView({
   deferRender,
   register,
   onActivate,
+  inputLocked = false,
 }: PageViewProps) {
   const template = pageTemplate(page);
   const rotated = page.rotation === 90 || page.rotation === 270;
@@ -198,6 +211,7 @@ const PageView = memo(function PageView({
       className="paper-shadow relative shrink-0 overflow-hidden rounded-[2px]"
       style={{ width: boxW, height: boxH }}
       onPointerDownCapture={(event) => {
+        if (inputLocked) return;
         if (event.button === 0 || event.button === 2 || event.button === 5) onActivate(index);
       }}
     >
@@ -356,11 +370,24 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     targetX: number;
     targetY: number;
   } | null>(null);
-  const drag = useRef<{ x: number; y: number; panX: number; panY: number; scroll: boolean } | null>(null);
+  const drag = useRef<{ pointerId: number; x: number; y: number; panX: number; panY: number; scroll: boolean } | null>(null);
+  const penState = useRef<PenTrackingState>({ activePenId: null, lastPenUpAt: -Infinity });
+  const [inputLocked, setInputLocked] = useState(false);
   const programmaticScrollUntil = useRef(0);
   // A re-fit for the same request keeps the reader's place; a new one starts at the page top.
   const fitScrollKey = useRef("");
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  // The view this tab was left in (keyed mount: captured once, before any fit runs).
+  const savedViewRef = useRef<TabViewState | null>(useDocStore.getState().viewByTab[tab.id] ?? null);
+  const mountFitEpochRef = useRef(fitEpoch);
+  const savedView = savedViewRef.current;
+  const restorePendingRef = useRef(
+    Boolean(savedView && (savedView.scrollTop !== 0 || savedView.scrollLeft !== 0 || savedView.pan.x !== 0 || savedView.pan.y !== 0)),
+  );
+  const firstViewModeRunRef = useRef(true);
+  const scrollPosRef = useRef<{ top: number | null; left: number | null }>({ top: null, left: null });
+  const [pan, setPan] = useState(() => savedViewRef.current?.pan ?? { x: 0, y: 0 });
+  const panRef = useRef(pan);
+  panRef.current = pan;
   // A second finger takes over from the one-finger pan; its pointerdown must not start one.
   const pinching = useRef(false);
   const [spaceDown, setSpaceDown] = useState(false);
@@ -372,6 +399,38 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   const [deferPdfRender, setDeferPdfRender] = useState(false);
   const scrollSample = useRef({ at: 0, top: 0 });
   const deferTimer = useRef(0);
+
+  // Track the pressed stylus anywhere in the window so a resting palm can be
+  // rejected, and mirror stroke/pinch ownership into PageView activation.
+  useEffect(() => {
+    const down = (event: PointerEvent) => {
+      if (event.pointerType === "pen") penState.current.activePenId = event.pointerId;
+    };
+    const up = (event: PointerEvent) => {
+      if (event.pointerType === "pen" && penState.current.activePenId === event.pointerId) {
+        penState.current.activePenId = null;
+        penState.current.lastPenUpAt = performance.now();
+      }
+    };
+    const lock = () => setInputLocked(true);
+    const unlock = () => setInputLocked(false);
+    window.addEventListener("pointerdown", down, { capture: true });
+    window.addEventListener("pointerup", up, { capture: true });
+    window.addEventListener("pointercancel", up, { capture: true });
+    window.addEventListener("pm:stroke-begin", lock);
+    window.addEventListener("pm:pinch-start", lock);
+    window.addEventListener("pm:stroke-end", unlock);
+    window.addEventListener("pm:pinch-end", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("pm:stroke-begin", lock);
+      window.removeEventListener("pm:pinch-start", lock);
+      window.removeEventListener("pm:stroke-end", unlock);
+      window.removeEventListener("pm:pinch-end", unlock);
+    };
+  }, []);
 
   /** Rendered size of one row at `scale`; rows of mixed page sizes differ. */
   const rowMetrics = (row: number[], scale: number) => {
@@ -604,35 +663,64 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     const element = viewportRef.current;
     if (!element) return;
     const pointers = new Map<number, { x: number; y: number }>();
+    let pair: PinchPair | null = null;
     let pinch: { distance: number; zoom: number; center: { x: number; y: number } } | null = null;
-    const midpoint = (): { x: number; y: number } => {
-      const points = [...pointers.values()];
-      return { x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2 };
+    const pairPoints = (): [{ x: number; y: number }, { x: number; y: number }] | null => {
+      if (!pair) return null;
+      const a = pointers.get(pair[0]);
+      const b = pointers.get(pair[1]);
+      return a && b ? [a, b] : null;
     };
-    const onDown = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") return;
-      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (pointers.size !== 2) return;
+    const midpoint = (): { x: number; y: number } => {
+      const [a, b] = pairPoints() ?? [{ x: 0, y: 0 }, { x: 0, y: 0 }];
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    };
+    const endPinch = () => {
+      pair = null;
+      pointers.clear();
+      if (pinch) window.dispatchEvent(new Event("pm:pinch-end"));
+      pinch = null;
+      pinching.current = false;
+    };
+    const startPinch = (event: PointerEvent) => {
+      const ids = [...pointers.keys()];
+      const points = pairPoints.call(null) ?? (() => {
+        const values = [...pointers.values()];
+        return [values[0], values[1]] as [{ x: number; y: number }, { x: number; y: number }];
+      })();
+      const distance = pinchDistance(points[0], points[1]);
+      if (!canStartPinch(distance)) return false;
+      pair = [ids[0], ids[1]];
       event.preventDefault();
       window.dispatchEvent(new Event("pm:cancel-draft"));
       window.dispatchEvent(new Event("pm:pinch-start"));
       drag.current = null;
       pinching.current = true;
-      const center = midpoint();
-      const points = [...pointers.values()];
-      pinch = {
-        distance: Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) || 1,
-        zoom: useDocStore.getState().zoom,
-        center,
-      };
+      pinch = { distance: distance || 1, zoom: useDocStore.getState().zoom, center: midpoint() };
+      return true;
+    };
+    const onDown = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") return;
+      // A pressed stylus (or a palm still settling after pen-up) rejects touches.
+      const onPaper = Boolean((event.target as HTMLElement | null)?.closest?.(".page-paper"));
+      if (penRejectsTouch(penState.current, performance.now(), onPaper)) return;
+      if (pair || pointers.size >= 2) return; // locked pair (or full): extra touches never join
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size === 2) startPinch(event);
     };
     const onMove = (event: PointerEvent) => {
+      if (pair && !isPinchPointer(pair, event.pointerId)) return;
       if (!pointers.has(event.pointerId)) return;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (!pinch || pointers.size < 2) return;
+      if (!pair) {
+        if (pointers.size === 2) startPinch(event);
+        return;
+      }
+      if (!pinch) return;
       event.preventDefault();
-      const points = [...pointers.values()];
-      const distance = Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y) || 1;
+      const points = pairPoints();
+      if (!points) return;
+      const distance = pinchDistance(points[0], points[1]) || 1;
       const center = midpoint();
       const zoom = clamp(pinch.zoom * (distance / pinch.distance), 0.1, 6);
       if (zoom === useDocStore.getState().zoom) {
@@ -659,21 +747,38 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       useDocStore.setState({ zoom, fitMode: null });
     };
     const onUp = (event: PointerEvent) => {
+      if (pair && !isPinchPointer(pair, event.pointerId)) return;
       pointers.delete(event.pointerId);
-      if (pointers.size >= 2) return;
-      if (pinch) window.dispatchEvent(new Event("pm:pinch-end"));
-      pinch = null;
-      pinching.current = false;
+      if (pair && pointers.size < 2) endPinch();
+    };
+    // A real stylus press always wins over a touch gesture in flight.
+    const onPenDown = (event: PointerEvent) => {
+      if (event.pointerType !== "pen") return;
+      if (pair) endPinch();
+      drag.current = null;
+    };
+    const resetAll = () => {
+      endPinch();
+      drag.current = null;
+    };
+    const onVisibility = () => {
+      if (document.hidden) resetAll();
     };
     element.addEventListener("pointerdown", onDown, { capture: true });
     element.addEventListener("pointermove", onMove, { capture: true, passive: false });
     element.addEventListener("pointerup", onUp, { capture: true });
     element.addEventListener("pointercancel", onUp, { capture: true });
+    window.addEventListener("pointerdown", onPenDown, { capture: true });
+    window.addEventListener("blur", resetAll);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       element.removeEventListener("pointerdown", onDown, true);
       element.removeEventListener("pointermove", onMove, true);
       element.removeEventListener("pointerup", onUp, true);
       element.removeEventListener("pointercancel", onUp, true);
+      window.removeEventListener("pointerdown", onPenDown, true);
+      window.removeEventListener("blur", resetAll);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [continuous]);
 
@@ -686,6 +791,21 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     };
     element.addEventListener("touchmove", onTouchMove, { capture: true, passive: false });
     return () => element.removeEventListener("touchmove", onTouchMove, true);
+  }, []);
+
+  // Returning to a tab restores its exact scroll/pan; the fit effect below must
+  // not centre or jump-to-top over it (guarded by restorePendingRef).
+  useLayoutEffect(() => {
+    const saved = savedViewRef.current;
+    if (!saved || !restorePendingRef.current) return;
+    const scroller = scrollRef.current;
+    if (scroller) {
+      programmaticScrollUntil.current = Date.now() + 400;
+      scroller.scrollTop = saved.scrollTop;
+      scroller.scrollLeft = saved.scrollLeft;
+    }
+    if (saved.pan.x !== 0 || saved.pan.y !== 0) setPan(saved.pan);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Fit to the safe workspace between the floating side rails whenever that fit
@@ -708,7 +828,10 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       const byHeight = (rect.height - (continuous ? 24 + 48 : 16)) / Math.max(1, metrics.height);
       const nextZoom = clamp(fitMode === "width" ? byWidth : Math.min(byWidth, byHeight), 0.1, 6);
       useDocStore.setState({ zoom: nextZoom });
-      setPan({ x: 0, y: 0 });
+      // An explicit fit (fitEpoch bumped) applies normally; only the mount-time
+      // restore keeps the saved pan instead of recentring.
+      const restoring = restorePendingRef.current && fitEpoch === mountFitEpochRef.current;
+      setPan(restoring && savedViewRef.current ? savedViewRef.current.pan : { x: 0, y: 0 });
       if (continuous) {
         const key = `${fitEpoch}|${tab.id}|${viewMode}`;
         const jump = fitScrollKey.current !== key;
@@ -718,6 +841,12 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           const active = useDocStore.getState().page - 1;
           const scroller = scrollRef.current;
           if (!scroller) return;
+          if (restoring && savedViewRef.current) {
+            scroller.scrollTop = savedViewRef.current.scrollTop;
+            scroller.scrollLeft = savedViewRef.current.scrollLeft;
+            restorePendingRef.current = false;
+            return;
+          }
           centerPage(active, scroller);
           // A rail or window resize re-fits; jumping to the top there would lose the reader.
           if (jump) scrollPageToTop(active);
@@ -780,6 +909,12 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   }, [zoom, continuous, leftInset, rightInset, rows]);
 
   useEffect(() => {
+    // The mount run must not wipe a restored pan; later view-mode changes reset it.
+    if (firstViewModeRunRef.current && restorePendingRef.current) {
+      firstViewModeRunRef.current = false;
+      return;
+    }
+    firstViewModeRunRef.current = false;
     setPan({ x: 0, y: 0 });
   }, [viewMode]);
 
@@ -797,17 +932,24 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   useEffect(() => {
     const element = viewportRef.current;
     if (!element) return;
-    const applyWheelZoom = (deltaY: number, deltaMode: number, clientX: number, clientY: number) => {
-      captureZoomAnchor(clientX, clientY);
-      // Line/page deltas are rare but legal; normalise them to pixels.
-      const delta = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 400 : deltaY;
-      if (delta === 0) return;
-      // A precision touchpad sends many tiny fractional deltas; a mouse notch is
-      // large. Different gains keep both from feeling either sticky or violent,
-      // and the clamp stops one huge event from jumping the whole zoom range.
-      const trackpad = Math.abs(delta) < 30;
-      const factor = Math.min(1.35, Math.max(0.74, Math.exp(-delta * (trackpad ? 0.012 : 0.0025))));
+    // 120 Hz touchpad events are coalesced into one anchored zoom per frame.
+    let raf = 0;
+    let queuedFactor = 1;
+    let anchor: { x: number; y: number } | null = null;
+    const flushWheelZoom = () => {
+      raf = 0;
+      const factor = queuedFactor;
+      queuedFactor = 1;
+      const point = anchor;
+      anchor = null;
+      if (factor === 1 || !point) return;
+      captureZoomAnchor(point.x, point.y);
       useDocStore.setState({ zoom: clamp(useDocStore.getState().zoom * factor, 0.1, 6), fitMode: null });
+    };
+    const applyWheelZoom = (deltaY: number, deltaMode: number, clientX: number, clientY: number) => {
+      queuedFactor = Math.min(2.5, Math.max(0.4, queuedFactor * wheelZoomFactor(deltaY, deltaMode)));
+      anchor = { x: clientX, y: clientY };
+      if (!raf) raf = requestAnimationFrame(flushWheelZoom);
     };
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey) {
@@ -829,11 +971,42 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       const rect = element.getBoundingClientRect();
       applyWheelZoom(event.deltaY, event.deltaMode, rect.left + rect.width / 2, rect.top + rect.height / 2);
     };
+    // Safari/macOS pinch arrives as gesture events, never as ctrl+wheel.
+    let lastGestureScale = 1;
+    const gestureScale = (event: Event): number => {
+      const scale = (event as unknown as { scale?: number }).scale;
+      return typeof scale === "number" && scale > 0 ? scale : 1;
+    };
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      lastGestureScale = gestureScale(event);
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      const scale = gestureScale(event);
+      if (scale === lastGestureScale) return;
+      const factor = clamp(scale / lastGestureScale, 0.8, 1.25);
+      lastGestureScale = scale;
+      const rect = element.getBoundingClientRect();
+      captureZoomAnchor(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      useDocStore.setState({ zoom: clamp(useDocStore.getState().zoom * factor, 0.1, 6), fitMode: null });
+    };
+    const onGestureEnd = (event: Event) => {
+      event.preventDefault();
+      lastGestureScale = 1;
+    };
     element.addEventListener("wheel", onWheel, { capture: true, passive: false });
     window.addEventListener("wheel", onWindowWheel, { capture: true, passive: false });
+    element.addEventListener("gesturestart", onGestureStart as EventListener, { passive: false });
+    element.addEventListener("gesturechange", onGestureChange as EventListener, { passive: false });
+    element.addEventListener("gestureend", onGestureEnd as EventListener, { passive: false });
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       element.removeEventListener("wheel", onWheel, true);
       window.removeEventListener("wheel", onWindowWheel, true);
+      element.removeEventListener("gesturestart", onGestureStart as EventListener);
+      element.removeEventListener("gesturechange", onGestureChange as EventListener);
+      element.removeEventListener("gestureend", onGestureEnd as EventListener);
     };
   }, [continuous]);
 
@@ -962,6 +1135,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       const element = scrollRef.current;
       if (element) {
         const top = element.scrollTop;
+        scrollPosRef.current = { top, left: element.scrollLeft };
         setScrollTop(top);
         if (continuous && tab.pdf?.url) markPdfScrollActivity(tab.pdf.url);
         if (continuous) {
@@ -995,7 +1169,16 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     () => () => {
       cancelAnimationFrame(scrollFrame.current);
       if (deferTimer.current) window.clearTimeout(deferTimer.current);
+      // Leaving the tab (switch/close): flush exact scroll/pan. Closed tabs are
+      // dropped by saveTabView's unknown-tab guard, so nothing resurrects.
+      const scroller = scrollRef.current;
+      useDocStore.getState().saveTabView(tab.id, {
+        scrollTop: scrollPosRef.current.top ?? scroller?.scrollTop ?? 0,
+        scrollLeft: scrollPosRef.current.left ?? scroller?.scrollLeft ?? 0,
+        pan: panRef.current,
+      });
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -1003,10 +1186,17 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
     if (pinching.current) return;
     // Empty space beside a page is never a drawing surface: it always pans.
     const onPaper = Boolean((event.target as HTMLElement).closest?.(".page-paper"));
+    // A pressed/recently lifted stylus rejects palm touches on the sheet.
+    if (event.pointerType === "touch" && penRejectsTouch(penState.current, performance.now(), onPaper)) return;
+    if (event.pointerType === "pen") {
+      penState.current.activePenId = event.pointerId;
+      drag.current = null; // pen press ends any touch pan and takes priority
+    }
     const touchPan = pansFromBackground(event.pointerType, onPaper, touchDrawEnabled, canPan);
     if (continuous) {
       if (!touchPan && event.button !== 1) return;
       drag.current = {
+        pointerId: event.pointerId,
         x: event.clientX,
         y: event.clientY,
         panX: scrollRef.current?.scrollLeft ?? 0,
@@ -1017,13 +1207,13 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       return;
     }
     if (!touchPan && event.button !== 1) return;
-    drag.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y, scroll: false };
+    drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y, scroll: false };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const current = drag.current;
-    if (!current) return;
+    if (!current || event.pointerId !== current.pointerId) return;
     if (current.scroll) {
       const element = scrollRef.current;
       if (!element) return;
@@ -1038,6 +1228,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   };
 
   const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (drag.current && event.pointerId !== drag.current.pointerId) return;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
@@ -1076,6 +1267,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           deferRender={deferPdfRender}
           register={registerPage}
           onActivate={activate}
+          inputLocked={inputLocked}
         />
       );
     });
@@ -1088,7 +1280,8 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={() => {
+      onPointerCancel={(event) => {
+        if (drag.current && event.pointerId !== drag.current.pointerId) return;
         drag.current = null;
       }}
       onContextMenu={(event) => {

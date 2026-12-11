@@ -37,12 +37,18 @@ export function paperGeometry(template: PaperTemplate, landscape = false): Paper
   const grid = template.grid;
   if (!grid) return empty;
 
-  const bounds = template.bounds ?? { left: 0, top: 0, right: 0, bottom: 0 };
-  const x0 = bounds.left;
-  const x1 = widthMm - bounds.right;
-  const y0 = bounds.top;
-  const y1 = heightMm - bounds.bottom;
-  if (x1 <= x0 || y1 <= y0) return empty;
+  // Legacy asymmetric margins are symmetrised unless the recipe names a side
+  // margin intentionally ("Margin Left", "Rand", ...), so the grid block can
+  // be snapped and centred dead-center on the sheet.
+  const raw = template.bounds;
+  const asymmetric = /\b(left|right|both|rand)\b/i.test(`${template.name} ${template.detail ?? ""}`);
+  const marginX = raw ? (asymmetric ? raw.left : Math.min(raw.left, raw.right)) : 0;
+  const marginXR = raw ? (asymmetric ? raw.right : marginX) : 0;
+  const marginY = raw ? (asymmetric ? raw.top : Math.min(raw.top, raw.bottom)) : 0;
+  const marginYB = raw ? (asymmetric ? raw.bottom : marginY) : 0;
+  const availW = widthMm - marginX - marginXR;
+  const availH = heightMm - marginY - marginYB;
+  if (availW <= 0 || availH <= 0) return empty;
 
   const base: string[] = [];
   const minor: string[] = [];
@@ -54,26 +60,36 @@ export function paperGeometry(template: PaperTemplate, landscape = false): Paper
     return base;
   };
   const round = (value: number) => Number(value.toFixed(3));
-  const horizontal = (step: number) => {
-    for (let index = 1; y0 + index * step < y1; index += 1) {
-      const y = round(y0 + index * step);
-      bucket(index).push(`M${round(x0)} ${y}H${round(x1)}`);
-    }
-  };
-  const vertical = (step: number) => {
-    for (let index = 1; x0 + index * step < x1; index += 1) {
-      const x = round(x0 + index * step);
-      bucket(index).push(`M${x} ${round(y0)}V${round(y1)}`);
-    }
+
+  // Span snapped to whole major cells (or whole steps), then centred in the
+  // available region so opposite margins are exactly equal.
+  const axis = (avail: number, step: number): { start: number; count: number } | null => {
+    if (!(step > 0) || avail <= 0) return null;
+    const snap = grid.highlightMajor ? step * grid.highlightMajor : step;
+    let span = Math.floor(avail / snap) * snap;
+    if (span < snap) span = Math.floor(avail / step) * step;
+    if (span <= 0) return null;
+    return { start: (avail - span) / 2, count: Math.round(span / step) };
   };
 
-  if (grid.kind === "grid") {
-    const step = grid.deltaMm ?? 5;
-    horizontal(step);
-    vertical(step);
-  } else {
-    if (grid.deltaYMm) horizontal(grid.deltaYMm);
-    if (grid.deltaXMm) vertical(grid.deltaXMm);
+  const stepX = grid.kind === "grid" ? grid.deltaMm ?? 5 : grid.deltaXMm;
+  const stepY = grid.kind === "grid" ? grid.deltaMm ?? 5 : grid.deltaYMm;
+  const xAxis = stepX ? axis(availW, stepX) : null;
+  const yAxis = stepY ? axis(availH, stepY) : null;
+  const blockX0 = xAxis ? marginX + xAxis.start : marginX;
+  const blockX1 = xAxis && stepX ? blockX0 + xAxis.count * stepX : widthMm - marginXR;
+  const blockY0 = yAxis ? marginY + yAxis.start : marginY;
+  const blockY1 = yAxis && stepY ? blockY0 + yAxis.count * stepY : heightMm - marginYB;
+
+  if (yAxis && stepY) {
+    for (let index = 0; index <= yAxis.count; index += 1) {
+      bucket(index).push(`M${round(blockX0)} ${round(blockY0 + index * stepY)}H${round(blockX1)}`);
+    }
+  }
+  if (xAxis && stepX) {
+    for (let index = 0; index <= xAxis.count; index += 1) {
+      bucket(index).push(`M${round(blockX0 + index * stepX)} ${round(blockY0)}V${round(blockY1)}`);
+    }
   }
 
   return {

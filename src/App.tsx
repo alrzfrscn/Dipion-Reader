@@ -27,6 +27,7 @@ import {
 } from "./lib/nativeFiles";
 import { openDocumentFile, openNativeFile, pickAndOpenDocuments } from "./lib/openFiles";
 import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
+import { useDiskAutoSave } from "./lib/autoSave";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
 import { TOOL_BY_ID } from "./lib/tools";
@@ -110,6 +111,7 @@ export default function App() {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const ready = useRef(false);
   const saveFailed = useRef(false);
+  useDiskAutoSave();
 
   // Restore the last workspace, then autosave every change to IndexedDB.
   useEffect(() => {
@@ -294,6 +296,15 @@ export default function App() {
     };
     window.addEventListener("pm:stroke-begin", onStrokeBegin);
     return () => window.removeEventListener("pm:stroke-begin", onStrokeBegin);
+  }, []);
+
+  // Ctrl/⌘+wheel is document zoom everywhere, never WebView2 chrome scaling.
+  useEffect(() => {
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    };
+    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => window.removeEventListener("wheel", onWheel, true);
   }, []);
 
   // Images arrive through the clipboard as files, not annotations.

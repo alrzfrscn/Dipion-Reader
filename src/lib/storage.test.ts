@@ -34,7 +34,7 @@ const stores: WorkspaceStores = {
   customScales: [{ id: "scale-2.5", label: "1:2.5", denominator: 2.5 }],
   activeScaleId: "scale-2.5",
   shortcuts: { ...DEFAULT_SHORTCUTS, pen: "Ctrl+Shift+9" },
-  prefs: { scratchOut: false, measureUnit: "in", snapshotDpi: 300, touchDrawEnabled: false },
+  prefs: { scratchOut: false, measureUnit: "in", snapshotDpi: 300, touchDrawEnabled: false, autoSave: false },
   theme: "sepia",
 };
 
@@ -76,6 +76,27 @@ describe("workspace backup", () => {
 
   it("ignores absent stores on import", () => {
     expect(() => applyWorkspaceStores(undefined)).not.toThrow();
+  });
+
+  it("collects the autoSave preference from the prefs store", () => {
+    applyWorkspaceStores({ ...stores, prefs: { ...stores.prefs, autoSave: true } });
+    expect(collectWorkspaceStores().prefs.autoSave).toBe(true);
+    applyWorkspaceStores(stores);
+    expect(collectWorkspaceStores().prefs.autoSave).toBe(false);
+  });
+
+  it("sanitizes autoSave in backups, defaulting v2 files that omit it to false", async () => {
+    const onText = await (await workspaceBackup(tabs, "doc-a", { ...stores, prefs: { ...stores.prefs, autoSave: true } })).text();
+    expect(parseWorkspaceBackup(onText)?.stores?.prefs.autoSave).toBe(true);
+
+    const legacy = JSON.stringify({
+      version: 2,
+      savedAt: "2025-01-01",
+      activeId: "doc-a",
+      tabs,
+      stores: { ...stores, prefs: { scratchOut: false, measureUnit: "mm", snapshotDpi: 150, touchDrawEnabled: false } },
+    });
+    expect(parseWorkspaceBackup(legacy)?.stores?.prefs.autoSave).toBe(false);
   });
 
   it("round-trips PDF bytes as base64", async () => {

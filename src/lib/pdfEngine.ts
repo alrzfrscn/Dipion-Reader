@@ -854,6 +854,11 @@ export async function loadSidecar(bytes: Uint8Array): Promise<SerializedDocument
   return readSidecar(doc);
 }
 
+/** Cheap byte scan: does this file carry a PDF Master sidecar at all? */
+export function hasSidecarMarker(bytes: Uint8Array): boolean {
+  return containsAscii(bytes, SIDECAR_KEY);
+}
+
 /** Loads a saved PDF once, returning its sidecar and the bytes with baked ink removed. */
 export async function loadAndStripSidecarCore(
   bytes: Uint8Array,
@@ -1599,32 +1604,53 @@ function isInkStream(pdf: PDFDocument, entry: PDFObject): boolean {
 
 /**
  * Opens a marked-content block around the stream pdf-lib just created for the
- * annotations, so a reopen can identify and strip exactly that ink.
+ * annotations, so a reopen can identify and strip exactly that ink. Handles
+ * every `/Contents` shape (absent, single ref, array): pdf-lib normally
+ * appends its session stream as the last array entry, but when no session
+ * stream is found a dedicated tagged stream is appended instead. An original
+ * stream is never tagged — stripping would delete real page content.
  */
 function markInkStream(pdf: PDFDocument, page: PDFPage, before: number): void {
-  const entry = page.node.Contents();
-  if (!(entry instanceof PDFArray) || entry.size() <= before) return;
-  const last = entry.size() - 1;
-  const stream = pdf.context.lookup(entry.get(last));
-  if (stream instanceof PDFContentStream) {
+  const entries = contentStreamEntries(page);
+  const last = entries.length - 1;
+  const lastEntry = entries[last];
+  if (lastEntry && isInkStream(pdf, lastEntry)) return;
+  const stream = lastEntry ? pdf.context.lookup(lastEntry) : null;
+  const ours = stream instanceof PDFContentStream || entries.length > before;
+  const writeContents = (next: PDFObject[]) => {
+    const array = PDFArray.withContext(pdf.context);
+    for (const streamRef of next) array.push(streamRef);
+    page.node.set(PDFName.of("Contents"), array);
+  };
+  if (ours && stream instanceof PDFContentStream) {
     // shortcut: reads pdf-lib's private `operators`; upgrade if that field is renamed.
     const operators = (stream as unknown as { operators: PDFOperator[] }).operators;
     operators.unshift(PDFOperator.of(PDFOperatorNames.BeginMarkedContent, [PDFName.of(INK_TAG)]));
     stream.push(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
     return;
   }
-  // Defensive: pdf-lib draws through PDFContentStream today, but a raw stream
-  // can be wrapped by rewriting its bytes into a new uncompressed stream.
-  if (!(stream instanceof PDFRawStream)) return;
-  const body = contentStreamBytes(pdf, entry.get(last));
-  if (!body || containsAscii(body, INK_MARKER)) return;
-  const head = new TextEncoder().encode(`${INK_MARKER} BMC\n`);
-  const tail = new TextEncoder().encode("\nEMC");
-  const wrapped = new Uint8Array(head.length + body.length + tail.length);
-  wrapped.set(head, 0);
-  wrapped.set(body, head.length);
-  wrapped.set(tail, head.length + body.length);
-  entry.set(last, pdf.context.register(PDFRawStream.of(pdf.context.obj({}), wrapped)));
+  if (ours && stream instanceof PDFRawStream) {
+    // Defensive: pdf-lib draws through PDFContentStream today, but a raw
+    // session stream can be wrapped by rewriting into a new tagged stream.
+    const body = contentStreamBytes(pdf, lastEntry);
+    if (body && !containsAscii(body, INK_MARKER)) {
+      const head = new TextEncoder().encode(`${INK_MARKER} BMC\n`);
+      const tail = new TextEncoder().encode("\nEMC");
+      const wrapped = new Uint8Array(head.length + body.length + tail.length);
+      wrapped.set(head, 0);
+      wrapped.set(body, head.length);
+      wrapped.set(tail, head.length + body.length);
+      const next = [...entries];
+      next[last] = pdf.context.register(PDFRawStream.of(pdf.context.obj({}), wrapped));
+      writeContents(next);
+      return;
+    }
+    if (body) return;
+  }
+  // No session stream to tag (draws produced nothing): append a dedicated
+  // tagged stream so the page still carries a strippable ink marker last.
+  const marker = new TextEncoder().encode(`${INK_MARKER} BMC\nEMC`);
+  writeContents([...entries, pdf.context.register(PDFRawStream.of(pdf.context.obj({}), marker))]);
 }
 
 function serializedFromInput(input: PdfExportInput, traces: PageTrace[]): SerializedDocument {
@@ -2037,6 +2063,7 @@ export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets
 
   const pdf = inPlace ? source! : await PDFDocument.create();
   pdf.setTitle(input.title);
+  pdf.setCreator("PDFMaster");
   pdf.setProducer("PDF Master");
 
   const images = new Map<string, Promise<PDFImage | null>>();
@@ -2143,6 +2170,7 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
 export async function combinePdfs(parts: Uint8Array[]): Promise<Uint8Array> {
   if (parts.length < 2) throw new Error("Combining documents needs at least two PDFs");
   const merged = await PDFDocument.create();
+  merged.setCreator("PDFMaster");
   merged.setProducer("PDF Master");
   for (const bytes of parts) {
     const source = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });

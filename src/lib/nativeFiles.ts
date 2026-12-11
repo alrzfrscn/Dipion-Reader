@@ -155,6 +155,15 @@ export async function nativeCloseRequestedListener(handler: () => void): Promise
   return nativeEventListener("pm:close-requested", () => handler());
 }
 
+/** Opens an https URL in the system browser; the shell validates the scheme. */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isNativeShell()) {
+    await call<void>("open_external_url", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 /** Destroys the window after the user confirmed discarding unsaved edits. */
 export async function nativeForceClose(): Promise<void> {
   await call<void>("force_close_window");

@@ -20,6 +20,7 @@ import {
   encodeSidecar,
   exportInputFromTab,
   exportPdf,
+  hasSidecarMarker,
   loadAndStripSidecar,
   loadSidecar,
   mergeSidecarPages,
@@ -334,7 +335,8 @@ describe("PDF engine", () => {
     // One `f` per marker, not one per swept sub-path, so overlaps stay uniform.
     expect(lines.filter((line) => line === "f")).toHaveLength(4);
     expect(lines.filter((line) => line === "S")).toHaveLength(0);
-    expect(lines.filter((line) => line === "h").length).toBeGreaterThan(8);
+    // Flat straight strokes subdivide minimally (2 sub-paths per marker).
+    expect(lines.filter((line) => line === "h").length).toBeGreaterThan(4);
   });
 
   it("keeps all four highlighter tip styles in the sidecar", async () => {
@@ -412,6 +414,132 @@ describe("PDF engine", () => {
     expect(cleanContent).not.toContain("/PDFMasterInk");
     expect(cleanContent).toContain("0 0 0 rg");
     expect(contentsOf(clean, 1)).toHaveLength(sidecar!.pages[1].cleanStreamCount!);
+  });
+
+  it("tags and strips ink on a blank (0-stream) source page", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]); // no drawing: page has no content stream at all
+    const pen: PenAnnotation = {
+      id: "pen-blank",
+      type: "pen",
+      points: [
+        [10, 10, 0.5],
+        [60, 10, 0.5],
+        [30, 40, 0.5],
+      ],
+      color: "#101114",
+      thicknessMm: 2,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const bytes = await exportPdf({
+      title: "Blank",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [pen] },
+      ],
+    });
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.pages[0].cleanStreamCount).toBe(0);
+    const baked = await PDFDocument.load(bytes);
+    const bakedStreams = contentsOf(baked, 0);
+    expect(bakedStreams.length).toBeGreaterThan(0);
+    const ink = await decodeStream(baked, bakedStreams[bakedStreams.length - 1]);
+    expect(ink).toContain("/PDFMasterInk BMC");
+
+    const clean = await PDFDocument.load(await stripBakedInkStreams(bytes, sidecar));
+    expect(await decodedContents(clean, 0)).not.toContain("/PDFMasterInk");
+    // cleanStreamCount 0: /Contents is removed wholesale, so no stroke remains.
+    expect(contentsOf(clean, 0)).toHaveLength(0);
+  });
+
+  it("tags and strips ink on a single-stream source page", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const pen: PenAnnotation = {
+      id: "pen-single",
+      type: "pen",
+      points: [
+        [10, 10, 0.5],
+        [60, 10, 0.5],
+        [30, 40, 0.5],
+      ],
+      color: "#101114",
+      thicknessMm: 2,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const bytes = await exportPdf({
+      title: "Single",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [pen] },
+      ],
+    });
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.pages[0].cleanStreamCount).toBe(1);
+    const baked = await PDFDocument.load(bytes);
+    const bakedStreams = contentsOf(baked, 0);
+    const ink = await decodeStream(baked, bakedStreams[bakedStreams.length - 1]);
+    expect(ink).toContain("/PDFMasterInk BMC");
+
+    const clean = await PDFDocument.load(await stripBakedInkStreams(bytes, sidecar));
+    const cleanContent = await decodedContents(clean, 0);
+    expect(cleanContent).not.toContain("/PDFMasterInk");
+    // The original single stream survives untouched.
+    expect(cleanContent).toContain("0 0 0 rg");
+  });
+
+  it("detects the sidecar marker in exported bytes only", async () => {
+    const bytes = await exportPdf({
+      title: "Marker",
+      mode: "editable",
+      pages: [{ templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, annotations: [] }],
+    });
+    expect(hasSidecarMarker(bytes)).toBe(true);
+    expect(hasSidecarMarker(new TextEncoder().encode("%PDF-1.4 third-party"))).toBe(false);
+  });
+
+  it("exports a sharp-corner pen stroke as capsules under a single fill operator", async () => {
+    const pen: PenAnnotation = {
+      id: "pen-capsule",
+      type: "pen",
+      points: [
+        [10, 10, 0.5],
+        [60, 10, 0.5],
+        [61, 11, 0.5],
+        [12, 14, 0.5],
+      ],
+      color: "#101114",
+      thicknessMm: 2,
+      opacity: 0.5,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const bytes = await exportPdf({
+      title: "Capsule",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        { templateId: "paper-000", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, pdfPageIndex: 1, annotations: [pen] },
+      ],
+    });
+    const pdf = await PDFDocument.load(bytes);
+    // Decode only the ink stream (last), so the source page's own fill is excluded.
+    const streams = contentsOf(pdf, 0);
+    const content = await decodeStream(pdf, streams[streams.length - 1]);
+    expect(content).toContain("/PDFMasterInk BMC");
+    const operators = content.split("\n").map((line) => line.trim());
+    // Uniform opacity needs ONE nonzero fill for every capsule sub-path.
+    expect(operators.filter((op) => op === "f")).toHaveLength(1);
+    expect(operators.some((op) => op === "f*")).toBe(false);
+    expect(operators.some((op) => /\bl$/i.test(op))).toBe(true);
   });
 
   it("bakes a page rotation once and restores it on reopen", async () => {

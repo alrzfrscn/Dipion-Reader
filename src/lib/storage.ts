@@ -284,6 +284,7 @@ export function collectWorkspaceStores(): WorkspaceStores {
       measureUnit: prefs.measureUnit,
       snapshotDpi: prefs.snapshotDpi,
       touchDrawEnabled: prefs.touchDrawEnabled,
+      autoSave: prefs.autoSave,
     },
     theme: useUIStore.getState().theme,
     favorites: useFavoritesStore.getState().favorites,
@@ -413,6 +414,8 @@ function sanitizePrefs(value: unknown): Prefs | undefined {
     measureUnit: value.measureUnit as Prefs["measureUnit"],
     snapshotDpi: value.snapshotDpi as Prefs["snapshotDpi"],
     touchDrawEnabled: value.touchDrawEnabled,
+    // Absent in v2 backups written before Auto Save existed: default off.
+    autoSave: value.autoSave === true,
   };
 }
 

@@ -1,4 +1,5 @@
 import type { InkPoint, MarkerTip, PenStyle, Pt } from "./annotationTypes";
+import { PX_PER_MM } from "./paper";
 
 export interface InkOutlineOptions {
   /** Kept for API compatibility: the local engine needs no simulated pressure. */
@@ -176,7 +177,16 @@ function buildSpine(segments: Segment[], thicknessMm: number): Sample[] {
         Math.hypot(segment.e[0] - segment.c[0], segment.e[1] - segment.c[1]) +
         Math.hypot(segment.e[0] - segment.s[0], segment.e[1] - segment.s[1])) /
       2;
-    const steps = Math.min(MAX_STEPS, Math.max(2, Math.ceil(span / finest)));
+    // Flatness: a near-straight control point needs no subdivision — the
+    // capsule hulls interpolate radius exactly, so 2 steps suffice.
+    const chordX = segment.e[0] - segment.s[0];
+    const chordY = segment.e[1] - segment.s[1];
+    const chord = Math.hypot(chordX, chordY);
+    const deviation =
+      chord < 1e-9
+        ? Math.hypot(segment.c[0] - segment.s[0], segment.c[1] - segment.s[1])
+        : Math.abs(chordX * (segment.c[1] - segment.s[1]) - chordY * (segment.c[0] - segment.s[0])) / chord;
+    const steps = deviation < span * 0.03 ? 2 : Math.min(MAX_STEPS, Math.max(2, Math.ceil(span / finest)));
     for (let step = 0; step < steps; step += 1) {
       const t = step / steps;
       const u = 1 - t;
@@ -232,25 +242,37 @@ function ribbonOutline(samples: Sample[], thicknessMm: number, options: InkOutli
   for (let index = 0; index < count; index += 1) {
     const { x, y } = samples[index];
     const radius = radii[index];
+    // Round join on the OUTER side of a sharp turn: sweep the full turn from
+    // the incoming outer normal to the outgoing outer normal. The bisector
+    // point pushed below is the arc midpoint (step 2 of 4), so step 1 goes
+    // before it and steps 3-4 after, keeping outer angles monotonic.
+    let outerArc: { side: number[][]; from: number; delta: number } | null = null;
     if (index > 0 && index < count - 1) {
       const incoming = unit(x - samples[index - 1].x, y - samples[index - 1].y);
       const outgoing = unit(samples[index + 1].x - x, samples[index + 1].y - y);
-      if (incoming[0] * outgoing[0] + incoming[1] * outgoing[1] < 0.7) {
+      const dot = incoming[0] * outgoing[0] + incoming[1] * outgoing[1];
+      if (dot < 0.96) {
         const cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
-        const outer = cross > 0 ? right : left;
-        const base = cross > 0 ? normalAngles[index] + Math.PI : normalAngles[index];
-        const previous = cross > 0 ? normalAngles[index - 1] + Math.PI : normalAngles[index - 1];
-        const delta = normalizeAngle(base - previous);
-        for (let step = 1; step <= 3; step += 1) {
-          const angle = previous + (delta * step) / 4;
-          outer.push([x + Math.cos(angle) * radius, y + Math.sin(angle) * radius]);
-        }
+        const outerIsRight = cross > 0 || (cross === 0 && dot < 0);
+        const outerAngle = (t: Pt) => Math.atan2(t[0], -t[1]) + (outerIsRight ? Math.PI : 0);
+        const from = outerAngle(incoming);
+        let delta = normalizeAngle(outerAngle(outgoing) - from);
+        if (dot < -0.9999) delta = outerIsRight ? Math.PI : -Math.PI;
+        outerArc = { side: outerIsRight ? right : left, from, delta };
+        const angle = from + delta / 4;
+        outerArc.side.push([x + Math.cos(angle) * radius, y + Math.sin(angle) * radius]);
       }
     }
     const nx = -tangents[index][1];
     const ny = tangents[index][0];
     left.push([x + nx * radius, y + ny * radius]);
     right.push([x - nx * radius, y - ny * radius]);
+    if (outerArc) {
+      for (const step of [3, 4]) {
+        const angle = outerArc.from + (outerArc.delta * step) / 4;
+        outerArc.side.push([x + Math.cos(angle) * radius, y + Math.sin(angle) * radius]);
+      }
+    }
   }
 
   const startCap = arc([samples[0].x, samples[0].y], radii[0], normalAngles[0] + Math.PI, -Math.PI, CAP_STEPS, false);
@@ -341,6 +363,75 @@ function cachedPath(points: InkPoint[], key: string, compute: () => string): str
   return path;
 }
 
+/** Arc points around `center`, angles increasing (CW in SVG y-down). */
+function arcPoints(center: Pt, radius: number, from: number, sweep: number, steps: number): number[][] {
+  const points: number[][] = [];
+  for (let step = 0; step <= steps; step += 1) {
+    const angle = from + (sweep * step) / steps;
+    points.push([center[0] + Math.cos(angle) * radius, center[1] + Math.sin(angle) * radius]);
+  }
+  return points;
+}
+
+function circlePoints(cx: number, cy: number, radius: number): number[][] {
+  const points: number[][] = [];
+  const steps = 24;
+  for (let step = 0; step < steps; step += 1) {
+    const angle = (step / steps) * Math.PI * 2;
+    points.push([cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius]);
+  }
+  return points;
+}
+
+/**
+ * One strictly convex, CW bitangent capsule for spine pair a->b. Every
+ * sub-path winds the same way, so overlapping capsules merge under nonzero
+ * fill at uniform opacity and can never punch winding-cancelled holes.
+ */
+function capsuleOutline(a: Sample, b: Sample, r0: number, r1: number): number[][] {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const d = Math.hypot(dx, dy);
+  if (d <= Math.abs(r0 - r1) + 1e-6) {
+    const big = r0 >= r1 ? a : b;
+    return circlePoints(big.x, big.y, Math.max(r0, r1));
+  }
+  const phi = Math.atan2(dy, dx);
+  const beta = Math.acos(Math.min(1, Math.max(-1, (r0 - r1) / d)));
+  const nA = phi - beta;
+  const nB = phi + beta;
+  const points: number[][] = [
+    [a.x + Math.cos(nA) * r0, a.y + Math.sin(nA) * r0],
+    [b.x + Math.cos(nA) * r1, b.y + Math.sin(nA) * r1],
+  ];
+  const frontSteps = Math.min(32, Math.max(2, Math.ceil((2 * beta) / (Math.PI / 12))));
+  points.push(...arcPoints([b.x, b.y], r1, nA, 2 * beta, frontSteps).slice(1));
+  points.push([a.x + Math.cos(nB) * r0, a.y + Math.sin(nB) * r0]);
+  const backSweep = Math.PI * 2 - 2 * beta;
+  const backSteps = Math.min(32, Math.max(2, Math.ceil(backSweep / (Math.PI / 12))));
+  points.push(...arcPoints([a.x, a.y], r0, nB, backSweep, backSteps).slice(1, -1));
+  return points;
+}
+
+/** Variable-width pen path as CW capsules along the quadratic midpoint spine. */
+function capsulesPath(points: InkPoint[], thicknessMm: number, options: InkOutlineOptions): string {
+  const clean = dedupe(points);
+  if (clean.length < 2) return "";
+  const spine = buildSpine(buildSegments(clean), thicknessMm);
+  if (spine.length < 2) return "";
+  const parts: string[] = [];
+  for (let index = 1; index < spine.length; index += 1) {
+    const a = spine[index - 1];
+    const b = spine[index];
+    const r0 = radiusForPressure(a.p, thicknessMm, options);
+    const r1 = radiusForPressure(b.p, thicknessMm, options);
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (d < 1e-4 && Math.abs(r0 - r1) < 1e-6) continue;
+    parts.push(outlineToPath(capsuleOutline(a, b, r0, r1)));
+  }
+  return parts.join(" ");
+}
+
 export function inkPath(points: InkPoint[], thicknessMm: number, options: InkOutlineOptions = {}): string {
   const key = [
     "ink",
@@ -354,7 +445,7 @@ export function inkPath(points: InkPoint[], thicknessMm: number, options: InkOut
   ].join("|");
   return cachedPath(points, key, () => {
     if (isDotStroke(points)) return dotPath(points[0], thicknessMm);
-    return outlineToPath(inkOutline(points, thicknessMm, options));
+    return capsulesPath(points, thicknessMm, options);
   });
 }
 
@@ -521,4 +612,113 @@ export function initialInkPressure(pointerType: string, pressure: number): numbe
  */
 export function smoothPressure(previous: number, target: number, hasRealPressure = false): number {
   return hasRealPressure ? previous * 0.25 + target * 0.75 : previous * 0.65 + target * 0.35;
+}
+
+export interface InkPointFilterOptions {
+  /** Current zoom (1 = 100%). Scales the base cutoff so 1 screen px of tremor
+   *  is filtered at low zoom and passes almost untouched at high zoom. */
+  zoom?: number;
+  /** Auto-smooth: `true`, or 0..1 extra damping. Lower cutoff, same beta. */
+  smoothing?: boolean | number;
+  /** Base cutoff in Hz (screen-px units), overriding the zoom-derived value. */
+  minCutoff?: number;
+  /** Hz added per (screen px / s) of low-passed velocity. */
+  beta?: number;
+}
+
+export interface InkPointFilter {
+  /** Feed one raw sample (mm, ms timestamp); returns the filtered point (mm). */
+  push(point: Pt, timeMs: number): Pt;
+  /** Pin the exact lifted point so a stroke never stops short. */
+  flush(point: Pt): Pt;
+  /** Start over at an exact point (the stroke's pinned start). */
+  reset(point: Pt, timeMs?: number): Pt;
+}
+
+/**
+ * One-Euro filter over (x, y) in screen-px space: slow motion gets a low
+ * cutoff (1 px staircases at low zoom are averaged out), fast motion raises
+ * the cutoff via the low-passed velocity so corners keep near-zero lag.
+ */
+export function createInkPointFilter(options: InkPointFilterOptions = {}): InkPointFilter {
+  const zoom = Math.min(8, Math.max(0.05, options.zoom ?? 1));
+  const pxPerMm = PX_PER_MM * zoom;
+  const smoothingOption = options.smoothing;
+  const damping =
+    smoothingOption === true ? 0.5 : typeof smoothingOption === "number" ? Math.min(1, Math.max(0, smoothingOption)) : 0;
+  const minCutoff = options.minCutoff ?? Math.min(16, Math.max(1.5, 7 * zoom)) * (1 - 0.45 * damping);
+  const beta = options.beta ?? 0.06;
+  const dCutoff = 1;
+  let filtered: [number, number] | null = null;
+  let rawPrev: [number, number] | null = null;
+  let velocity: [number, number] = [0, 0];
+  let lastTime: number | null = null;
+
+  const alpha = (cutoff: number, dt: number) => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
+
+  const reset = (point: Pt, timeMs?: number): Pt => {
+    filtered = [point[0] * pxPerMm, point[1] * pxPerMm];
+    rawPrev = [...filtered];
+    velocity = [0, 0];
+    lastTime = timeMs ?? null;
+    return [point[0], point[1]];
+  };
+
+  const flush = (point: Pt): Pt => {
+    filtered = [point[0] * pxPerMm, point[1] * pxPerMm];
+    rawPrev = [...filtered];
+    velocity = [0, 0];
+    return [point[0], point[1]];
+  };
+
+  const push = (point: Pt, timeMs: number): Pt => {
+    const raw: [number, number] = [point[0] * pxPerMm, point[1] * pxPerMm];
+    if (!filtered || !rawPrev) return reset(point, timeMs);
+    let dt = lastTime === null ? 1 / 60 : (timeMs - lastTime) / 1000;
+    if (!Number.isFinite(dt) || dt <= 0) dt = 1 / 240;
+    dt = Math.min(0.1, Math.max(0.001, dt));
+    lastTime = timeMs;
+    const out: [number, number] = [0, 0];
+    for (let axis = 0; axis < 2; axis += 1) {
+      const instantVel = (raw[axis] - rawPrev[axis]) / dt;
+      velocity[axis] += alpha(dCutoff, dt) * (instantVel - velocity[axis]);
+      const cutoff = minCutoff + beta * Math.abs(velocity[axis]);
+      filtered[axis] += alpha(cutoff, dt) * (raw[axis] - filtered[axis]);
+      out[axis] = filtered[axis] / pxPerMm;
+    }
+    rawPrev = raw;
+    return out;
+  };
+
+  return { push, flush, reset };
+}
+
+/**
+ * Gentle endpoint-preserving smoothing for Auto-smooth commits: one
+ * [¼, ½, ¼] pass that keeps intentional sharp corners (turn > ~60°) exact.
+ * Stroke start and lifted end are never moved.
+ */
+export function smoothInkPoints(points: InkPoint[], passes = 1): InkPoint[] {
+  let current = points;
+  for (let pass = 0; pass < passes; pass += 1) {
+    if (current.length < 3) return current;
+    const next = current.slice();
+    for (let index = 1; index < current.length - 1; index += 1) {
+      const prev = current[index - 1];
+      const point = current[index];
+      const after = current[index + 1];
+      const inLen = Math.hypot(point[0] - prev[0], point[1] - prev[1]);
+      const outLen = Math.hypot(after[0] - point[0], after[1] - point[1]);
+      if (inLen < 1e-9 || outLen < 1e-9) continue;
+      const dot = ((point[0] - prev[0]) * (after[0] - point[0]) + (point[1] - prev[1]) * (after[1] - point[1])) / (inLen * outLen);
+      if (dot < 0.5) continue;
+      next[index] = [
+        0.25 * prev[0] + 0.5 * point[0] + 0.25 * after[0],
+        0.25 * prev[1] + 0.5 * point[1] + 0.25 * after[1],
+        point[2],
+      ];
+    }
+    current = next;
+  }
+  return current;
 }
