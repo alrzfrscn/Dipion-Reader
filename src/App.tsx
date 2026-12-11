@@ -27,7 +27,7 @@ import {
 } from "./lib/nativeFiles";
 import { openDocumentFile, openNativeFile, pickAndOpenDocuments } from "./lib/openFiles";
 import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
-import { useDiskAutoSave } from "./lib/autoSave";
+import { flushDiskAutoSave, useDiskAutoSave } from "./lib/autoSave";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
 import { TOOL_BY_ID } from "./lib/tools";
@@ -257,6 +257,7 @@ export default function App() {
     void nativeCloseRequestedListener(() => {
       void (async () => {
         await flushAutosave();
+        await flushDiskAutoSave();
         if (useDocStore.getState().tabs.some((tab) => tab.dirty)) {
           setCloseConfirmOpen(true);
           return;

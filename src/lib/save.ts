@@ -54,6 +54,32 @@ export function rememberSaveHandle(tabId: string, mode: "editable" | "markdown",
   saveHandles.set(handleKey(tabId, mode), handle);
 }
 
+/**
+ * Tabs whose silent write was refused (e.g. a restored path Rust has not
+ * authorised yet). Auto Save stays paused for them until one manual save
+ * succeeds, instead of toasting "Save failed" every 1.5 s.
+ */
+const silentPaused = new Set<string>();
+
+export function isSilentSavePaused(tabId: string): boolean {
+  for (const key of silentPaused) {
+    if (key.startsWith(`${tabId}:`)) return true;
+  }
+  return false;
+}
+
+function pauseSilentSave(key: string | undefined): void {
+  if (!key || silentPaused.has(key)) return;
+  silentPaused.add(key);
+  console.warn("Auto Save paused for this tab until the next manual save (target not writable).");
+}
+
+function clearSilentPause(tabId: string): void {
+  for (const key of [...silentPaused]) {
+    if (key.startsWith(`${tabId}:`)) silentPaused.delete(key);
+  }
+}
+
 /** Forgets a tab's saved targets (close, restore, permanent dispose). */
 export function clearSaveHandle(tabId: string): void {
   for (const key of [...saveHandles.keys()]) {
@@ -62,6 +88,7 @@ export function clearSaveHandle(tabId: string): void {
   for (const key of [...nativeTargets.keys()]) {
     if (key.startsWith(`${tabId}:`)) nativeTargets.delete(key);
   }
+  clearSilentPause(tabId);
 }
 
 /** True when the tab already has a writable destination, so a silent save never asks. */
@@ -120,8 +147,12 @@ async function writeFile({ bytes, name, kind, key, nativePath, alwaysAsk = false
         await nativeWriteFile(nativePath, bytes);
         return { saved: true, path: nativePath };
       } catch (error) {
-        if (silent) throw error;
         const message = error instanceof Error ? error.message : String(error);
+        if (silent && /access denied/i.test(message)) {
+          pauseSilentSave(key);
+          return { saved: false };
+        }
+        if (silent) throw error;
         if (!/access denied/i.test(message)) throw error;
       }
     }
@@ -173,22 +204,8 @@ export async function flushAutosave(): Promise<void> {
   }
 }
 
-/** One place for both Save buttons and Ctrl+S. */
-export async function saveActiveDocument(
-  mode: PersistenceMode,
-  alwaysAsk = false,
-  options?: { silent?: boolean },
-): Promise<void> {
-  const silent = options?.silent === true;
-  const ask = silent ? false : alwaysAsk;
+async function savePdfTab(tab: DocumentTab, mode: PersistenceMode, ask: boolean, silent: boolean): Promise<boolean> {
   const ui = useUIStore.getState();
-  if (ui.saving) return;
-  const state = useDocStore.getState();
-  const tab = state.tabs.find((item) => item.id === state.activeId);
-  if (!tab) return;
-  if (silent && !canAutoSaveTab(tab)) return;
-  // The File menu has one Save entry; a Markdown tab saves its `.md` source.
-  if (isMarkdownTab(tab)) return saveMarkdownDocument(alwaysAsk, options);
   ui.setSaving(true);
   if (!silent) ui.setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
   let saved = false;
@@ -241,25 +258,22 @@ export async function saveActiveDocument(
       if (!silent) useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
     }
   } catch (error) {
-    useUIStore
-      .getState()
-      .setToast(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
+    if (silent) {
+      console.warn("Silent save failed:", error);
+    } else {
+      useUIStore
+        .getState()
+        .setToast(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   } finally {
     useUIStore.getState().setSaving(false);
   }
   if (saved) await flushAutosave();
+  return saved;
 }
 
-/** Writes the active Markdown tab as a `.md` file; Ctrl+S reuses its target. */
-export async function saveMarkdownDocument(alwaysAsk = false, options?: { silent?: boolean }): Promise<void> {
-  const silent = options?.silent === true;
-  const ask = silent ? false : alwaysAsk;
+async function saveMarkdownTab(tab: DocumentTab & { markdown: NonNullable<DocumentTab["markdown"]> }, ask: boolean, silent: boolean): Promise<boolean> {
   const ui = useUIStore.getState();
-  if (ui.saving) return;
-  const state = useDocStore.getState();
-  const tab = state.tabs.find((item) => item.id === state.activeId);
-  if (!isMarkdownTab(tab)) return;
-  if (silent && !canAutoSaveTab(tab)) return;
   const name =
     tab.markdown.fileName && /\.(md|markdown)$/i.test(tab.markdown.fileName)
       ? tab.markdown.fileName
@@ -288,11 +302,52 @@ export async function saveMarkdownDocument(alwaysAsk = false, options?: { silent
     const label = ask ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
     if (!silent) useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
   } catch (error) {
-    useUIStore.getState().setToast(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
+    if (silent) {
+      console.warn("Silent save failed:", error);
+    } else {
+      useUIStore.getState().setToast(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   } finally {
     useUIStore.getState().setSaving(false);
   }
   if (saved) await flushAutosave();
+  return saved;
+}
+
+/**
+ * Saves one specific tab by id (Markdown tabs write their `.md` source).
+ * Returns true only when bytes actually reached the target, so callers such
+ * as Save & Close never close a tab whose save was cancelled or failed.
+ */
+export async function saveTabDocument(
+  tabId: string,
+  mode: PersistenceMode,
+  alwaysAsk = false,
+  options?: { silent?: boolean },
+): Promise<boolean> {
+  const silent = options?.silent === true;
+  const ask = silent ? false : alwaysAsk;
+  if (useUIStore.getState().saving) return false;
+  const tab = useDocStore.getState().tabs.find((item) => item.id === tabId);
+  if (!tab) return false;
+  if (silent && (!canAutoSaveTab(tab) || isSilentSavePaused(tab.id))) return false;
+  const saved = isMarkdownTab(tab) ? await saveMarkdownTab(tab, ask, silent) : await savePdfTab(tab, mode, ask, silent);
+  if (saved && !silent) clearSilentPause(tab.id);
+  return saved;
+}
+
+/** One place for both Save buttons and Ctrl+S. */
+export async function saveActiveDocument(
+  mode: PersistenceMode,
+  alwaysAsk = false,
+  options?: { silent?: boolean },
+): Promise<void> {
+  await saveTabDocument(useDocStore.getState().activeId, mode, alwaysAsk, options);
+}
+
+/** Writes the active Markdown tab as a `.md` file; Ctrl+S reuses its target. */
+export async function saveMarkdownDocument(alwaysAsk = false, options?: { silent?: boolean }): Promise<void> {
+  await saveTabDocument(useDocStore.getState().activeId, "editable", alwaysAsk, options);
 }
 
 /**

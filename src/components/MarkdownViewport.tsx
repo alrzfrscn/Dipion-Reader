@@ -7,6 +7,7 @@ import {
   markdownStats,
   renderMarkdown,
   slugifyHeading,
+  syncedScrollTop,
   toggleMarkdownTask,
 } from "../lib/markdown";
 import { exportMarkdownAsPdf, saveMarkdownDocument } from "../lib/save";
@@ -22,7 +23,12 @@ const MAX_ZOOM = 2.5;
 export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
   const zoom = useDocStore((state) => state.zoom);
   const rootRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const editorScrollRef = useRef<HTMLDivElement>(null);
+  const readerScrollRef = useRef<HTMLDivElement>(null);
+  const scrollRatioRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+  const syncLockRef = useRef<{ leader: "editor" | "reader"; until: number } | null>(null);
+  const restoredRef = useRef(false);
   const articleRef = useRef<HTMLElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const marksRef = useRef<HTMLElement[]>([]);
@@ -38,25 +44,73 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
     if (markdown) useDocStore.getState().setMarkdownMode(tab.id, mode);
   };
 
-  // Per-tab scroll restoration: zoom already round-trips through the store's
-  // viewByTab; the scroll container's offset is flushed on unmount.
+  // Per-tab scroll restoration in every mode: the saved offset is applied to
+  // whichever pane(s) are mounted, and the ratio is kept so switching between
+  // reader/edit/split preserves the position in the newly mounted pane.
   useLayoutEffect(() => {
-    const saved = useDocStore.getState().viewByTab[tab.id];
-    const scroller = scrollRef.current;
-    if (saved && scroller && saved.scrollTop !== 0) scroller.scrollTop = saved.scrollTop;
+    const reader = readerScrollRef.current;
+    const editor = editorScrollRef.current;
+    if (!restoredRef.current) {
+      restoredRef.current = true;
+      const saved = useDocStore.getState().viewByTab[tab.id];
+      if (saved && saved.scrollTop !== 0) {
+        if (reader) reader.scrollTop = saved.scrollTop;
+        if (editor) {
+          editor.scrollTop = reader
+            ? syncedScrollTop(saved.scrollTop, reader.scrollHeight, reader.clientHeight, editor.scrollHeight, editor.clientHeight)
+            : saved.scrollTop;
+        }
+        lastScrollTopRef.current = saved.scrollTop;
+        const range = (reader?.scrollHeight ?? 0) - (reader?.clientHeight ?? 0);
+        if (range > 0) scrollRatioRef.current = Math.min(1, Math.max(0, saved.scrollTop / range));
+      }
+      return;
+    }
+    const ratio = scrollRatioRef.current;
+    if (editor && editor.scrollHeight > editor.clientHeight) {
+      editor.scrollTop = ratio * (editor.scrollHeight - editor.clientHeight);
+    }
+    if (reader && reader.scrollHeight > reader.clientHeight) {
+      reader.scrollTop = ratio * (reader.scrollHeight - reader.clientHeight);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [markdown?.mode]);
 
   useEffect(
     () => () => {
       useDocStore.getState().saveTabView(tab.id, {
-        scrollTop: scrollRef.current?.scrollTop ?? 0,
+        scrollTop:
+          readerScrollRef.current?.scrollTop ?? editorScrollRef.current?.scrollTop ?? lastScrollTopRef.current,
         zoom: useDocStore.getState().zoom,
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+
+  // Split view: leader lock (~60 ms) keeps proportional sync loop-free.
+  const handleScroll = (leader: "editor" | "reader") => () => {
+    const source = leader === "editor" ? editorScrollRef.current : readerScrollRef.current;
+    if (!source) return;
+    lastScrollTopRef.current = source.scrollTop;
+    const range = source.scrollHeight - source.clientHeight;
+    scrollRatioRef.current = range > 0 ? Math.min(1, Math.max(0, source.scrollTop / range)) : 0;
+    if (markdown?.mode !== "split") return;
+    const now = Date.now();
+    const lock = syncLockRef.current;
+    if (lock && lock.leader !== leader && now < lock.until) return;
+    syncLockRef.current = { leader, until: now + 60 };
+    const targetEl = leader === "editor" ? readerScrollRef.current : editorScrollRef.current;
+    if (!targetEl) return;
+    const target = syncedScrollTop(
+      source.scrollTop,
+      source.scrollHeight,
+      source.clientHeight,
+      targetEl.scrollHeight,
+      targetEl.clientHeight,
+    );
+    if (Math.abs(targetEl.scrollTop - target) >= 1) targetEl.scrollTop = target;
+  };
 
   // Ctrl/⌘ + wheel and touchpad pinch scale the reading column.
   useEffect(() => {
@@ -306,9 +360,11 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
 
   const editor = (
     <div
+      ref={editorScrollRef}
       dir="ltr"
       className="doc-scroll h-full overflow-y-auto"
       style={{ paddingLeft: 72, paddingRight: 28 }}
+      onScroll={handleScroll("editor")}
     >
       <textarea
         ref={editorRef}
@@ -325,7 +381,7 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
   );
 
   const reader = (
-    <div ref={scrollRef} className="doc-scroll h-full overflow-y-auto">
+    <div ref={readerScrollRef} className="doc-scroll h-full overflow-y-auto" onScroll={handleScroll("reader")}>
       <article
         ref={articleRef}
         className="md-doc mx-auto w-full max-w-[780px] px-6 py-10"

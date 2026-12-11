@@ -200,7 +200,7 @@ src/
   components/
     TopBar, Sidebar, ToolBar, Inspector, StatusLine, ZoomPill
     CommandPalette, SettingsModal, NewDocumentModal, StampGallery, PresetGallery
-    PresentationBar, ThemeSwitcher
+    PresentationBar
     canvas/
       PaperViewport        pan/zoom/fit, page stage
       PaperSheet           SVG paper recipe

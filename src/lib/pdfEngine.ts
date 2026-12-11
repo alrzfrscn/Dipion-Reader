@@ -859,21 +859,162 @@ export function hasSidecarMarker(bytes: Uint8Array): boolean {
   return containsAscii(bytes, SIDECAR_KEY);
 }
 
+/** Last index of an ASCII needle in raw bytes, or -1. */
+function lastIndexOfAscii(bytes: Uint8Array, text: string): number {
+  const needle = new TextEncoder().encode(text);
+  const limit = bytes.length - needle.length;
+  let index = bytes.lastIndexOf(needle[0]);
+  while (index >= 0 && index <= limit) {
+    let offset = 1;
+    while (offset < needle.length && bytes[index + offset] === needle[offset]) offset += 1;
+    if (offset === needle.length) return index;
+    index = index > 0 ? bytes.lastIndexOf(needle[0], index - 1) : -1;
+  }
+  return -1;
+}
+
+function isPdfWhitespace(byte: number): boolean {
+  return byte === 0 || byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
+}
+
+function bytesToLatin1(bytes: Uint8Array): string {
+  let text = "";
+  for (let index = 0; index < bytes.length; index += 8192) {
+    text += String.fromCharCode(...bytes.subarray(index, Math.min(bytes.length, index + 8192)));
+  }
+  return text;
+}
+
+/** Parses the literal `(...)` or hex `<...>` string starting at `start`; null when malformed. */
+function parseRawPdfString(bytes: Uint8Array, start: number): string | null {
+  if (bytes[start] === 40) {
+    const out: number[] = [];
+    let depth = 1;
+    let index = start + 1;
+    while (index < bytes.length) {
+      const byte = bytes[index];
+      if (byte === 92) {
+        const next = bytes[index + 1];
+        if (next === undefined) return null;
+        if (next === 10) {
+          index += 2;
+          continue;
+        }
+        if (next === 13) {
+          index += bytes[index + 2] === 10 ? 3 : 2;
+          continue;
+        }
+        if (next >= 48 && next <= 55) {
+          let value = 0;
+          let digits = 0;
+          while (digits < 3 && index + 1 + digits < bytes.length) {
+            const digit = bytes[index + 1 + digits];
+            if (digit < 48 || digit > 55) break;
+            value = value * 8 + (digit - 48);
+            digits += 1;
+          }
+          out.push(value & 0xff);
+          index += 1 + digits;
+          continue;
+        }
+        const escapes: Record<number, number> = { 110: 10, 114: 13, 116: 9, 98: 8, 102: 12 };
+        out.push(escapes[next] ?? next);
+        index += 2;
+        continue;
+      }
+      if (byte === 40) depth += 1;
+      else if (byte === 41) {
+        depth -= 1;
+        if (depth === 0) return bytesToLatin1(Uint8Array.from(out));
+      }
+      out.push(byte);
+      index += 1;
+    }
+    return null;
+  }
+  if (bytes[start] === 60) {
+    if (bytes[start + 1] === 60) return null;
+    const hex: number[] = [];
+    let index = start + 1;
+    while (index < bytes.length && bytes[index] !== 62) {
+      const byte = bytes[index];
+      if (!isPdfWhitespace(byte)) {
+        const digit =
+          byte >= 48 && byte <= 57 ? byte - 48 : byte >= 65 && byte <= 70 ? byte - 55 : byte >= 97 && byte <= 102 ? byte - 87 : -1;
+        if (digit < 0) return null;
+        hex.push(digit);
+      }
+      index += 1;
+    }
+    if (index >= bytes.length) return null;
+    if (hex.length % 2 === 1) hex.push(0);
+    const out = new Uint8Array(hex.length / 2);
+    for (let offset = 0; offset < out.length; offset += 1) out[offset] = hex[offset * 2] * 16 + hex[offset * 2 + 1];
+    return bytesToLatin1(out);
+  }
+  return null;
+}
+
+/**
+ * Finds the last `/PDFMasterAnnotations` string directly in raw bytes and
+ * decodes it — no PDF parser involved, so an incremental file or a pure-paper
+ * document can be reopened even when pdf-lib would choke on its xref chain.
+ */
+export function extractRawSidecar(bytes: Uint8Array): SerializedDocument | null {
+  const at = lastIndexOfAscii(bytes, `/${SIDECAR_KEY}`);
+  if (at < 0) return null;
+  let index = at + 1 + SIDECAR_KEY.length;
+  while (index < bytes.length && isPdfWhitespace(bytes[index])) index += 1;
+  if (index >= bytes.length || (bytes[index] !== 40 && bytes[index] !== 60)) return null;
+  const value = parseRawPdfString(bytes, index);
+  return value ? decodeSidecar(value) : null;
+}
+
+function rawBytesEndWithEof(bytes: Uint8Array): boolean {
+  let end = bytes.length;
+  while (end > 0 && isPdfWhitespace(bytes[end - 1])) end -= 1;
+  if (end < 5) return false;
+  return bytesToLatin1(bytes.subarray(end - 5, end)) === "%%EOF";
+}
+
 /** Loads a saved PDF once, returning its sidecar and the bytes with baked ink removed. */
 export async function loadAndStripSidecarCore(
   bytes: Uint8Array,
 ): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
   if (!containsAscii(bytes, SIDECAR_KEY)) return { sidecar: null, bytes };
-  const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
-  const sidecar = readSidecar(pdf);
-  // An incremental file's first `baseByteLength` bytes are the untouched PDF;
-  // the tail carries the baked ink. Never let a reopen draw both copies.
-  const baseLength = sidecar?.baseByteLength;
-  if (baseLength && baseLength > 0 && baseLength < bytes.length) {
-    return { sidecar, bytes: bytes.slice(0, baseLength) };
+  // Raw-byte fast paths first: neither file class below needs pdf-lib at all,
+  // so a parser failure on an incremental xref chain can never block reopening
+  // them as editable.
+  const raw = extractRawSidecar(bytes);
+  const rawBaseLength = raw?.baseByteLength;
+  if (
+    raw &&
+    typeof rawBaseLength === "number" &&
+    rawBaseLength >= 100 &&
+    rawBaseLength < bytes.length &&
+    rawBytesEndWithEof(bytes.subarray(0, rawBaseLength))
+  ) {
+    return { sidecar: raw, bytes: bytes.slice(0, rawBaseLength) };
   }
-  if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
-  return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
+  // Pure paper documents discard the PDF raster on open anyway.
+  if (raw && raw.pages.length > 0 && raw.pages.every((page) => (page.sourceKind ? page.sourceKind === "paper" : !page.pdfPageIndex))) {
+    return { sidecar: raw, bytes };
+  }
+  try {
+    const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+    const sidecar = readSidecar(pdf);
+    // An incremental file's first `baseByteLength` bytes are the untouched PDF;
+    // the tail carries the baked ink. Never let a reopen draw both copies.
+    const baseLength = sidecar?.baseByteLength;
+    if (baseLength && baseLength > 0 && baseLength < bytes.length) {
+      return { sidecar, bytes: bytes.slice(0, baseLength) };
+    }
+    if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
+    return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
+  } catch (error) {
+    console.error("Failed to load/strip PDF Master sidecar:", error);
+    throw error;
+  }
 }
 
 /**
@@ -889,7 +1030,8 @@ export async function loadAndStripSidecar(
   try {
     const client = await import("./pdfWorkerClient");
     return await client.stripInWorker(bytes);
-  } catch {
+  } catch (error) {
+    console.error("Failed to load/strip PDF Master sidecar:", error);
     return loadAndStripSidecarCore(bytes);
   }
 }
