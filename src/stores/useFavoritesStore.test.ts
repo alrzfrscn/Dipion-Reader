@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
+import { readStorage, writeStorage } from "../lib/safeStorage";
 import { applyWorkspaceStores, collectWorkspaceStores, parseWorkspaceBackup, workspaceBackup } from "../lib/storage";
 import type { DocumentTab } from "../lib/types";
-import { DEFAULT_FAVORITES, useFavoritesStore } from "./useFavoritesStore";
+import { DEFAULT_FAVORITES, DEFAULTS_VERSION, readFavorites, useFavoritesStore } from "./useFavoritesStore";
 
 const tabs: DocumentTab[] = [
   {
@@ -19,11 +21,18 @@ beforeEach(() => {
 });
 
 describe("favourite tools", () => {
-  it("starts with the ten wireframe shortcuts", () => {
+  it("starts with the ten shipped shortcuts", () => {
     expect(DEFAULT_FAVORITES).toHaveLength(10);
     expect(useFavoritesStore.getState().favorites.map((item) => item.tool)).toEqual([
-      "pen", "pen", "pen", "marker", "marker", "marker", "text", "line", "arrow", "arrow",
+      "pen", "pen", "pen", "marker", "marker", "marker", "marker", "line", "arrow", "text",
     ]);
+  });
+
+  it("replaces an installed list when the shipped defaults change", () => {
+    writeStorage("pm.favoriteTools", JSON.stringify([{ id: "fav-old", label: "Old", tool: "pen", props: {} }]));
+    writeStorage("pm.favoriteTools.defaults", "0");
+    expect(readFavorites().map((item) => item.id)).toEqual(DEFAULT_FAVORITES.map((item) => item.id));
+    expect(readStorage("pm.favoriteTools.defaults")).toBe(String(DEFAULTS_VERSION));
   });
 
   it("adds and removes a favourite", () => {
