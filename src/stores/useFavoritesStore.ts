@@ -13,19 +13,25 @@ export interface FavoriteTool {
 }
 
 const KEY = "pm.favoriteTools";
+const VERSION_KEY = "pm.favoriteTools.defaults";
+/**
+ * Bump this whenever DEFAULT_FAVORITES changes: an installed app keeps its
+ * stored list, so only a version change brings the new shipped shortcuts in.
+ */
+export const DEFAULTS_VERSION = 1;
 
-/** The ten shortcuts the Phase 7 wireframe starts with. */
+/** The ten shortcuts every install starts with. */
 export const DEFAULT_FAVORITES: FavoriteTool[] = [
-  { id: "fav-thin-blue", label: "Thin Blue Pen", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 0.7, opacity: 1, pressureSensitive: true, pressureLevel: 55 } },
-  { id: "fav-medium-blue", label: "Medium Blue Pen", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 1.5, opacity: 1, pressureSensitive: true, pressureLevel: 55 } },
-  { id: "fav-thick-blue", label: "Thick Blue Pen", tool: "pen", penStyle: "calligraphy", props: { color: "#0044FF", thicknessMm: 3, opacity: 1, pressureSensitive: true, pressureLevel: 85, smoothing: true } },
-  { id: "fav-yellow", label: "Yellow Highlighter", tool: "marker", props: { color: "#FFE600", thicknessMm: 10, opacity: 0.4 } },
-  { id: "fav-cyan", label: "Cyan Highlighter", tool: "marker", props: { color: "#00D4FF", thicknessMm: 10, opacity: 0.4 } },
-  { id: "fav-green", label: "Green Highlighter", tool: "marker", props: { color: "#10B981", thicknessMm: 10, opacity: 0.4 } },
-  { id: "fav-text", label: "Text Tool", tool: "text", props: { color: "#000000", fontSize: 12 } },
-  { id: "fav-blue-line", label: "Thin Blue Line", tool: "line", props: { color: "#0044FF", thicknessMm: 1, lineStyle: "solid" } },
-  { id: "fav-blue-arrow", label: "Blue Arrow", tool: "arrow", props: { color: "#0044FF", thicknessMm: 1.2, arrowHead: 5, arrowTail: 0 } },
-  { id: "fav-amber-arrow", label: "Amber Arrow", tool: "arrow", props: { color: "#F59E0B", thicknessMm: 1.2, arrowHead: 5, arrowTail: 0 } },
+  { id: "fav-pen-05", label: "Blue Pen 0.5 mm", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 0.5, opacity: 1, pressureSensitive: true, pressureLevel: 75 } },
+  { id: "fav-pen-1", label: "Blue Pen 1 mm", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 1, opacity: 1, pressureSensitive: true, pressureLevel: 75 } },
+  { id: "fav-pen-15", label: "Blue Pen 1.5 mm", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 1.5, opacity: 1, pressureSensitive: true, pressureLevel: 75 } },
+  { id: "fav-marker-yellow", label: "Yellow Highlighter", tool: "marker", props: { color: "#FFE600", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
+  { id: "fav-marker-green", label: "Green Highlighter", tool: "marker", props: { color: "#10B981", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
+  { id: "fav-marker-cyan", label: "Cyan Highlighter", tool: "marker", props: { color: "#06B6D4", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
+  { id: "fav-marker-red", label: "Red Highlighter", tool: "marker", props: { color: "#EF4444", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
+  { id: "fav-line-blue", label: "Blue Line", tool: "line", props: { color: "#2563EB", thicknessMm: 0.7, lineStyle: "solid" } },
+  { id: "fav-arrow-blue", label: "Blue Arrow", tool: "arrow", props: { color: "#2563EB", thicknessMm: 0.2, lineStyle: "solid", arrowHead: 3, arrowTail: 0 } },
+  { id: "fav-text-blue", label: "Blue Text", tool: "text", props: { color: "#2563EB", fontSize: 12, fontName: "Arial", textAlign: "right" } },
 ];
 
 function validFavorite(item: FavoriteTool): boolean {
@@ -33,7 +39,11 @@ function validFavorite(item: FavoriteTool): boolean {
   return Boolean(item?.id && item?.tool && item?.label && TOOL_BY_ID.has(item.tool));
 }
 
-function readFavorites(): FavoriteTool[] {
+export function readFavorites(): FavoriteTool[] {
+  if (readStorage(VERSION_KEY) !== String(DEFAULTS_VERSION)) {
+    persist(DEFAULT_FAVORITES);
+    return DEFAULT_FAVORITES;
+  }
   try {
     const raw = readStorage(KEY);
     if (!raw) return DEFAULT_FAVORITES;
@@ -46,6 +56,7 @@ function readFavorites(): FavoriteTool[] {
 
 function persist(favorites: FavoriteTool[]): void {
   writeStorage(KEY, JSON.stringify(favorites));
+  writeStorage(VERSION_KEY, String(DEFAULTS_VERSION));
 }
 
 interface FavoritesState {
