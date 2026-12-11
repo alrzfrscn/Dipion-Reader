@@ -542,18 +542,16 @@ function PagesPanel({ tab, compact }: { tab: DocumentTab; compact: boolean }) {
           </div>
 
           {!tab.pdf && (
-            <div className="mt-1.5 flex items-center gap-1.5">
-              <div className="min-w-0 flex-1">
-                <Segmented
-                  value={tab.landscape ? "landscape" : "portrait"}
-                  options={[
-                    { value: "portrait", label: "Portrait" },
-                    { value: "landscape", label: "Landscape" },
-                  ]}
-                  onChange={(value) => setLandscape(value === "landscape")}
-                />
-              </div>
-              <button type="button" className="chip h-7 shrink-0 justify-center px-2 text-[10.5px]" onClick={() => setNewDocOpen(true)}>
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              <Segmented
+                value={tab.landscape ? "landscape" : "portrait"}
+                options={[
+                  { value: "portrait", label: "Portrait" },
+                  { value: "landscape", label: "Landscape" },
+                ]}
+                onChange={(value) => setLandscape(value === "landscape")}
+              />
+              <button type="button" className="chip h-7 w-full justify-center" onClick={() => setNewDocOpen(true)}>
                 Change Template…
               </button>
             </div>

@@ -1,6 +1,6 @@
 import { downloadPdf, exportInputFromTab, exportPdf, type PersistenceMode } from "./pdfEngine";
 import { exportMarkdownToPdf, renderMarkdown } from "./markdown";
-import { isMarkdownTab } from "./types";
+import { isMarkdownTab, type DocumentTab } from "./types";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { isNativeShell, nativePickSaveFile, nativeWriteFile } from "./nativeFiles";
@@ -64,6 +64,12 @@ export function clearSaveHandle(tabId: string): void {
   }
 }
 
+/** True when the tab already has a writable destination, so a silent save never asks. */
+export function canAutoSaveTab(tab: DocumentTab): boolean {
+  if (isNativeShell()) return Boolean(tab.filePath);
+  return saveHandles.has(handleKey(tab.id, isMarkdownTab(tab) ? "markdown" : "editable"));
+}
+
 async function writeHandle(handle: SaveFileHandle, bytes: Uint8Array): Promise<void> {
   const writable = await handle.createWritable();
   await writable.write(bytes);
@@ -79,6 +85,8 @@ interface WriteTarget {
   /** A known native path to overwrite without a dialog. */
   nativePath?: string;
   alwaysAsk?: boolean;
+  /** Auto Save: only ever write to an existing target; never ask, prompt or download. */
+  silent?: boolean;
 }
 
 interface WriteResult {
@@ -92,7 +100,7 @@ interface WriteResult {
  * always uses its native dialog: WebView2 has no File System Access API and a
  * download would pop Windows' own Save As on every Ctrl+S.
  */
-async function writeFile({ bytes, name, kind, key, nativePath, alwaysAsk = false }: WriteTarget): Promise<WriteResult> {
+async function writeFile({ bytes, name, kind, key, nativePath, alwaysAsk = false, silent = false }: WriteTarget): Promise<WriteResult> {
   const type = FILE_TYPES[kind];
   const cached = key && !alwaysAsk ? saveHandles.get(key) : undefined;
   if (cached) {
@@ -101,6 +109,7 @@ async function writeFile({ bytes, name, kind, key, nativePath, alwaysAsk = false
       return { saved: true };
     } catch {
       if (key) saveHandles.delete(key);
+      if (silent) return { saved: false };
     }
   }
   if (isNativeShell()) {
@@ -111,15 +120,18 @@ async function writeFile({ bytes, name, kind, key, nativePath, alwaysAsk = false
         await nativeWriteFile(nativePath, bytes);
         return { saved: true, path: nativePath };
       } catch (error) {
+        if (silent) throw error;
         const message = error instanceof Error ? error.message : String(error);
         if (!/access denied/i.test(message)) throw error;
       }
     }
+    if (silent) return { saved: false };
     const picked = await nativePickSaveFile(name, kind);
     if (!picked) return { saved: false };
     await nativeWriteFile(picked, bytes);
     return { saved: true, path: picked };
   }
+  if (silent) return { saved: false };
   const picker = (window as unknown as SaveFilePickerWindow).showSaveFilePicker;
   if (typeof picker === "function") {
     try {
@@ -162,32 +174,39 @@ export async function flushAutosave(): Promise<void> {
 }
 
 /** One place for both Save buttons and Ctrl+S. */
-export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = false): Promise<void> {
+export async function saveActiveDocument(
+  mode: PersistenceMode,
+  alwaysAsk = false,
+  options?: { silent?: boolean },
+): Promise<void> {
+  const silent = options?.silent === true;
+  const ask = silent ? false : alwaysAsk;
   const ui = useUIStore.getState();
   if (ui.saving) return;
   const state = useDocStore.getState();
   const tab = state.tabs.find((item) => item.id === state.activeId);
   if (!tab) return;
+  if (silent && !canAutoSaveTab(tab)) return;
   // The File menu has one Save entry; a Markdown tab saves its `.md` source.
-  if (isMarkdownTab(tab)) return saveMarkdownDocument(alwaysAsk);
+  if (isMarkdownTab(tab)) return saveMarkdownDocument(alwaysAsk, options);
   ui.setSaving(true);
-  ui.setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
+  if (!silent) ui.setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
   let saved = false;
   try {
     const name = fileName(tab.title, mode);
-    if (canSaveIncrementally(tab, mode, alwaysAsk)) {
+    if (canSaveIncrementally(tab, mode, ask)) {
       try {
         await saveIncrementally(tab);
         saved = true;
         const current = useDocStore.getState().tabs.find((item) => item.id === tab.id);
         // An edit made while the save ran is not in the file just written.
         if (current?.pages === tab.pages) useDocStore.getState().markSaved(tab.id);
-        useUIStore.getState().setToast(`Saved ${name}`);
+        if (!silent) useUIStore.getState().setToast(`Saved ${name}`);
       } catch (error) {
         // The fast path is an optimisation: any failure falls back to the full
         // export, so a save can never fail because of it.
         console.warn("Incremental save failed; falling back to a full export.", error);
-        useUIStore.getState().setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
+        if (!silent) useUIStore.getState().setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
       }
     }
     if (!saved) {
@@ -198,7 +217,8 @@ export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = fals
         name,
         kind: "pdf",
         key,
-        alwaysAsk,
+        alwaysAsk: ask,
+        silent,
         // A flattened export never overwrites the editable document.
         nativePath: mode === "editable" ? tab.filePath : nativeTargets.get(key),
       });
@@ -209,13 +229,16 @@ export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = fals
           // An edit made while the export ran is not in the file just written.
           if (current?.pages === tab.pages) useDocStore.getState().markSaved(tab.id);
           if (result.path) useDocStore.getState().setFilePath(tab.id, result.path);
+          // The full export rewrote the whole file; the old save base no longer
+          // matches it, so the next save must not take the incremental path.
+          useDocStore.getState().clearTabBaseLength(tab.id);
         } else if (result.path) {
           nativeTargets.set(key, result.path);
         }
       }
       // Confirm before the autosave flush: a slow IndexedDB write must not hide it.
-      const label = (mode === "flattened" || alwaysAsk) ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
-      useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
+      const label = (mode === "flattened" || ask) ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
+      if (!silent) useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
     }
   } catch (error) {
     useUIStore
@@ -228,18 +251,21 @@ export async function saveActiveDocument(mode: PersistenceMode, alwaysAsk = fals
 }
 
 /** Writes the active Markdown tab as a `.md` file; Ctrl+S reuses its target. */
-export async function saveMarkdownDocument(alwaysAsk = false): Promise<void> {
+export async function saveMarkdownDocument(alwaysAsk = false, options?: { silent?: boolean }): Promise<void> {
+  const silent = options?.silent === true;
+  const ask = silent ? false : alwaysAsk;
   const ui = useUIStore.getState();
   if (ui.saving) return;
   const state = useDocStore.getState();
   const tab = state.tabs.find((item) => item.id === state.activeId);
   if (!isMarkdownTab(tab)) return;
+  if (silent && !canAutoSaveTab(tab)) return;
   const name =
     tab.markdown.fileName && /\.(md|markdown)$/i.test(tab.markdown.fileName)
       ? tab.markdown.fileName
       : `${cleanTitle(tab.title)}.md`;
   ui.setSaving(true);
-  ui.setToast("Saving Markdown…");
+  if (!silent) ui.setToast("Saving Markdown…");
   let saved = false;
   try {
     const bytes = new TextEncoder().encode(tab.markdown.content);
@@ -249,7 +275,8 @@ export async function saveMarkdownDocument(alwaysAsk = false): Promise<void> {
       kind: "markdown",
       key: handleKey(tab.id, "markdown"),
       nativePath: tab.filePath,
-      alwaysAsk,
+      alwaysAsk: ask,
+      silent,
     });
     saved = result.saved;
     if (result.saved) {
@@ -258,8 +285,8 @@ export async function saveMarkdownDocument(alwaysAsk = false): Promise<void> {
       if (current?.markdown?.content === tab.markdown.content) useDocStore.getState().markSaved(tab.id);
       if (result.path) useDocStore.getState().setFilePath(tab.id, result.path);
     }
-    const label = alwaysAsk ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
-    useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
+    const label = ask ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
+    if (!silent) useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
   } catch (error) {
     useUIStore.getState().setToast(`Save failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {

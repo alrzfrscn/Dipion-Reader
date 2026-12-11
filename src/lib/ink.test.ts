@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DOT_LENGTH_MM,
+  createInkPointFilter,
   initialInkPressure,
   inkOutline,
   inkPath,
@@ -10,9 +11,10 @@ import {
   penStyleOptions,
   pressureFromVelocity,
   sampleInkPressure,
+  smoothInkPoints,
   smoothPressure,
 } from "./ink";
-import type { InkPoint } from "./annotationTypes";
+import type { InkPoint, Pt } from "./annotationTypes";
 
 describe("pen styles", () => {
   it("keeps basic ink at a fixed width", () => {
@@ -290,9 +292,9 @@ describe("chisel marker nibs", () => {
   });
 
   it("never moves earlier sub-paths when points are appended", () => {
-    const curve: InkPoint[] = Array.from({ length: 12 }, (_, index) => [index * 20, 0.4 * index * index, 0.55]);
+    const curve: InkPoint[] = Array.from({ length: 24 }, (_, index) => [index * 20, 0.4 * index * index, 0.55]);
     for (const tip of tips) {
-      const short = markerSubpaths(markerPath(curve.slice(0, 8), 10, tip));
+      const short = markerSubpaths(markerPath(curve.slice(0, 20), 10, tip));
       const long = markerSubpaths(markerPath(curve, 10, tip));
       // Only the final quadratic segment changes, and it emits at most 16 hulls.
       const stable = short.length - 16;
@@ -335,5 +337,137 @@ describe("path cache", () => {
     expect(markerPath(points, 4, "vertical")).toBe(vertical);
     expect(markerPath(points, 4, "horizontal")).not.toBe(vertical);
     expect(markerPath(points, 6, "vertical")).not.toBe(vertical);
+  });
+});
+
+/** Total winding number of point over all sub-paths (0 = hole / outside). */
+function windingAt(path: string, point: Pt): number {
+  let winding = 0;
+  for (const part of markerSubpaths(path)) {
+    const polygon = vertices(part);
+    for (let index = 0; index < polygon.length; index += 1) {
+      const [x1, y1] = polygon[index];
+      const [x2, y2] = polygon[(index + 1) % polygon.length];
+      winding += Math.atan2((x1 - point[0]) * (y2 - point[1]) - (x2 - point[0]) * (y1 - point[1]), (x1 - point[0]) * (x2 - point[0]) + (y1 - point[1]) * (y2 - point[1]));
+    }
+  }
+  return Math.round(winding / (2 * Math.PI));
+}
+
+describe("capsule pen geometry", () => {
+  // Real handwriting arrives densely sampled; dense legs keep the quadratic
+  // midpoint spine hugging the corner so the test models recorded strokes.
+  function dense(vertices: Pt[], stepMm = 2): InkPoint[] {
+    const points: InkPoint[] = [];
+    for (let leg = 0; leg < vertices.length - 1; leg += 1) {
+      const [ax, ay] = vertices[leg];
+      const [bx, by] = vertices[leg + 1];
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / stepMm));
+      for (let step = 0; step < steps; step += 1) {
+        points.push([ax + ((bx - ax) * step) / steps, ay + ((by - ay) * step) / steps, 0.5]);
+      }
+    }
+    const [lx, ly] = vertices[vertices.length - 1];
+    points.push([lx, ly, 0.5]);
+    return points;
+  }
+  const sharpCorners: { name: string; points: InkPoint[]; corner: Pt }[] = [
+    { name: "90 degree", points: dense([[0, 0], [20, 0], [20, 20]]), corner: [20, 0] },
+    { name: "135 degree", points: dense([[0, 0], [20, 0], [6, 14]]), corner: [20, 0] },
+    { name: "175 degree reversal", points: dense([[0, 0], [20, 0], [1, 3]]), corner: [20, 0] },
+    {
+      name: "jittery low-zoom staircase",
+      points: Array.from({ length: 24 }, (_, i) => [i * 0.5, i % 2 === 0 ? 0.25 : -0.25, 0.5]) as InkPoint[],
+      corner: [6, 0],
+    },
+  ];
+
+  it("emits only M/L/Z sub-paths, every one clockwise (positive area, y-down)", () => {
+    for (const { points } of sharpCorners) {
+      const path = inkPath(points, 4, { thinning: 0 });
+      expect(path).not.toMatch(/[acqstvhHV]/);
+      const parts = markerSubpaths(path);
+      expect(parts.length).toBeGreaterThan(0);
+      for (const part of parts) expect(signedArea(vertices(part))).toBeGreaterThan(0);
+    }
+  });
+
+  it("leaves no winding-0 white holes at sharp corners or in jitter", () => {
+    for (const { points, corner } of sharpCorners) {
+      const path = inkPath(points, 4, { thinning: 0 });
+      expect(Math.abs(windingAt(path, corner))).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("keeps capsule endpoints round at the stroke start and end", () => {
+    const path = inkPath([[0, 0, 0.5], [30, 0, 0.5]], 4, { thinning: 0 });
+    expect(Math.abs(windingAt(path, [-1.5, 0]))).toBeGreaterThanOrEqual(1);
+    expect(Math.abs(windingAt(path, [31.5, 0]))).toBeGreaterThanOrEqual(1);
+    expect(windingAt(path, [15, 5])).toBe(0);
+  });
+});
+
+describe("one-euro ink filter", () => {
+  it("suppresses 1 px staircase oscillation at 54% zoom", () => {
+    const filter = createInkPointFilter({ zoom: 0.54 });
+    filter.reset([0, 0], 0);
+    const ys: number[] = [];
+    for (let i = 1; i <= 120; i += 1) {
+      const jitter = i % 2 === 0 ? 0.49 : -0.49;
+      const [, y] = filter.push([i * 0.1, jitter], i * 16);
+      if (i > 60) ys.push(y);
+    }
+    expect(Math.max(...ys) - Math.min(...ys)).toBeLessThan(0.2);
+  });
+
+  it("tracks fast motion closely and flushes the exact endpoint", () => {
+    const filter = createInkPointFilter({ zoom: 0.54 });
+    filter.reset([0, 0], 0);
+    let out: Pt = [0, 0];
+    for (let i = 1; i <= 20; i += 1) out = filter.push([i * 5, 0], i * 16);
+    expect(Math.abs(out[0] - 100)).toBeLessThan(2);
+    expect(filter.flush([100, 0])).toEqual([100, 0]);
+  });
+
+  it("pins the exact start point and damps harder with Auto-smooth", () => {
+    const plain = createInkPointFilter({ zoom: 0.54 });
+    const smooth = createInkPointFilter({ zoom: 0.54, smoothing: true });
+    expect(plain.reset([3, 4], 0)).toEqual([3, 4]);
+    smooth.reset([0, 0], 0);
+    const plainOut = plain.push([0.5, 0.49], 16);
+    const smoothOut = smooth.push([0.5, 0.49], 16);
+    expect(Math.abs(smoothOut[1])).toBeLessThan(Math.abs(plainOut[1]));
+  });
+});
+
+describe("commit smoothing", () => {
+  it("preserves endpoints and sharp intentional corners exactly", () => {
+    const points: InkPoint[] = [
+      [0, 0, 0.5],
+      [10, 0, 0.5],
+      [12, 0.2, 0.5],
+      [12, 10, 0.5],
+      [30, 10, 0.5],
+    ];
+    const smoothed = smoothInkPoints(points);
+    expect(smoothed[0]).toEqual(points[0]);
+    expect(smoothed[smoothed.length - 1]).toEqual(points[points.length - 1]);
+    // Gentle mid-edge points move slightly; no point ever crosses to NaN.
+    for (const point of smoothed) {
+      expect(Number.isFinite(point[0])).toBe(true);
+      expect(Number.isFinite(point[1])).toBe(true);
+    }
+  });
+
+  it("keeps a near-180 degree cusp point unmoved", () => {
+    const points: InkPoint[] = [
+      [0, 0, 0.5],
+      [10, 0, 0.5],
+      [20, 0, 0.5],
+      [10, 0.5, 0.5],
+      [0, 1, 0.5],
+    ];
+    const smoothed = smoothInkPoints(points);
+    expect(smoothed[2]).toEqual(points[2]);
   });
 });

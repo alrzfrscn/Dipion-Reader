@@ -154,7 +154,7 @@ function EraserPanel({ count }: { count: number }) {
         ]}
         onChange={(value) => setSplit(value === "split")}
       />
-      <SliderRow label="Size" value={size} min={2} max={20} step={0.2} unit="mm" onChange={setSize} />
+      <SliderRow label="Size" value={size} min={1} max={15} step={0.5} unit="mm" onChange={setSize} />
       <button
         type="button"
         className="chip h-7 justify-center"
@@ -251,7 +251,7 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
           label="Width"
           value={thickness}
           min={0.2}
-          max={32}
+          max={Math.max(annotations.some((annotation) => annotation.type === "marker") ? 14 : 6, thickness)}
           step={0.1}
           unit="mm"
           onDragStart={beginDrag}

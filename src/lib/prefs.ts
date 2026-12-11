@@ -11,11 +11,13 @@ export interface Prefs {
   snapshotDpi: SnapshotDpi;
   /** Finger touch draws; off means single-finger touch pans and stylus/mouse still draw. */
   touchDrawEnabled: boolean;
+  /** Writes dirty tabs back to their existing file automatically (debounced). */
+  autoSave: boolean;
 }
 
 const PREFS_KEY = "pm.prefs";
 
-const DEFAULTS: Prefs = { scratchOut: false, measureUnit: "mm", snapshotDpi: 150, touchDrawEnabled: false };
+const DEFAULTS: Prefs = { scratchOut: false, measureUnit: "mm", snapshotDpi: 150, touchDrawEnabled: false, autoSave: false };
 
 function readPrefs(): Prefs {
   try {
@@ -40,6 +42,7 @@ export const usePrefsStore = create<PrefState>((set, get) => ({
       measureUnit: next.measureUnit,
       snapshotDpi: next.snapshotDpi,
       touchDrawEnabled: next.touchDrawEnabled,
+      autoSave: next.autoSave,
     };
     writeStorage(PREFS_KEY, JSON.stringify(value));
     set(patch);

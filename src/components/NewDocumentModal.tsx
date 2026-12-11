@@ -55,10 +55,10 @@ function TemplateThumb({ template }: { template: PaperTemplate }) {
         ))}
       {bounds && (
         <rect
-          x={x + (bounds.left / w) * boxW}
-          y={y + (bounds.top / h) * boxH}
-          width={boxW * (1 - (bounds.left + bounds.right) / w)}
-          height={boxH * (1 - (bounds.top + bounds.bottom) / h)}
+          x={x + (Math.min(bounds.left, bounds.right) / w) * boxW}
+          y={y + (Math.min(bounds.top, bounds.bottom) / h) * boxH}
+          width={boxW * (1 - (2 * Math.min(bounds.left, bounds.right)) / w)}
+          height={boxH * (1 - (2 * Math.min(bounds.top, bounds.bottom)) / h)}
           fill="none"
           stroke="var(--accent)"
           strokeWidth="0.5"

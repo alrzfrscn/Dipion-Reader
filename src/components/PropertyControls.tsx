@@ -12,15 +12,12 @@ import { CustomColorPicker } from "./ui/CustomColorPicker";
 
 const FONTS = ["Arial", "Helvetica", "Times New Roman", "Georgia", "Courier New", "Verdana", "Calibri", "Trebuchet MS"];
 
-const THICKNESS_PRESETS = [0.5, 0.7, 1, 1.5, 2, 2.5, 3, 5, 8, 12, 16];
-const THICKNESS_TICKS = [
-  { value: 0.5, label: "1" },
-  { value: 1, label: "2" },
-  { value: 2, label: "3" },
-  { value: 4, label: "6" },
-  { value: 8, label: "10" },
-  { value: 16, label: "24" },
-];
+const PEN_PRESETS = [0.25, 0.4, 0.5, 0.7, 1, 1.5, 2, 3, 4, 5];
+const PEN_TICKS = [0.5, 1, 2, 3, 4, 5].map((value) => ({ value, label: String(value) }));
+const MARKER_PRESETS = [2, 3, 4, 5, 6, 8, 10, 12, 14];
+const MARKER_TICKS = [2, 5, 8, 11, 14].map((value) => ({ value, label: String(value) }));
+const SHAPE_PRESETS = [0.2, 0.35, 0.5, 0.7, 1, 1.5, 2, 3, 4, 6];
+const SHAPE_TICKS = [0.5, 1, 2, 4, 6].map((value) => ({ value, label: String(value) }));
 const OPACITY_TICKS = [
   { value: 25, label: "25" },
   { value: 50, label: "50" },
@@ -345,11 +342,11 @@ function StudioInk({ tool, props, setProps }: { tool: ToolId; props: ToolProps; 
         label={tool === "marker" ? "Marker width" : tool === "pen" ? "Ink width" : "Stroke"}
         value={props.thicknessMm}
         min={tool === "marker" ? 2 : 0.2}
-        max={tool === "marker" ? 32 : 16}
-        step={0.1}
-        ticks={tool === "marker" ? [{ value: 2, label: "2" }, { value: 10, label: "10" }, { value: 20, label: "20" }, { value: 32, label: "32" }] : THICKNESS_TICKS}
+        max={tool === "marker" ? Math.max(14, props.thicknessMm) : tool === "pen" ? Math.max(5, props.thicknessMm) : Math.max(6, props.thicknessMm)}
+        step={tool === "marker" ? 0.5 : tool === "pen" ? 0.05 : 0.1}
+        ticks={tool === "marker" ? MARKER_TICKS : tool === "pen" ? PEN_TICKS : SHAPE_TICKS}
         onChange={(thicknessMm) => setProps({ thicknessMm })}
-        aside={<ValuePill value={props.thicknessMm} options={THICKNESS_PRESETS} unit="mm" onChange={(thicknessMm) => setProps({ thicknessMm })} />}
+        aside={<ValuePill value={props.thicknessMm} options={tool === "marker" ? MARKER_PRESETS : tool === "pen" ? PEN_PRESETS : SHAPE_PRESETS} unit="mm" onChange={(thicknessMm) => setProps({ thicknessMm })} />}
       />
 
       <ColorGrid value={props.color} onChange={(color) => setProps({ color })} />

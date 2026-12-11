@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { PX_PER_MM, clampPan, getWorkspaceInsets, workspaceSafeArea } from "./paper";
+import { paperTemplates } from "./data";
+import { PX_PER_MM, clampPan, getWorkspaceInsets, paperGeometry, workspaceSafeArea } from "./paper";
 
 const VIEWPORT = 1600;
 const A4_WIDTH_PX = 210 * PX_PER_MM;
@@ -125,5 +126,98 @@ describe("pan clamping", () => {
     const { safeCenterX } = workspaceSafeArea(viewportWidth, leftInset, rightInset);
     expect(safeCenterX - rowWidth / 2 + clamped.x).toBeCloseTo(leftInset + 24);
     expect(viewportHeight / 2 - rowHeight / 2 + clamped.y).toBeCloseTo(32);
+  });
+});
+
+describe("centred paper grids", () => {
+  interface ParsedLines {
+    horiz: { x0: number; y: number; x1: number }[];
+    vert: { x: number; y0: number; y1: number }[];
+    widthMm: number;
+    heightMm: number;
+  }
+
+  function parsedLines(templateIdOrObject: string | (typeof paperTemplates)[number], landscape = false): ParsedLines {
+    const template =
+      typeof templateIdOrObject === "string"
+        ? paperTemplates.find((candidate) => candidate.id === templateIdOrObject)!
+        : templateIdOrObject;
+    const geometry = paperGeometry(template, landscape);
+    const all = geometry.base + geometry.minor + geometry.major;
+    const horiz = [...all.matchAll(/M([\d.]+) ([\d.]+)H([\d.]+)/g)].map((match) => ({
+      x0: Number(match[1]),
+      y: Number(match[2]),
+      x1: Number(match[3]),
+    }));
+    const vert = [...all.matchAll(/M([\d.]+) ([\d.]+)V([\d.]+)/g)].map((match) => ({
+      x: Number(match[1]),
+      y0: Number(match[2]),
+      y1: Number(match[3]),
+    }));
+    return { horiz, vert, widthMm: geometry.widthMm, heightMm: geometry.heightMm };
+  }
+
+  function expectCentered(lines: ParsedLines) {
+    const { horiz, vert, widthMm, heightMm } = lines;
+    for (const line of horiz) {
+      for (const coord of [line.x0, line.y, line.x1]) {
+        expect(Number.isFinite(coord)).toBe(true);
+        expect(coord).toBeGreaterThanOrEqual(0);
+      }
+      expect(line.y).toBeLessThanOrEqual(heightMm);
+      expect(line.x0 + line.x1).toBeCloseTo(widthMm, 2);
+    }
+    for (const line of vert) {
+      for (const coord of [line.x, line.y0, line.y1]) {
+        expect(Number.isFinite(coord)).toBe(true);
+        expect(coord).toBeGreaterThanOrEqual(0);
+      }
+      expect(line.x).toBeLessThanOrEqual(widthMm);
+      expect(line.y0 + line.y1).toBeCloseTo(heightMm, 2);
+    }
+    if (vert.length > 0) {
+      const xs = vert.map((line) => line.x);
+      expect(Math.min(...xs) + Math.max(...xs)).toBeCloseTo(widthMm, 2);
+    }
+    if (horiz.length > 0) {
+      const ys = horiz.map((line) => line.y);
+      expect(Math.min(...ys) + Math.max(...ys)).toBeCloseTo(heightMm, 2);
+    }
+  }
+
+  it("centres A4 Millimeter 1 mm (paper-103) with equal opposite margins", () => {
+    const lines = parsedLines("paper-103");
+    expect(lines.horiz.length).toBeGreaterThan(10);
+    expect(lines.vert.length).toBeGreaterThan(10);
+    expectCentered(lines);
+  });
+
+  it("centres A4 Squared, A4 Grid and Letter sheets, portrait and landscape", () => {
+    const squared = paperTemplates.find((t) => t.name.includes("A4") && t.name.includes("Squared"))!;
+    const grid = paperTemplates.find((t) => t.style === "grid" && t.page.widthMm === 210)!;
+    const letter = paperTemplates.find((t) => t.name.startsWith("Letter"))!;
+    const millimetre = paperTemplates.find((t) => t.id === "paper-103")!;
+    for (const template of [squared, grid, letter, millimetre]) {
+      expectCentered(parsedLines(template));
+      expectCentered(parsedLines(template, true));
+    }
+  });
+
+  it("keeps every one of the 129 templates finite, in-bounds and centred", () => {
+    expect(paperTemplates.length).toBeGreaterThanOrEqual(129);
+    for (const template of paperTemplates) {
+      for (const landscape of [false, true]) {
+        const lines = parsedLines(template, landscape);
+        expectCentered(lines);
+        for (const line of lines.horiz) {
+          expect(line.x0).toBeLessThanOrEqual(lines.widthMm);
+          expect(line.x1).toBeLessThanOrEqual(lines.widthMm);
+        }
+        for (const line of lines.vert) {
+          expect(line.y0).toBeLessThanOrEqual(lines.heightMm);
+          expect(line.y1).toBeLessThanOrEqual(lines.heightMm);
+        }
+      }
+    }
   });
 });

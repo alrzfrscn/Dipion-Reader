@@ -13,6 +13,7 @@ import {
   Plus,
   Printer,
   Redo2,
+  RefreshCw,
   Save,
   Settings,
   Undo2,
@@ -22,10 +23,10 @@ import { exportMarkdownAsPdf, printActiveDocument, printCurrentPage, saveActiveD
 import { pickAndOpenDocuments } from "../lib/openFiles";
 import { isMarkdownTab, type DocumentTab, type MarkdownDocument, type MarkdownMode } from "../lib/types";
 import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
+import { usePrefsStore } from "../lib/prefs";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { CombineModal } from "./CombineModal";
-import { ThemeSwitcher } from "./ThemeSwitcher";
 import { ZoomPill } from "./ZoomPill";
 
 function FileAction({
@@ -157,6 +158,7 @@ export function TopBar() {
   const setPresentation = useUIStore((state) => state.setPresentation);
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen);
   const saving = useUIStore((state) => state.saving);
+  const autoSave = usePrefsStore((state) => state.autoSave);
   const setToast = useUIStore((state) => state.setToast);
   const hasTab = tabs.length > 0;
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
@@ -549,12 +551,21 @@ export function TopBar() {
         <button
           type="button"
           className="icon-btn hidden sm:grid"
-          aria-label={markdownTab ? "Save Markdown" : "Save editable PDF"}
-          title={markdownTab ? "Save Markdown (Ctrl+S)" : "Save as PDF with editable annotations (Ctrl+S)"}
+          aria-label={`${markdownTab ? "Save Markdown" : "Save editable PDF"}${autoSave ? " · Auto Save is on" : ""}`}
+          title={`${markdownTab ? "Save Markdown (Ctrl+S)" : "Save as PDF with editable annotations (Ctrl+S)"}${autoSave ? " · Auto Save is on" : ""}`}
           disabled={!hasTab || saving}
           onClick={() => void (markdownTab ? saveMarkdownDocument() : saveActiveDocument("editable"))}
         >
           <Save size={16} strokeWidth={1.75} />
+          {autoSave && (
+            <span
+              aria-hidden="true"
+              className={saving ? "pm-autosave-spin" : undefined}
+              style={saving ? undefined : { color: "var(--accent)" }}
+            >
+              <RefreshCw size={16} strokeWidth={1.75} />
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -575,9 +586,6 @@ export function TopBar() {
         >
           <Settings size={16} strokeWidth={1.75} />
         </button>
-        <div className="ml-1 hidden sm:block">
-          <ThemeSwitcher />
-        </div>
       </header>
 
       <CombineModal open={combineOpen} onClose={() => setCombineOpen(false)} />

@@ -25,6 +25,8 @@ describe("saveActiveDocument", () => {
     clearSaveHandle("doc-flat");
     clearSaveHandle("doc-save-toast");
     clearSaveHandle("doc-native-denied");
+    clearSaveHandle("doc-silent");
+    clearSaveHandle("doc-silent-none");
     useUIStore.setState({ toast: null, saving: false });
   });
 
@@ -101,6 +103,36 @@ describe("saveActiveDocument", () => {
       "write_file_atomic",
     ]);
     expect(useDocStore.getState().tabs[0].filePath).toBe("C:\\docs\\renamed.pdf");
+  });
+
+  it("silent auto-save writes in place without any picker or toast", async () => {
+    const invoke = vi.fn(async (command: string) => (command === "pick_save_file" ? "C:\\docs\\picked.pdf" : undefined));
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    useDocStore.setState({
+      activeId: "doc-silent",
+      tabs: [{ ...tabFor("doc-silent", "Silent"), filePath: "C:\\docs\\silent.pdf" }],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable", false, { silent: true });
+
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["write_file_atomic"]);
+    expect(useUIStore.getState().toast).toBeNull();
+  });
+
+  it("silent auto-save stays quiet when the tab has no file to write to", async () => {
+    const invoke = vi.fn(async (command: string) => (command === "pick_save_file" ? "C:\\docs\\picked.pdf" : undefined));
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    useDocStore.setState({
+      activeId: "doc-silent-none",
+      tabs: [tabFor("doc-silent-none", "Untitled")],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable", false, { silent: true });
+
+    expect(invoke).not.toHaveBeenCalled();
+    expect(useUIStore.getState().toast).toBeNull();
   });
 
   it("re-asks for a restored native path the shell no longer allows", async () => {

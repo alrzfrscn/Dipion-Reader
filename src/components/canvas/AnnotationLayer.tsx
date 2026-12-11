@@ -60,6 +60,7 @@ import {
 } from "../../lib/annotationGeometry";
 import { angleAt, PRESET_SCALES, useScaleStore } from "../../lib/measure";
 import {
+  createInkPointFilter,
   initialInkPressure,
   inkPath,
   isRealPen,
@@ -68,7 +69,9 @@ import {
   penStyleOptions,
   polylinePath,
   sampleInkPressure,
+  smoothInkPoints,
   smoothPressure,
+  type InkPointFilter,
 } from "../../lib/ink";
 import { CANVAS_TOUCH_ACTION, drawsWithPointer } from "../../lib/canvasInput";
 import { PX_PER_MM } from "../../lib/paper";
@@ -128,6 +131,8 @@ type Interaction =
       lastTime: number;
       /** Latched once the stylus reports true pressure, so a lift never simulates one. */
       hasRealPressure: boolean;
+      /** One-Euro stabilizer; start pinned exact, lifted point flushed exact. */
+      filter: InkPointFilter;
     }
   | { kind: "shape"; start: Pt; tool: ShapeType }
   | { kind: "move"; start: Pt; initial: Annotation[]; box: BBox }
@@ -330,6 +335,7 @@ const AnnotationView = memo(function AnnotationView({ annotation, markerPrefix }
           simulatePressure: false,
         })}
         fill={annotation.color}
+        fillRule="nonzero"
         opacity={annotation.opacity}
       />
     );
@@ -412,6 +418,7 @@ function StampView({ stamp }: { stamp: StampAnnotation }) {
 export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, widthMm, heightMm, zoom, panMode, touchScroll = false }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const interaction = useRef<Interaction>(null);
+  const interactionPointerId = useRef<number | null>(null);
   const [draft, setDraft] = useState<Draft>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const draftInkRef = useRef<SVGPathElement>(null);
@@ -553,6 +560,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   };
 
   useEffect(() => {
+    if (interactionPointerId.current !== null) {
+      interactionPointerId.current = null;
+      window.dispatchEvent(new Event("pm:stroke-end"));
+    }
     interaction.current = null;
     cancelLongPress();
     setDraft(null);
@@ -574,6 +585,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       imageInput.current?.click();
     };
     const cancelDraft = () => {
+      if (interactionPointerId.current !== null) {
+        interactionPointerId.current = null;
+        window.dispatchEvent(new Event("pm:stroke-end"));
+      }
       interaction.current = null;
       if (inkFrame.current) {
         cancelAnimationFrame(inkFrame.current);
@@ -634,7 +649,9 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   const commitInk = (points: InkPoint[], tool: "pen" | "marker", shift: boolean) => {
     if (points.length < 1) return;
-    let final: InkPoint[] = points;
+    // Auto-smooth: capture already filtered live; this pass only steadies the
+    // stored spine (endpoints and sharp corners stay exact).
+    let final: InkPoint[] = tool === "pen" && toolProps.smoothing ? smoothInkPoints(points) : points;
     if (tool === "marker" && (toolProps.straightHighlight || shift)) {
       const first = final[0];
       const last = final[final.length - 1];
@@ -812,6 +829,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   const onPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
     if (pinching.current) return;
+    // One gesture owns the layer: a second pointer (palm, other hand) is ignored.
+    if (interactionPointerId.current !== null) return;
     // Stylus erasers report button 5 / bit 32 and must erase whatever tool is active.
     const hardwareErase =
       (event.pointerType as string) === "eraser" || (event.pointerType === "pen" && (event.button === 5 || (event.buttons & 32) !== 0));
@@ -828,6 +847,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const point = toMm(event.clientX, event.clientY);
     const target = event.currentTarget;
     const begin = (next: Interaction | null) => {
+      interactionPointerId.current = event.pointerId;
       if (next) interaction.current = next;
       target.setPointerCapture(event.pointerId);
     };
@@ -865,6 +885,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           toolProps.pressureSensitive ? initialInkPressure(event.pointerType, event.pressure) : 0.5,
         ];
         const points = [ink];
+        const filter = createInkPointFilter({ zoom, smoothing: toolProps.smoothing });
+        filter.reset(point, event.timeStamp);
         begin({
           kind: "ink",
           points,
@@ -873,6 +895,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           last: point,
           lastTime: event.timeStamp,
           hasRealPressure: toolProps.pressureSensitive && isRealPen(event.pointerType, event.pressure),
+          filter,
         });
         draftInk.current = { points, tool: activeTool };
         setDraft({ kind: "ink", points, tool: activeTool });
@@ -975,6 +998,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   const onPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
     if (pinching.current) return;
+    if (interactionPointerId.current !== null && event.pointerId !== interactionPointerId.current) return;
     if (longPress.current && Math.hypot(event.clientX - longPress.current.x, event.clientY - longPress.current.y) > LONG_PRESS_TOLERANCE_PX) {
       cancelLongPress();
     }
@@ -995,14 +1019,16 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       const coalesced = typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : [];
       const samples = coalesced.length > 0 ? coalesced : [native];
       const first = current.points[0];
-      // Fine steps at high zoom keep tiny handwriting smooth; stacked duplicates stay out.
-      const minStepMm = Math.min(0.18, Math.max(0.04, 0.7 / (PX_PER_MM * zoom)));
+      // Adaptive step: ~½ screen px for pen (0.85 for marker), so zoomed-out
+      // 1 px staircases are filtered below instead of entering points[] raw.
+      const pxMm = 1 / (PX_PER_MM * zoom);
+      const minStepMm = Math.min(0.55, Math.max(0.04, pxMm * (current.tool === "pen" ? 0.55 : 0.85)));
       let points = current.points;
       let changed = false;
       for (const sample of samples) {
-        const samplePoint = toMm(sample.clientX, sample.clientY);
-        if (distance(samplePoint, current.last) < minStepMm) continue;
         const sampleTime = sample.timeStamp || event.timeStamp;
+        const samplePoint = current.filter.push(toMm(sample.clientX, sample.clientY), sampleTime);
+        if (distance(samplePoint, current.last) < minStepMm) continue;
         const previousPressure = points[points.length - 1][2];
         const sampled = toolProps.pressureSensitive
           ? sampleInkPressure({
@@ -1147,6 +1173,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   }, [snapshotDpi]);
 
   const onPointerUp = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (interactionPointerId.current !== null && event.pointerId !== interactionPointerId.current) return;
+    const wasOwner = interactionPointerId.current !== null;
+    interactionPointerId.current = null;
+    if (wasOwner) window.dispatchEvent(new Event("pm:stroke-end"));
     cancelLongPress();
     if (inkFrame.current) {
       cancelAnimationFrame(inkFrame.current);
@@ -1162,7 +1192,16 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       return;
     }
     const point = toMm(event.clientX, event.clientY);
-    if (current.kind === "ink") commitInk(current.points, current.tool, event.shiftKey);
+    if (current.kind === "ink") {
+      // Flush the exact lifted point so filtering never leaves the stroke short.
+      const lifted = current.filter.flush(point);
+      const lastPoint = current.points[current.points.length - 1];
+      const flushed =
+        current.points.length > 0 && distance(lifted, [lastPoint[0], lastPoint[1]]) < 1e-4
+          ? [...current.points.slice(0, -1), [lifted[0], lifted[1], lastPoint[2]] as InkPoint]
+          : [...current.points, [lifted[0], lifted[1], lastPoint?.[2] ?? 0.5] as InkPoint];
+      commitInk(flushed, current.tool, event.shiftKey);
+    }
     if (current.kind === "shape") {
       const boxy = current.tool === "rectangle" || current.tool === "ellipse" || current.tool === "polygon";
       const end = constrainEnd(current.start, point, event.shiftKey, event.ctrlKey || event.metaKey, boxy);
@@ -1260,6 +1299,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   const onHandleDown = (handle: HandleId, event: React.PointerEvent) => {
     if (!bounds || chosen.length === 0 || locked) return;
+    if (interactionPointerId.current !== null) return;
+    interactionPointerId.current = event.pointerId;
     const point = toMm(event.clientX, event.clientY);
     const svg = svgRef.current;
     svg?.setPointerCapture(event.pointerId);
@@ -1691,7 +1732,12 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => {
+        onPointerCancel={(event) => {
+          if (interactionPointerId.current !== null && event.pointerId !== interactionPointerId.current) return;
+          if (interactionPointerId.current !== null) {
+            interactionPointerId.current = null;
+            window.dispatchEvent(new Event("pm:stroke-end"));
+          }
           cancelLongPress();
           interaction.current = null;
           if (inkFrame.current) {
@@ -1760,6 +1806,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
             <path
               ref={draftInkRef}
               fill={toolProps.color}
+              fillRule="nonzero"
               opacity={toolProps.opacity}
             />
           ) : (
