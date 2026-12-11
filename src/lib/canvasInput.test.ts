@@ -81,7 +81,9 @@ describe("locked pinch pair", () => {
 describe("wheel vs trackpad zoom", () => {
   it("classifies mouse notches as discrete", () => {
     expect(isDiscreteWheel(100, 0)).toBe(true);
-    expect(isDiscreteWheel(-50, 0)).toBe(true);
+    expect(isDiscreteWheel(-100, 0)).toBe(true);
+    expect(isDiscreteWheel(80, 0)).toBe(true);
+    expect(isDiscreteWheel(120, 0)).toBe(true);
     expect(isDiscreteWheel(3, 1)).toBe(true);
     expect(isDiscreteWheel(1, 2)).toBe(true);
   });
@@ -90,6 +92,8 @@ describe("wheel vs trackpad zoom", () => {
     expect(isDiscreteWheel(4.2, 0)).toBe(false);
     expect(isDiscreteWheel(-12, 0)).toBe(false);
     expect(isDiscreteWheel(49, 0)).toBe(false);
+    expect(isDiscreteWheel(60, 0)).toBe(false);
+    expect(isDiscreteWheel(79, 0)).toBe(false);
   });
 
   it("normalises line and page deltas to pixels", () => {
@@ -106,18 +110,24 @@ describe("wheel vs trackpad zoom", () => {
     expect(wheelZoomFactor(0, 0)).toBe(1);
   });
 
-  it("has no gain discontinuity at the discrete/trackpad boundary", () => {
-    const continuous = wheelZoomFactor(49, 0);
-    const discrete = wheelZoomFactor(50, 0);
-    expect(Math.abs(continuous - discrete)).toBeLessThan(0.1);
-    // The lower discrete gain slightly outweighs the extra unit, so the factor
-    // steps up a hair at the boundary — bounded smooth, never a 4x jump.
+  it("applies the discrete mouse-notch gain (~25% per 100px notch)", () => {
+    expect(wheelZoomFactor(-100, 0)).toBeCloseTo(Math.exp(100 * 0.0022), 6);
   });
 
   it("scales smoothly for small trackpad pinch deltas", () => {
-    expect(wheelZoomFactor(-10, 0)).toBeCloseTo(Math.exp(10 * 0.0038), 6);
+    expect(wheelZoomFactor(-10, 0)).toBeCloseTo(Math.exp(10 * 0.0115), 6);
     expect(wheelZoomFactor(-4, 0)).toBeGreaterThan(1);
     expect(wheelZoomFactor(-4, 0)).toBeLessThan(wheelZoomFactor(-20, 0));
+  });
+
+  it("is monotonic across a typical trackpad pinch stream", () => {
+    let previous = 0;
+    for (let delta = -1; delta >= -30; delta -= 1) {
+      const factor = wheelZoomFactor(delta, 0);
+      expect(factor).toBeGreaterThanOrEqual(previous);
+      previous = factor;
+    }
+    expect(wheelZoomFactor(-20, 0)).toBeGreaterThan(wheelZoomFactor(-1, 0));
   });
 
   it("clamps a single huge event", () => {

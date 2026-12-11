@@ -127,6 +127,25 @@ export function toggleMarkdownTask(content: string, index: number): string {
   return content;
 }
 
+/**
+ * Proportional scroll position for a synced pane: the source pane's scroll
+ * ratio (clamped to [0, 1]) applied to the target pane's scrollable range.
+ * Returns 0 cleanly when either pane cannot scroll.
+ */
+export function syncedScrollTop(
+  sourceTop: number,
+  sourceScrollHeight: number,
+  sourceClientHeight: number,
+  targetScrollHeight: number,
+  targetClientHeight: number,
+): number {
+  const sourceRange = sourceScrollHeight - sourceClientHeight;
+  const targetRange = targetScrollHeight - targetClientHeight;
+  if (sourceRange <= 0 || targetRange <= 0) return 0;
+  const ratio = Math.min(1, Math.max(0, sourceTop / sourceRange));
+  return ratio * targetRange;
+}
+
 export function markdownStats(content: string): MarkdownStats {
   const plain = content
     .replace(/```[\s\S]*?```/g, " ")

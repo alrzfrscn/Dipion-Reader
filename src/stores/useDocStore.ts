@@ -39,6 +39,27 @@ export function makeId(prefix: string): string {
   return `${prefix}-${random}`;
 }
 
+/**
+ * Single resilient sidecar strip shared by openPdfBytes and workspace restore:
+ * worker first, main-thread core second, real error always logged, null only
+ * when every attempt failed.
+ */
+async function stripSidecarResilient(
+  bytes: Uint8Array,
+): Promise<{ sidecar: import("../lib/pdfEngine").SerializedDocument | null; bytes: Uint8Array } | null> {
+  try {
+    return await loadAndStripSidecar(bytes);
+  } catch (error) {
+    console.error("Failed to load/strip PDF Master sidecar:", error);
+  }
+  try {
+    return await loadAndStripSidecarCore(bytes);
+  } catch (error) {
+    console.error("Failed to load/strip PDF Master sidecar:", error);
+    return null;
+  }
+}
+
 /** Copies annotations as independent objects with fresh ids; one map keeps groups shared. */
 export function cloneAnnotationsWithNewIds(
   annotations: Annotation[],
@@ -779,9 +800,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       // pdf.js sees the file so live annotations are not drawn twice.
       // Worker strip first; if that fails on a marked file, retry on the main
       // thread and warn rather than silently baking annotations into the page.
-      const loaded = await loadAndStripSidecar(bytes).catch(() =>
-        loadAndStripSidecarCore(bytes).catch(() => null),
-      );
+      const loaded = await stripSidecarResilient(bytes);
       if (!loaded && hasSidecarMarker(bytes)) {
         useUIStore
           .getState()
@@ -1105,7 +1124,7 @@ export const useDocStore = create<DocState>((set, get) => ({
           }
           if (meta.hasSidecar) {
             let bytes = await nativeReadFile(meta.id);
-            bytes = (await loadAndStripSidecar(bytes).catch(() => null))?.bytes ?? bytes;
+            bytes = (await stripSidecarResilient(bytes))?.bytes ?? bytes;
             const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
             return {
               ...tab,

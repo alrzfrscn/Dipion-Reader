@@ -27,6 +27,8 @@ describe("saveActiveDocument", () => {
     clearSaveHandle("doc-native-denied");
     clearSaveHandle("doc-silent");
     clearSaveHandle("doc-silent-none");
+    clearSaveHandle("doc-silent-handle");
+    clearSaveHandle("doc-silent-quiet");
     useUIStore.setState({ toast: null, saving: false });
   });
 
@@ -132,6 +134,50 @@ describe("saveActiveDocument", () => {
     await saveActiveDocument("editable", false, { silent: true });
 
     expect(invoke).not.toHaveBeenCalled();
+    expect(useUIStore.getState().toast).toBeNull();
+  });
+
+  it("browser silent auto-save writes via the remembered handle with no picker or toast", async () => {
+    const writes: Uint8Array[] = [];
+    const createWritable = vi.fn(async () => ({
+      write: async (data: Uint8Array) => {
+        writes.push(data);
+      },
+      close: async () => {},
+    }));
+    const picker = vi.fn(async () => ({ createWritable }));
+    vi.stubGlobal("window", { showSaveFilePicker: picker });
+    rememberSaveHandle("doc-silent-handle", "editable", { createWritable } as unknown as Parameters<typeof rememberSaveHandle>[2]);
+
+    useDocStore.setState({
+      activeId: "doc-silent-handle",
+      tabs: [tabFor("doc-silent-handle", "Silent handle")],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable", false, { silent: true });
+
+    expect(picker).not.toHaveBeenCalled();
+    expect(createWritable).toHaveBeenCalledTimes(1);
+    expect(writes).toHaveLength(1);
+    expect(useUIStore.getState().toast).toBeNull();
+  });
+
+  it("browser silent auto-save stays completely quiet without a remembered handle", async () => {
+    const picker = vi.fn(async () => {
+      throw new Error("picker must not open for a silent save");
+    });
+    vi.stubGlobal("window", { showSaveFilePicker: picker });
+
+    useDocStore.setState({
+      activeId: "doc-silent-quiet",
+      tabs: [tabFor("doc-silent-quiet", "Quiet")],
+      page: 1,
+    });
+
+    await saveActiveDocument("editable", false, { silent: true });
+
+    expect(picker).not.toHaveBeenCalled();
     expect(useUIStore.getState().toast).toBeNull();
   });
 

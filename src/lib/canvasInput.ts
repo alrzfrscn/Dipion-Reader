@@ -70,13 +70,13 @@ export function pinchDistance(a: { x: number; y: number }, b: { x: number; y: nu
 }
 
 /**
- * A mouse notch is a discrete jump (integer, multiple of 50 in pixel mode, or
- * any line/page delta); a precision touchpad pinch streams small fractional
- * deltas. The two need different gains so neither feels violent or sticky.
+ * A mouse notch is a discrete jump (any line/page delta, or a standard ±100/±120
+ * pixel notch: integer, at least 80, multiple of 20); a precision touchpad pinch
+ * streams small fractional deltas. The two need different gains.
  */
 export function isDiscreteWheel(deltaY: number, deltaMode: number): boolean {
   if (deltaMode !== 0) return true;
-  return Number.isInteger(deltaY) && Math.abs(deltaY) >= 50 && Math.abs(deltaY) % 50 === 0;
+  return Number.isInteger(deltaY) && Math.abs(deltaY) >= 80 && Math.abs(deltaY) % 20 === 0;
 }
 
 /** Normalise a wheel delta to CSS pixels (line mode ×16, page mode ×400). */
@@ -86,12 +86,12 @@ export function normalizeWheelDelta(deltaY: number, deltaMode: number): number {
 
 /**
  * Smooth proportional zoom factor for one wheel event: exp(-delta * gain),
- * clamped so no single event can jump the whole zoom range. The discrete and
- * trackpad gains are close enough that the factor stays continuous across the
- * classification boundary (no 4× discontinuity).
+ * clamped so no single event can jump the whole zoom range. Continuous
+ * touchpad pinch gain is high (0.0115) for a natural Figma/Preview feel;
+ * discrete mouse notches use 0.0022 (~25% per 100px notch).
  */
 export function wheelZoomFactor(deltaY: number, deltaMode: number): number {
   const delta = normalizeWheelDelta(deltaY, deltaMode);
-  const gain = isDiscreteWheel(deltaY, deltaMode) ? 0.0028 : 0.0038;
+  const gain = isDiscreteWheel(deltaY, deltaMode) ? 0.0022 : 0.0115;
   return Math.min(1.38, Math.max(0.72, Math.exp(-delta * gain)));
 }

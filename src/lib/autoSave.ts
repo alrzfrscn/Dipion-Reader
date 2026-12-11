@@ -1,44 +1,83 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { usePrefsStore } from "./prefs";
-import { canAutoSaveTab, saveActiveDocument, saveMarkdownDocument } from "./save";
-import { isMarkdownTab } from "./types";
+import { canAutoSaveTab, isSilentSavePaused, saveTabDocument } from "./save";
 
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 
+/** Dirty tabs owed a silent disk write, tracked per tab so switching tabs never abandons one. */
+const pendingDirty = new Set<string>();
+
+let drainer: (() => Promise<void>) | null = null;
+
+/** Flushes every pending tab's silent disk save now (window hide/close). */
+export async function flushDiskAutoSave(): Promise<void> {
+  try {
+    await drainer?.();
+  } catch {
+    // A failed silent flush keeps its pending entry for the next attempt.
+  }
+}
+
 /**
- * Disk Auto Save: while the preference is on, a dirty tab that already has a
- * writable destination is written back silently ~1.5 s after the last edit.
- * Never fires mid-stroke (pm:stroke-begin/end) or during another save; an
- * untitled tab with no file yet stays quiet (workspace autosave still covers it).
+ * Disk Auto Save: while the preference is on, every dirty tab that already has
+ * a writable destination is written back silently ~1.5 s after its last edit.
+ * Never fires mid-stroke (pm:stroke-begin/end) or during another save; a tab
+ * whose target is not writable pauses quietly until a manual save succeeds.
  */
 export function useDiskAutoSave(): void {
   const autoSave = usePrefsStore((state) => state.autoSave);
-  const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!autoSave) return;
     let strokeActive = false;
     let timer: number | null = null;
 
-    const fire = () => {
-      timer = null;
-      if (strokeActive || useUIStore.getState().saving) {
-        schedule();
+    const flushTab = async (id: string): Promise<void> => {
+      if (strokeActive || useUIStore.getState().saving) return;
+      const tab = useDocStore.getState().tabs.find((item) => item.id === id);
+      if (!tab || !tab.dirty) {
+        pendingDirty.delete(id);
         return;
       }
-      const state = useDocStore.getState();
-      const tab = state.tabs.find((item) => item.id === state.activeId);
-      if (!tab?.dirty || !canAutoSaveTab(tab)) return;
-      if (isMarkdownTab(tab)) void saveMarkdownDocument(false, { silent: true });
-      else void saveActiveDocument("editable", false, { silent: true });
+      if (isSilentSavePaused(id) || !canAutoSaveTab(tab)) {
+        pendingDirty.delete(id);
+        return;
+      }
+      const saved = await saveTabDocument(id, "editable", false, { silent: true });
+      if (saved) {
+        const current = useDocStore.getState().tabs.find((item) => item.id === id);
+        if (!current?.dirty) pendingDirty.delete(id);
+      } else if (isSilentSavePaused(id)) {
+        pendingDirty.delete(id);
+      }
     };
+
+    const drain = async (): Promise<void> => {
+      for (const id of [...pendingDirty]) await flushTab(id);
+    };
+    drainer = drain;
+
     const schedule = () => {
       if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(fire, AUTOSAVE_DEBOUNCE_MS);
-      timerRef.current = timer;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (strokeActive) return; // pm:stroke-end reschedules.
+        if (useUIStore.getState().saving) {
+          // Re-schedule cleanly once the running save finishes.
+          const unsubscribe = useUIStore.subscribe((state, previous) => {
+            if (previous.saving && !state.saving) {
+              unsubscribe();
+              schedule();
+            }
+          });
+          return;
+        }
+        void drain();
+      }, AUTOSAVE_DEBOUNCE_MS);
     };
+
     const onStrokeBegin = () => {
       strokeActive = true;
       if (timer !== null) window.clearTimeout(timer);
@@ -46,29 +85,61 @@ export function useDiskAutoSave(): void {
     };
     const onStrokeEnd = () => {
       strokeActive = false;
-      schedule();
+      if (pendingDirty.size > 0) schedule();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) void drain();
     };
     window.addEventListener("pm:stroke-begin", onStrokeBegin);
     window.addEventListener("pm:stroke-end", onStrokeEnd);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
-    // Only edits to the active tab (or switching to a dirty one) matter;
-    // zoom/pan/scroll state changes must not keep resetting the debounce.
+    // Watch every tab's editable content — pages, Markdown source, title and
+    // bookmarks — so continuous typing keeps resetting the debounce, and an
+    // edit to a background tab is queued, never dropped.
     const unsubscribe = useDocStore.subscribe((state, previous) => {
-      const tab = state.tabs.find((item) => item.id === state.activeId);
-      const previousTab = previous.tabs.find((item) => item.id === previous.activeId);
-      if (state.activeId !== previous.activeId || tab?.dirty !== previousTab?.dirty || tab?.pages !== previousTab?.pages) {
-        if (tab?.dirty) schedule();
+      if (state.activeId !== previous.activeId && pendingDirty.has(previous.activeId)) {
+        void flushTab(previous.activeId);
       }
+      let changed = false;
+      for (const tab of state.tabs) {
+        if (!tab.dirty) {
+          pendingDirty.delete(tab.id);
+          continue;
+        }
+        const previousTab = previous.tabs.find((item) => item.id === tab.id);
+        const relevant =
+          !previousTab ||
+          tab.pages !== previousTab.pages ||
+          tab.markdown !== previousTab.markdown ||
+          tab.title !== previousTab.title ||
+          tab.pdf?.bookmarks !== previousTab.pdf?.bookmarks ||
+          tab.dirty !== previousTab.dirty;
+        if (relevant) {
+          pendingDirty.add(tab.id);
+          changed = true;
+        }
+      }
+      for (const id of [...pendingDirty]) {
+        if (!state.tabs.some((tab) => tab.id === id)) pendingDirty.delete(id);
+      }
+      if (changed) schedule();
     });
+
     // A tab restored dirty (or Auto Save just switched on) saves promptly.
     const initial = useDocStore.getState();
-    if (initial.tabs.find((item) => item.id === initial.activeId)?.dirty) schedule();
+    for (const tab of initial.tabs) {
+      if (tab.dirty) pendingDirty.add(tab.id);
+    }
+    if (pendingDirty.size > 0) schedule();
 
     return () => {
       window.removeEventListener("pm:stroke-begin", onStrokeBegin);
       window.removeEventListener("pm:stroke-end", onStrokeEnd);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe();
       if (timer !== null) window.clearTimeout(timer);
+      if (drainer === drain) drainer = null;
     };
   }, [autoSave]);
 }

@@ -8,6 +8,7 @@ import {
   renderMarkdown,
   slugifyHeading,
   splitTablePages,
+  syncedScrollTop,
   toggleMarkdownTask,
 } from "./markdown";
 import { toXhtmlFragment } from "./raster";
@@ -352,5 +353,23 @@ describe("exportMarkdownToPdf", () => {
     } finally {
       HTMLElement.prototype.getBoundingClientRect = original;
     }
+  });
+});
+
+describe("syncedScrollTop", () => {
+  it("maps the top, middle and bottom proportionally", () => {
+    // Source range 1000 (1100 - 100), target range 400 (500 - 100).
+    expect(syncedScrollTop(0, 1100, 100, 500, 100)).toBe(0);
+    expect(syncedScrollTop(250, 1100, 100, 500, 100)).toBe(100);
+    expect(syncedScrollTop(1000, 1100, 100, 500, 100)).toBe(400);
+  });
+
+  it("clamps an over-range source position to the target bottom", () => {
+    expect(syncedScrollTop(5000, 1100, 100, 500, 100)).toBe(400);
+  });
+
+  it("returns 0 when either pane cannot scroll", () => {
+    expect(syncedScrollTop(0, 100, 100, 500, 100)).toBe(0);
+    expect(syncedScrollTop(50, 1100, 100, 100, 100)).toBe(0);
   });
 });

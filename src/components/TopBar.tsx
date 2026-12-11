@@ -19,7 +19,8 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { exportMarkdownAsPdf, printActiveDocument, printCurrentPage, saveActiveDocument, saveMarkdownDocument } from "../lib/save";
+import { exportMarkdownAsPdf, printActiveDocument, printCurrentPage, saveActiveDocument, saveMarkdownDocument, saveTabDocument } from "../lib/save";
+import { dirtyOthersCount, needsDirtyConfirm } from "../lib/tabClose";
 import { pickAndOpenDocuments } from "../lib/openFiles";
 import { isMarkdownTab, type DocumentTab, type MarkdownDocument, type MarkdownMode } from "../lib/types";
 import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
@@ -173,6 +174,8 @@ export function TopBar() {
 
   const [filesOpen, setFilesOpen] = useState(false);
   const [combineOpen, setCombineOpen] = useState(false);
+  const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null);
+  const [confirmCloseOthersKeepId, setConfirmCloseOthersKeepId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const renameCancelledRef = useRef(false);
@@ -208,6 +211,41 @@ export function TopBar() {
     closeTab(id);
     if (useDocStore.getState().lastClosedTab?.tab.id === id) {
       setToast(`Closed "${tab.title}"`, () => useDocStore.getState().undoCloseTab());
+    }
+  };
+
+  // Dirty tabs confirm before closing; clean tabs close at once.
+  const requestCloseTab = (tab: DocumentTab) => {
+    if (needsDirtyConfirm(tab)) setConfirmCloseTabId(tab.id);
+    else closeWithUndo(tab.id);
+  };
+
+  const requestCloseOthers = (keepId: string) => {
+    if (dirtyOthersCount(tabs, keepId) > 0) setConfirmCloseOthersKeepId(keepId);
+    else useDocStore.getState().closeOtherTabs(keepId);
+  };
+
+  const confirmTab = tabs.find((tab) => tab.id === confirmCloseTabId);
+  const dirtyOthers = confirmCloseOthersKeepId ? dirtyOthersCount(tabs, confirmCloseOthersKeepId) : 0;
+
+  useEffect(() => {
+    if (!confirmCloseTabId && !confirmCloseOthersKeepId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setConfirmCloseTabId(null);
+        setConfirmCloseOthersKeepId(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [confirmCloseTabId, confirmCloseOthersKeepId]);
+
+  const saveAndClose = async () => {
+    if (!confirmTab) return;
+    const saved = await saveTabDocument(confirmTab.id, "editable");
+    if (saved) {
+      setConfirmCloseTabId(null);
+      closeWithUndo(confirmTab.id);
     }
   };
 
@@ -255,12 +293,12 @@ export function TopBar() {
       },
       { label: "Duplicate Tab", icon: CopyPlus, onSelect: () => doc.duplicateTab(tab.id) },
       "divider",
-      { label: "Close Tab", icon: X, onSelect: () => closeWithUndo(tab.id) },
+      { label: "Close Tab", icon: X, onSelect: () => requestCloseTab(tab) },
       {
         label: "Close Other Tabs",
         icon: X,
         disabled: tabs.length <= 1,
-        onSelect: () => doc.closeOtherTabs(tab.id),
+        onSelect: () => requestCloseOthers(tab.id),
       },
     ]);
   };
@@ -492,7 +530,7 @@ export function TopBar() {
                   type="button"
                   className="grid h-5 w-5 place-items-center rounded-md text-muted opacity-0 transition-opacity hover:bg-[var(--active)] hover:text-fg group-hover:opacity-100"
                   aria-label={`Close ${tab.title}`}
-                  onClick={() => closeWithUndo(tab.id)}
+                  onClick={() => requestCloseTab(tab)}
                 >
                   <X size={12} strokeWidth={2} />
                 </button>
@@ -550,7 +588,7 @@ export function TopBar() {
         </button>
         <button
           type="button"
-          className="icon-btn hidden sm:grid"
+          className="icon-btn relative hidden sm:grid"
           aria-label={`${markdownTab ? "Save Markdown" : "Save editable PDF"}${autoSave ? " · Auto Save is on" : ""}`}
           title={`${markdownTab ? "Save Markdown (Ctrl+S)" : "Save as PDF with editable annotations (Ctrl+S)"}${autoSave ? " · Auto Save is on" : ""}`}
           disabled={!hasTab || saving}
@@ -560,10 +598,18 @@ export function TopBar() {
           {autoSave && (
             <span
               aria-hidden="true"
-              className={saving ? "pm-autosave-spin" : undefined}
-              style={saving ? undefined : { color: "var(--accent)" }}
+              className="pointer-events-none absolute bottom-[2px] right-[2px] grid h-[13px] w-[13px] place-items-center rounded-full"
+              style={{
+                background: "var(--surface-menu)",
+                border: "1px solid color-mix(in srgb, var(--accent) 45%, var(--border))",
+              }}
             >
-              <RefreshCw size={16} strokeWidth={1.75} />
+              <RefreshCw
+                size={8.5}
+                strokeWidth={2.3}
+                style={{ color: "var(--accent)" }}
+                className={saving ? "pm-autosave-spin" : undefined}
+              />
             </span>
           )}
         </button>
@@ -587,6 +633,91 @@ export function TopBar() {
           <Settings size={16} strokeWidth={1.75} />
         </button>
       </header>
+
+      {confirmTab && (
+        <div
+          className="fixed inset-0 z-[200] flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) setConfirmCloseTabId(null);
+          }}
+        >
+          <div
+            className="glass-strong anim-in w-full max-w-[380px] rounded-2xl p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Unsaved changes"
+          >
+            <h2 className="text-[14px] font-semibold tracking-[-0.01em]">Unsaved changes</h2>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
+              &ldquo;{confirmTab.title}&rdquo; has unsaved changes. Save before closing?
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button type="button" className="chip h-8 px-3" onClick={() => setConfirmCloseTabId(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="chip h-8 px-3"
+                style={{ color: "var(--danger)" }}
+                onClick={() => {
+                  setConfirmCloseTabId(null);
+                  closeWithUndo(confirmTab.id);
+                }}
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                className="h-8 rounded-[10px] px-3.5 text-[12px] font-semibold"
+                style={{ background: "var(--accent)", color: "var(--accent-ink)" }}
+                disabled={saving}
+                onClick={() => void saveAndClose()}
+              >
+                Save &amp; Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmCloseOthersKeepId && dirtyOthers > 0 && (
+        <div
+          className="fixed inset-0 z-[200] flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) setConfirmCloseOthersKeepId(null);
+          }}
+        >
+          <div
+            className="glass-strong anim-in w-full max-w-[380px] rounded-2xl p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Unsaved changes"
+          >
+            <h2 className="text-[14px] font-semibold tracking-[-0.01em]">Unsaved changes</h2>
+            <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
+              {dirtyOthers} {dirtyOthers === 1 ? "tab has" : "tabs have"} unsaved changes. Discard{" "}
+              {dirtyOthers === 1 ? "it" : "them"} and close the other tabs?
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button type="button" className="chip h-8 px-3" onClick={() => setConfirmCloseOthersKeepId(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="chip h-8 px-3"
+                style={{ color: "var(--danger)" }}
+                onClick={() => {
+                  const keepId = confirmCloseOthersKeepId;
+                  setConfirmCloseOthersKeepId(null);
+                  useDocStore.getState().closeOtherTabs(keepId);
+                }}
+              >
+                Discard &amp; Close Others
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <CombineModal open={combineOpen} onClose={() => setCombineOpen(false)} />
     </>

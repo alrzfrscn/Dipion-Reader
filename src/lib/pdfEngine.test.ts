@@ -20,8 +20,10 @@ import {
   encodeSidecar,
   exportInputFromTab,
   exportPdf,
+  extractRawSidecar,
   hasSidecarMarker,
   loadAndStripSidecar,
+  loadAndStripSidecarCore,
   loadSidecar,
   mergeSidecarPages,
   sourcePageMatrix,
@@ -1349,5 +1351,87 @@ describe("combinePdfs", () => {
     const single = await PDFDocument.create();
     single.addPage([100, 100]);
     await expect(combinePdfs([await single.save()])).rejects.toThrow();
+  });
+});
+
+describe("raw sidecar extraction on open", () => {
+  const pen: PenAnnotation = {
+    id: "pen-raw-1",
+    type: "pen",
+    points: [
+      [10, 10, 0.5],
+      [60, 10, 0.5],
+      [30, 40, 0.5],
+    ],
+    color: "#101114",
+    thicknessMm: 2,
+    opacity: 1,
+    sensitivity: false,
+    smoothed: false,
+  };
+
+  it("extracts a pure-paper sidecar directly from raw bytes", async () => {
+    const bytes = await exportPdf({
+      title: "Paper raw",
+      mode: "editable",
+      pages: [{ templateId: "paper-103", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, annotations: [pen] }],
+    });
+    const raw = extractRawSidecar(bytes);
+    expect(raw?.pages[0]).toMatchObject({ sourceKind: "paper", templateId: "paper-103" });
+    expect(raw?.pages[0].annotations.map((annotation) => annotation.id)).toEqual(["pen-raw-1"]);
+  });
+
+  it("opens a pure-paper file via the raw path without parsing the raster", async () => {
+    const bytes = await exportPdf({
+      title: "Paper strip",
+      mode: "editable",
+      pages: [{ templateId: "paper-103", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, annotations: [pen] }],
+    });
+    const withJunk = new Uint8Array([...bytes, ...new TextEncoder().encode("trailing-junk")]);
+    const loaded = await loadAndStripSidecarCore(withJunk);
+    expect(loaded?.sidecar?.pages[0].sourceKind).toBe("paper");
+    expect(loaded?.bytes.byteLength).toBe(withJunk.byteLength);
+  });
+
+  it("slices an incremental file to its valid base without parsing the tail", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]);
+    const page = {
+      templateId: "paper-000",
+      landscape: false,
+      rotation: 0 as const,
+      widthMm: 210,
+      heightMm: 297,
+      sourceKind: "pdf" as const,
+      pdfPageIndex: 1,
+      annotations: [],
+    };
+    let saved = await doc.save();
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      doc.catalog.set(
+        PDFName.of("PDFMasterAnnotations"),
+        PDFString.of(
+          encodeSidecar({ version: 2, title: "Incremental", savedAt: new Date().toISOString(), baseByteLength: saved.byteLength, pages: [page] }),
+        ),
+      );
+      const next = await doc.save({ useObjectStreams: false });
+      if (next.byteLength === saved.byteLength) {
+        saved = next;
+        break;
+      }
+      saved = next;
+    }
+    expect(saved.byteLength).toBeGreaterThan(100);
+    const withJunk = new Uint8Array([...saved, ...new TextEncoder().encode("incremental-tail")]);
+    const loaded = await loadAndStripSidecarCore(withJunk);
+    expect(loaded?.sidecar?.pages[0].sourceKind).toBe("pdf");
+    expect(loaded?.bytes.byteLength).toBe(saved.byteLength);
+    expect(new TextDecoder().decode(loaded?.bytes.slice(-5))).toBe("%%EOF");
+  });
+
+  it("returns null from the raw extractor when no sidecar is present", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([100, 100]);
+    expect(extractRawSidecar(await doc.save())).toBeNull();
   });
 });
