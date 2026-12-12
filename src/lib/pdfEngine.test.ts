@@ -1434,4 +1434,24 @@ describe("raw sidecar extraction on open", () => {
     doc.addPage([100, 100]);
     expect(extractRawSidecar(await doc.save())).toBeNull();
   });
+
+  it("still finds the sidecar when a slash byte trails near EOF (D15)", async () => {
+    const bytes = await exportPdf({
+      title: "Slash tail",
+      mode: "editable",
+      pages: [{ templateId: "paper-103", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, annotations: [pen] }],
+    });
+    const withSlash = new Uint8Array([...bytes, 0x2f]);
+    expect(extractRawSidecar(withSlash)?.pages[0].annotations.map((a) => a.id)).toEqual(["pen-raw-1"]);
+  });
+
+  it("steps back past a bogus trailing sidecar key to the valid one (D15)", async () => {
+    const bytes = await exportPdf({
+      title: "Bogus tail",
+      mode: "editable",
+      pages: [{ templateId: "paper-103", landscape: false, rotation: 0, widthMm: 210, heightMm: 297, annotations: [pen] }],
+    });
+    const bogus = new Uint8Array([...bytes, ...new TextEncoder().encode("/PDFMasterAnnotations garbage")]);
+    expect(extractRawSidecar(bogus)?.pages[0].annotations.map((a) => a.id)).toEqual(["pen-raw-1"]);
+  });
 });

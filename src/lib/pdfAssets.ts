@@ -75,10 +75,14 @@ export async function prepareExportAssets(input: PdfExportInput): Promise<Export
     }
   }
 
-  for (const url of urls) {
-    const bytes = await stampBytes(url);
-    if (bytes) assets.stampBytes[url] = bytes;
-  }
+  // Stamp fetches are independent I/O: run them together. Formula/text
+  // rasters below stay sequential (shared canvas work on the main thread).
+  await Promise.all(
+    [...urls].map(async (url) => {
+      const bytes = await stampBytes(url);
+      if (bytes) assets.stampBytes[url] = bytes;
+    }),
+  );
   for (const [key, annotation] of formulas) {
     const raster = await latexToPng(
       annotation.latex,

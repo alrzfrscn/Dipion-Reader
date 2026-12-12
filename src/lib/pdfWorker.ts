@@ -1,5 +1,5 @@
-import { exportPdfCore, loadAndStripSidecarCore } from "./pdfEngine";
-import type { WorkerRequest, WorkerResponse } from "./pdfWorkerProtocol";
+import { exportPdfWithReport, loadAndStripSidecarCore } from "./pdfEngine";
+import { exactArrayBuffer, type WorkerRequest, type WorkerResponse } from "./pdfWorkerProtocol";
 
 /**
  * Runs pdf-lib work off the UI thread. Only plain data crosses the boundary:
@@ -10,11 +10,6 @@ const context = self as unknown as {
   postMessage: (message: WorkerResponse, transfer?: Transferable[]) => void;
 };
 
-function exactBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer as ArrayBuffer;
-  return bytes.slice().buffer as ArrayBuffer;
-}
-
 context.onmessage = (event) => {
   void handle(event.data);
 };
@@ -22,12 +17,15 @@ context.onmessage = (event) => {
 async function handle(request: WorkerRequest): Promise<void> {
   try {
     if (request.kind === "export") {
-      const result = await exportPdfCore(request.input, request.assets);
-      const buffer = exactBuffer(result);
-      context.postMessage({ id: request.id, ok: true, kind: "export", bytes: new Uint8Array(buffer) }, [buffer]);
+      const result = await exportPdfWithReport(request.input, request.assets);
+      const buffer = exactArrayBuffer(result.bytes);
+      context.postMessage(
+        { id: request.id, ok: true, kind: "export", bytes: new Uint8Array(buffer), droppedCount: result.droppedCount },
+        [buffer],
+      );
     } else {
       const result = await loadAndStripSidecarCore(request.bytes);
-      const buffer = exactBuffer(result.bytes);
+      const buffer = exactArrayBuffer(result.bytes);
       context.postMessage(
         { id: request.id, ok: true, kind: "strip", sidecar: result.sidecar, bytes: new Uint8Array(buffer) },
         [buffer],

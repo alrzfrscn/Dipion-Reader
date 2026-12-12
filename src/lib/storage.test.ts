@@ -266,4 +266,59 @@ describe("workspace backup", () => {
     expect(parsed?.stores?.customScales).toEqual([{ id: "ok", label: "1:2", denominator: 2 }]);
     expect(parsed?.stores?.favorites).toEqual([]);
   });
+
+  function pdfBackup(pdf: Record<string, unknown>, page: Record<string, unknown>): string {
+    return JSON.stringify({
+      version: 2,
+      savedAt: "2025-01-01",
+      activeId: "doc-pdf",
+      tabs: [
+        {
+          ...tabs[0],
+          id: "doc-pdf",
+          pdf: { url: "", name: "source.pdf", pageCount: 1, bookmarks: [], bytesBase64: "JVBERg==", ...pdf },
+          pages: [{ id: "page-pdf", templateId: "paper-000", rotation: 0, annotations: [], ...page }],
+        },
+      ],
+    });
+  }
+
+  const pdfPage = { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 };
+
+  it("drops a non-array bookmarks field and invalid bookmark entries", () => {
+    expect(parseWorkspaceBackup(pdfBackup({ bookmarks: "x" }, { pdf: pdfPage }))?.tabs[0].pdf?.bookmarks).toEqual(
+      [],
+    );
+    const parsed = parseWorkspaceBackup(
+      pdfBackup(
+        {
+          bookmarks: [
+            null,
+            { title: 123 },
+            { title: "Chapter 2", pageIndex: 1, depth: 0 },
+            { id: "bm-3", title: "Chapter 3", pageIndex: 2, depth: 1.5, pageId: "page-pdf", custom: true },
+          ],
+        },
+        { pdf: pdfPage },
+      ),
+    );
+    expect(parsed?.tabs[0].pdf?.bookmarks).toEqual([
+      { id: "imported-bookmark-2", title: "Chapter 2", pageIndex: 1, depth: 0 },
+      { id: "bm-3", title: "Chapter 3", pageIndex: 2, depth: 1.5, pageId: "page-pdf", custom: true },
+    ]);
+  });
+
+  it("drops malformed page.pdf sizes instead of trusting them", () => {
+    for (const bad of [{ ...pdfPage, widthMm: -5 }, { ...pdfPage, widthMm: "210" }, { ...pdfPage, heightMm: 99999 }]) {
+      expect(parseWorkspaceBackup(pdfBackup({}, { pdf: bad }))?.tabs[0].pages[0].pdf).toBeUndefined();
+    }
+    expect(parseWorkspaceBackup(pdfBackup({}, { pdf: pdfPage }))?.tabs[0].pages[0].pdf).toEqual(pdfPage);
+  });
+
+  it("drops an invalid cropBox and keeps a valid one", () => {
+    const bad = { xMm: -1, yMm: 0, widthMm: 100, heightMm: 100 };
+    expect(parseWorkspaceBackup(pdfBackup({}, { pdf: pdfPage, cropBox: bad }))?.tabs[0].pages[0].cropBox).toBeUndefined();
+    const good = { xMm: 1, yMm: 2, widthMm: 100, heightMm: 100 };
+    expect(parseWorkspaceBackup(pdfBackup({}, { pdf: pdfPage, cropBox: good }))?.tabs[0].pages[0].cropBox).toEqual(good);
+  });
 });

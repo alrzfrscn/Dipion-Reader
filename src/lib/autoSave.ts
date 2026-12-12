@@ -33,6 +33,7 @@ export function useDiskAutoSave(): void {
     if (!autoSave) return;
     let strokeActive = false;
     let timer: number | null = null;
+    let pendingSaveUnsub: (() => void) | null = null;
 
     const flushTab = async (id: string): Promise<void> => {
       if (strokeActive || useUIStore.getState().saving) return;
@@ -66,9 +67,12 @@ export function useDiskAutoSave(): void {
         if (strokeActive) return; // pm:stroke-end reschedules.
         if (useUIStore.getState().saving) {
           // Re-schedule cleanly once the running save finishes.
-          const unsubscribe = useUIStore.subscribe((state, previous) => {
+          pendingSaveUnsub?.();
+          pendingSaveUnsub = useUIStore.subscribe((state, previous) => {
             if (previous.saving && !state.saving) {
-              unsubscribe();
+              const unsubscribe = pendingSaveUnsub;
+              pendingSaveUnsub = null;
+              unsubscribe?.();
               schedule();
             }
           });
@@ -99,7 +103,10 @@ export function useDiskAutoSave(): void {
     // edit to a background tab is queued, never dropped.
     const unsubscribe = useDocStore.subscribe((state, previous) => {
       if (state.activeId !== previous.activeId && pendingDirty.has(previous.activeId)) {
-        void flushTab(previous.activeId);
+        // A save is already running: queue the outgoing tab for the re-schedule
+        // above instead of stranding it until the next edit.
+        if (useUIStore.getState().saving) schedule();
+        else void flushTab(previous.activeId);
       }
       let changed = false;
       for (const tab of state.tabs) {
@@ -138,6 +145,8 @@ export function useDiskAutoSave(): void {
       window.removeEventListener("pm:stroke-end", onStrokeEnd);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       unsubscribe();
+      pendingSaveUnsub?.();
+      pendingSaveUnsub = null;
       if (timer !== null) window.clearTimeout(timer);
       if (drainer === drain) drainer = null;
     };

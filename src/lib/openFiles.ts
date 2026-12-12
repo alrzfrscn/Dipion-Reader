@@ -35,6 +35,7 @@ function isPdf(file: File): boolean {
 export async function openDocumentFile(file: File, handle?: SaveFileHandle): Promise<void> {
   if (isMarkdown(file)) await useDocStore.getState().openMarkdownFile(file, undefined, handle);
   else if (isPdf(file)) await useDocStore.getState().openPdfFile(file, undefined, handle);
+  else useUIStore.getState().setToast("Only PDF and Markdown files can be opened");
 }
 
 /** Opens one file the desktop shell already registered, without a Base64 copy. */

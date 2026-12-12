@@ -598,15 +598,15 @@ export function TopBar() {
           {autoSave && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-[2px] right-[2px] grid h-[13px] w-[13px] place-items-center rounded-full"
+              className="pointer-events-none absolute bottom-[1px] right-[1px] grid h-[14px] w-[14px] place-items-center rounded-full"
               style={{
                 background: "var(--surface-menu)",
-                border: "1px solid color-mix(in srgb, var(--accent) 45%, var(--border))",
+                border: "1px solid var(--border)",
               }}
             >
               <RefreshCw
-                size={8.5}
-                strokeWidth={2.3}
+                size={10}
+                strokeWidth={2.1}
                 style={{ color: "var(--accent)" }}
                 className={saving ? "pm-autosave-spin" : undefined}
               />

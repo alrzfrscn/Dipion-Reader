@@ -1,6 +1,6 @@
 import type { ExportAssets } from "./pdfAssets";
 import type { PdfExportInput, SerializedDocument } from "./pdfEngine";
-import type { WorkerRequest, WorkerResponse } from "./pdfWorkerProtocol";
+import { exactArrayBuffer, type WorkerRequest, type WorkerResponse } from "./pdfWorkerProtocol";
 
 /** Keep the worker warm across a save, then release its pdf-lib heap. */
 const IDLE_MS = 20_000;
@@ -87,23 +87,23 @@ function run(request: WorkerRequest, transfer: Transferable[]): Promise<WorkerRe
   });
 }
 
-/** Returns the exact ArrayBuffer to transfer, copying only a partial view. */
-function transferable(bytes: Uint8Array): ArrayBuffer {
-  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer as ArrayBuffer;
-  return bytes.slice().buffer as ArrayBuffer;
-}
-
 /**
  * Copies the live tab's source bytes before transferring; only an ephemeral
  * native read may hand over its own buffer (`transferSource`).
+ * `onDropped` is a function and cannot cross postMessage, so it is stripped
+ * here and reported by the caller from `droppedCount`.
  */
-export async function exportInWorker(input: PdfExportInput, assets: ExportAssets): Promise<Uint8Array> {
+export async function exportInWorkerDetailed(
+  input: PdfExportInput,
+  assets: ExportAssets,
+): Promise<{ bytes: Uint8Array; droppedCount: number }> {
+  const { onDropped: _stripped, ...restInput } = input;
   const source = input.sourceBytes ? (input.transferSource ? input.sourceBytes : input.sourceBytes.slice()) : undefined;
   const buffers = new Set<ArrayBuffer>();
   const transfer: Transferable[] = [];
   const add = (bytes: Uint8Array | undefined) => {
     if (!bytes) return;
-    const buffer = transferable(bytes);
+    const buffer = exactArrayBuffer(bytes);
     if (buffers.has(buffer)) return;
     buffers.add(buffer);
     transfer.push(buffer);
@@ -115,12 +115,16 @@ export async function exportInWorker(input: PdfExportInput, assets: ExportAssets
   for (const bytes of Object.values(assets.textBytes)) add(bytes);
 
   const response = await run(
-    { id: nextId++, kind: "export", input: { ...input, sourceBytes: source }, assets },
+    { id: nextId++, kind: "export", input: { ...restInput, sourceBytes: source }, assets },
     transfer,
   );
   if (!response.ok) throw new WorkerJobError(response.error, true);
   if (response.kind !== "export") throw new WorkerJobError("PDF worker returned the wrong result", true);
-  return response.bytes;
+  return { bytes: response.bytes, droppedCount: response.droppedCount ?? 0 };
+}
+
+export async function exportInWorker(input: PdfExportInput, assets: ExportAssets): Promise<Uint8Array> {
+  return (await exportInWorkerDetailed(input, assets)).bytes;
 }
 
 /** The caller's bytes stay alive, so this transfers a copy to the worker. */

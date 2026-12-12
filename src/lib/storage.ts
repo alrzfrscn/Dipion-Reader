@@ -1,4 +1,4 @@
-import type { DocumentPage, DocumentTab, ThemeName, ToolId } from "./types";
+import type { DocumentPage, DocumentTab, PdfBookmark, PdfPageSource, ThemeName, ToolId } from "./types";
 import type { Annotation } from "./annotationTypes";
 import { sanitizeAnnotation } from "./annotationSanitize";
 import { useCustomStampStore, type CustomStamp } from "./customStamps";
@@ -304,43 +304,105 @@ export function applyWorkspaceStores(stores: WorkspaceStores | undefined): void 
   if (Array.isArray(stores.favorites)) useFavoritesStore.getState().restore(stores.favorites);
 }
 
+/** 1.5 MiB, a multiple of 3 so each Base64 slice encodes independently. */
+const BASE64_SLICE = 1_572_864;
+const BYTES_BASE64_EMPTY = '"bytesBase64":""';
+
+/**
+ * Yields the backup JSON tab by tab. Only the current tab's bytes are held at
+ * a time, and Base64 text is produced in slices, so a large workspace never
+ * materialises as one giant string (the old `JSON.stringify` of everything).
+ */
+async function* workspaceBackupChunks(
+  tabs: DocumentTab[],
+  activeId: string,
+  stores: WorkspaceStores,
+): AsyncGenerator<BlobPart> {
+  yield `{"version":2,"savedAt":${JSON.stringify(new Date().toISOString())},"activeId":${JSON.stringify(activeId)},"tabs":[`;
+  for (let index = 0; index < tabs.length; index += 1) {
+    if (index > 0) yield ",";
+    const tab = tabs[index];
+    // Streamed native tabs keep no bytes; read them only for this snapshot.
+    let bytes: Uint8Array | undefined = tab.pdf?.bytes;
+    if (!bytes && tab.pdf?.native && tab.fileId) bytes = await nativeReadFile(tab.fileId);
+    const { fileId: _discardedId, ...rest } = tab;
+    if (!bytes || !tab.pdf) {
+      yield JSON.stringify(rest);
+      continue;
+    }
+    const { bytes: _discardedBytes, ...meta } = tab.pdf;
+    // Serialize with an empty bytesBase64, then stream the real slices into the gap.
+    const text = JSON.stringify({ ...rest, pdf: { ...meta, bytesBase64: "" } });
+    const markerAt = text.indexOf(BYTES_BASE64_EMPTY);
+    if (markerAt < 0) {
+      yield JSON.stringify({ ...rest, pdf: { ...meta, bytesBase64: bytesToBase64(bytes) } });
+      continue;
+    }
+    const valueStart = markerAt + BYTES_BASE64_EMPTY.length - 1; // at the closing quote
+    yield text.slice(0, valueStart);
+    for (let offset = 0; offset < bytes.byteLength; offset += BASE64_SLICE) {
+      yield bytesToBase64(bytes.subarray(offset, offset + BASE64_SLICE));
+    }
+    yield text.slice(valueStart);
+  }
+  yield `],"stores":${JSON.stringify(stores)}}`;
+}
+
 export async function workspaceBackup(
   tabs: DocumentTab[],
   activeId: string,
   stores: WorkspaceStores = collectWorkspaceStores(),
 ): Promise<Blob> {
-  const serialized = await Promise.all(
-    tabs.map(async (tab) => {
-      // Streamed native tabs keep no bytes; read them only for this snapshot.
-      let pdf = tab.pdf;
-      if (pdf?.native && !pdf.bytes && tab.fileId) {
-        const bytes = await nativeReadFile(tab.fileId);
-        pdf = { ...pdf, bytes };
-      }
-      const { fileId: _discardedId, ...rest } = tab;
-      if (!pdf?.bytes) return rest;
-      const { bytes, ...meta } = pdf;
-      return { ...rest, pdf: { ...meta, bytesBase64: bytesToBase64(bytes) } };
-    }),
-  );
-  const payload: SavedWorkspace = {
-    version: 2,
-    savedAt: new Date().toISOString(),
-    activeId,
-    tabs: serialized as DocumentTab[],
-    stores,
-  };
-  return new Blob([JSON.stringify(payload)], { type: "application/json" });
+  const parts: BlobPart[] = [];
+  for await (const chunk of workspaceBackupChunks(tabs, activeId, stores)) parts.push(chunk);
+  return new Blob(parts, { type: "application/json" });
+}
+
+interface BackupWritable {
+  write(data: BlobPart): Promise<void>;
+  close(): Promise<void>;
+  abort?(reason?: unknown): Promise<void>;
+}
+
+interface BackupSavePicker {
+  showSaveFilePicker?: (options: {
+    suggestedName: string;
+    types: { description: string; accept: Record<string, string[]> }[];
+  }) => Promise<{ createWritable: () => Promise<BackupWritable> }>;
 }
 
 /** Downloads the current workspace; shared by Settings and the autosave banner. */
 export async function downloadWorkspaceBackup(tabs: DocumentTab[], activeId: string): Promise<void> {
   if (typeof document === "undefined") return;
-  downloadBlob(
-    await workspaceBackup(tabs, activeId),
-    `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`,
-    "application/json",
-  );
+  const filename = `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`;
+  const picker = (window as unknown as BackupSavePicker).showSaveFilePicker;
+  if (typeof picker === "function") {
+    let writable: BackupWritable | undefined;
+    try {
+      const handle = await picker({
+        suggestedName: filename,
+        types: [{ description: "PDF Master backup", accept: { "application/json": [".pmbackup.json"] } }],
+      });
+      writable = await handle.createWritable();
+      // Pass collected stores explicitly so the header/footer pair stays consistent.
+      for await (const chunk of workspaceBackupChunks(tabs, activeId, collectWorkspaceStores())) {
+        await writable.write(chunk);
+      }
+      await writable.close();
+    } catch (error) {
+      if (writable) {
+        try {
+          await writable.abort?.(error);
+        } catch {
+          // Best effort: the picker is already gone.
+        }
+      }
+      if ((error as { name?: string } | null)?.name === "AbortError") return;
+      throw error;
+    }
+    return;
+  }
+  downloadBlob(await workspaceBackup(tabs, activeId), filename, "application/json");
 }
 
 const ALLOWED_IMAGE_PREFIXES = ["data:image/", "blob:", "/assets/"];
@@ -357,12 +419,87 @@ function safeImageUrl(value: unknown): string | undefined {
     : undefined;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function sanitizePagePdf(value: unknown): PdfPageSource | undefined {
+  if (!isRecord(value)) return undefined;
+  const { widthMm, heightMm, pageNumber } = value;
+  if (!isFiniteNumber(widthMm) || widthMm <= 0 || widthMm > 5000) return undefined;
+  if (!isFiniteNumber(heightMm) || heightMm <= 0 || heightMm > 5000) return undefined;
+  if (typeof pageNumber !== "number" || !Number.isInteger(pageNumber) || pageNumber < 1) return undefined;
+  return { url: typeof value.url === "string" ? value.url : "", pageNumber, widthMm, heightMm };
+}
+
+function sanitizeCropBox(value: unknown): DocumentPage["cropBox"] {
+  if (!isRecord(value)) return undefined;
+  const { xMm, yMm, widthMm, heightMm } = value;
+  if (!isFiniteNumber(xMm) || xMm < 0) return undefined;
+  if (!isFiniteNumber(yMm) || yMm < 0) return undefined;
+  if (!isFiniteNumber(widthMm) || widthMm <= 0) return undefined;
+  if (!isFiniteNumber(heightMm) || heightMm <= 0) return undefined;
+  return { xMm, yMm, widthMm, heightMm };
+}
+
+function sanitizeBookmarks(value: unknown): PdfBookmark[] {
+  if (!Array.isArray(value)) return [];
+  const bookmarks: PdfBookmark[] = [];
+  value.forEach((entry, index) => {
+    if (!isRecord(entry) || typeof entry.title !== "string") return;
+    if (typeof entry.pageIndex !== "number" || !Number.isInteger(entry.pageIndex) || entry.pageIndex < 0) return;
+    if (!isFiniteNumber(entry.depth) || entry.depth < 0) return;
+    bookmarks.push({
+      id: typeof entry.id === "string" && entry.id ? entry.id : `imported-bookmark-${index}`,
+      title: entry.title,
+      pageIndex: entry.pageIndex,
+      depth: entry.depth,
+      ...(typeof entry.pageId === "string" ? { pageId: entry.pageId } : {}),
+      ...(typeof entry.custom === "boolean" ? { custom: entry.custom } : {}),
+    });
+  });
+  return bookmarks;
+}
+
+/** Rebuilds the tab-level pdf record; byte fields pass through for parseWorkspaceBackup. */
+function sanitizeTabPdf(value: unknown, pageCount: number): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined;
+  const pdf: Record<string, unknown> = { ...value };
+  pdf.url = typeof value.url === "string" ? value.url : "";
+  pdf.name = typeof value.name === "string" ? value.name : "document.pdf";
+  pdf.pageCount =
+    typeof value.pageCount === "number" && Number.isInteger(value.pageCount) && value.pageCount > 0
+      ? value.pageCount
+      : pageCount;
+  pdf.bookmarks = sanitizeBookmarks(value.bookmarks);
+  if (typeof value.native !== "boolean") delete pdf.native;
+  if (typeof value.nativePath !== "string") delete pdf.nativePath;
+  if (
+    value.baseLength !== undefined &&
+    !(typeof value.baseLength === "number" && Number.isInteger(value.baseLength) && value.baseLength > 0)
+  ) {
+    delete pdf.baseLength;
+  }
+  return pdf;
+}
+
 function sanitizePage(value: unknown): DocumentPage | null {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.templateId !== "string") return null;
   if (!Array.isArray(value.annotations)) return null;
   const rotation = typeof value.rotation === "number" && ROTATIONS.has(value.rotation) ? value.rotation : 0;
   const annotations = value.annotations.map(sanitizeAnnotation).filter((item): item is Annotation => item !== null);
-  return { ...(value as unknown as DocumentPage), rotation: rotation as DocumentPage["rotation"], annotations };
+  const page: DocumentPage = {
+    ...(value as unknown as DocumentPage),
+    rotation: rotation as DocumentPage["rotation"],
+    annotations,
+  };
+  const pdf = sanitizePagePdf(value.pdf);
+  if (pdf) page.pdf = pdf;
+  else delete page.pdf;
+  const cropBox = sanitizeCropBox(value.cropBox);
+  if (cropBox) page.cropBox = cropBox;
+  else delete page.cropBox;
+  return page;
 }
 
 const MARKDOWN_MODES = new Set(["reader", "split", "edit"]);
@@ -384,7 +521,13 @@ function sanitizeTab(value: unknown): DocumentTab | null {
   const markdown = sanitizeMarkdown(value.markdown);
   if (markdown === null) return null;
   if (markdown) {
-    const tab: DocumentTab = { ...(value as unknown as DocumentTab), pages: [], pageCount: 0, markdown };
+    const tab: DocumentTab = {
+      ...(value as unknown as DocumentTab),
+      pages: [],
+      pageCount: 0,
+      landscape: typeof value.landscape === "boolean" ? value.landscape : false,
+      markdown,
+    };
     // A backup from elsewhere must not name a file Ctrl+S would silently overwrite.
     delete tab.filePath;
     delete tab.fileId;
@@ -394,9 +537,19 @@ function sanitizeTab(value: unknown): DocumentTab | null {
   const pages = value.pages.map(sanitizePage);
   if (pages.some((page) => page === null)) return null;
   const valid = pages as DocumentPage[];
-  const tab: DocumentTab = { ...(value as unknown as DocumentTab), pages: valid, pageCount: valid.length };
+  const tab: DocumentTab = {
+    ...(value as unknown as DocumentTab),
+    pages: valid,
+    pageCount: valid.length,
+    landscape: typeof value.landscape === "boolean" ? value.landscape : false,
+  };
   delete tab.filePath;
   delete tab.fileId;
+  if (value.pdf !== undefined) {
+    const pdf = sanitizeTabPdf(value.pdf, valid.length);
+    if (pdf) tab.pdf = pdf as unknown as DocumentTab["pdf"];
+    else delete tab.pdf;
+  }
   return tab;
 }
 

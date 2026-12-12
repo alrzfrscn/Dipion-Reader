@@ -483,7 +483,8 @@ export interface PdfPageText {
 const MAX_CACHED_PAGE_TEXT = 20;
 const pageTextCache = new Map<string, PdfPageText>();
 const pageTextPending = new Map<string, Promise<PdfPageText>>();
-/** Normalized page text: a few kB per page, so every page of an open book stays cheap. */
+/** Normalized page text, capped: searching a whole book must not grow memory without bound. */
+const MAX_CACHED_PLAIN_TEXT = 1200;
 const pagePlainTextCache = new Map<string, string>();
 
 function cachePageText(key: string, text: PdfPageText): void {
@@ -493,6 +494,16 @@ function cachePageText(key: string, text: PdfPageText): void {
     const oldest = pageTextCache.keys().next().value;
     if (oldest === undefined) break;
     pageTextCache.delete(oldest);
+  }
+}
+
+function cachePlainText(key: string, plain: string): void {
+  pagePlainTextCache.delete(key);
+  pagePlainTextCache.set(key, plain);
+  while (pagePlainTextCache.size > MAX_CACHED_PLAIN_TEXT) {
+    const oldest = pagePlainTextCache.keys().next().value;
+    if (oldest === undefined) break;
+    pagePlainTextCache.delete(oldest);
   }
 }
 
@@ -535,12 +546,15 @@ export function getPdfPageText(url: string, pageNumber: number): Promise<PdfPage
 export function getPdfPagePlainText(url: string, pageNumber: number): Promise<string> {
   const key = pageKey(url, pageNumber);
   const cached = pagePlainTextCache.get(key);
-  if (cached !== undefined) return Promise.resolve(cached);
+  if (cached !== undefined) {
+    cachePlainText(key, cached);
+    return Promise.resolve(cached);
+  }
   return getPdfPageText(url, pageNumber).then((text) => {
     const plain = normalizeSearchText(
       (text.items as { str?: string }[]).map((item) => (typeof item.str === "string" ? item.str : "")).join(" "),
     );
-    pagePlainTextCache.set(key, plain);
+    cachePlainText(key, plain);
     return plain;
   });
 }
@@ -769,6 +783,8 @@ export interface PdfExportInput {
   transferSource?: boolean;
   /** Transparent annotation-only sheet: no paper, outlines or sidecar. */
   overlayOnly?: boolean;
+  /** Called once per export when annotations could not be rendered into the PDF. */
+  onDropped?: (count: number) => void;
 }
 
 export interface SerializedPage {
@@ -859,11 +875,11 @@ export function hasSidecarMarker(bytes: Uint8Array): boolean {
   return containsAscii(bytes, SIDECAR_KEY);
 }
 
-/** Last index of an ASCII needle in raw bytes, or -1. */
-function lastIndexOfAscii(bytes: Uint8Array, text: string): number {
+/** Last index of an ASCII needle starting before `maxStartExclusive`, or -1. */
+function lastIndexOfAscii(bytes: Uint8Array, text: string, maxStartExclusive = Infinity): number {
   const needle = new TextEncoder().encode(text);
-  const limit = bytes.length - needle.length;
-  let index = bytes.lastIndexOf(needle[0]);
+  const limit = Math.min(bytes.length - needle.length, maxStartExclusive - 1);
+  let index = limit >= 0 ? bytes.lastIndexOf(needle[0], limit) : -1;
   while (index >= 0 && index <= limit) {
     let offset = 1;
     while (offset < needle.length && bytes[index + offset] === needle[offset]) offset += 1;
@@ -961,13 +977,19 @@ function parseRawPdfString(bytes: Uint8Array, start: number): string | null {
  * document can be reopened even when pdf-lib would choke on its xref chain.
  */
 export function extractRawSidecar(bytes: Uint8Array): SerializedDocument | null {
-  const at = lastIndexOfAscii(bytes, `/${SIDECAR_KEY}`);
-  if (at < 0) return null;
-  let index = at + 1 + SIDECAR_KEY.length;
-  while (index < bytes.length && isPdfWhitespace(bytes[index])) index += 1;
-  if (index >= bytes.length || (bytes[index] !== 40 && bytes[index] !== 60)) return null;
-  const value = parseRawPdfString(bytes, index);
-  return value ? decodeSidecar(value) : null;
+  // Step backward: a later junk occurrence must not hide an earlier valid sidecar.
+  let at = lastIndexOfAscii(bytes, `/${SIDECAR_KEY}`);
+  while (at >= 0) {
+    let index = at + 1 + SIDECAR_KEY.length;
+    while (index < bytes.length && isPdfWhitespace(bytes[index])) index += 1;
+    if (index < bytes.length && (bytes[index] === 40 || bytes[index] === 60)) {
+      const value = parseRawPdfString(bytes, index);
+      const decoded = value ? decodeSidecar(value) : null;
+      if (decoded) return decoded;
+    }
+    at = lastIndexOfAscii(bytes, `/${SIDECAR_KEY}`, at);
+  }
+  return null;
 }
 
 function rawBytesEndWithEof(bytes: Uint8Array): boolean {
@@ -1095,6 +1117,13 @@ interface DrawContext {
   assets?: ExportAssets;
   /** Precomputed raster for this annotation's non-WinAnsi text. */
   textRaster?: Uint8Array;
+  /** Shared counter: annotations that fail to render are reported, never silent. */
+  dropped: { count: number };
+}
+
+function reportDrop(dropped: { count: number }, annotation: Annotation, reason: string): void {
+  dropped.count += 1;
+  console.warn(`PDF Master: annotation ${annotation.id} (${annotation.type}) could not be rendered: ${reason}`);
 }
 
 /** One shared `/Multiply` graphics state per exported document. */
@@ -1257,7 +1286,10 @@ async function drawAnnotation(context: DrawContext, annotation: Annotation): Pro
     case "stamp": {
       const url = await stampImageUrl(annotation, context.assets);
       const image = url ? await context.images.get(url) : null;
-      if (!image) return;
+      if (!image) {
+        reportDrop(context.dropped, annotation, url ? "stamp image could not be loaded" : "stamp image not found");
+        return;
+      }
       const width = annotation.widthMm * PT_PER_MM;
       const height = annotation.heightMm * PT_PER_MM;
       const cx = (annotation.xMm + annotation.widthMm / 2) * PT_PER_MM;
@@ -1390,7 +1422,10 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
       const comma = raster?.dataUrl.indexOf(",") ?? -1;
       if (raster && comma >= 0) rasterBytes = base64ToBytes(raster.dataUrl.slice(comma + 1));
     }
-    if (!rasterBytes) return;
+    if (!rasterBytes) {
+      reportDrop(context.dropped, annotation, "text raster could not be created");
+      return;
+    }
     try {
       const image = await context.pdf.embedPng(rasterBytes);
       const corner = rotatedLowerLeft(
@@ -1406,8 +1441,9 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
         opacity,
         rotate: degrees(-annotation.rotation),
       });
-    } catch {
+    } catch (error) {
       // A page that cannot take the raster still saves the vector frame.
+      reportDrop(context.dropped, annotation, error instanceof Error ? error.message : String(error));
     }
     return;
   }
@@ -2059,7 +2095,8 @@ async function applyExportPage(
   fonts: Map<StandardFonts, Promise<PDFFont>>,
   images: Map<string, Promise<PDFImage | null>>,
   formulas: Map<string, Promise<PDFImage | null>>,
-  assets?: ExportAssets,
+  assets: ExportAssets | undefined,
+  dropped: { count: number },
 ): Promise<PageTrace> {
   let addedRotation: number | undefined;
   let appliedCropBox = false;
@@ -2105,6 +2142,7 @@ async function applyExportPage(
     );
   }
   for (let annotationIndex = 0; annotationIndex < pageInput.annotations.length; annotationIndex += 1) {
+    const annotation = pageInput.annotations[annotationIndex];
     try {
       await drawAnnotation(
         {
@@ -2117,11 +2155,14 @@ async function applyExportPage(
           formulas,
           assets,
           textRaster: assets?.textBytes[textAssetKey(pageIndex, annotationIndex)],
+          dropped,
         },
-        pageInput.annotations[annotationIndex],
+        annotation,
       );
-    } catch {
-      // One unencodable annotation must never abort the whole save or print.
+    } catch (error) {
+      // One unencodable annotation must never abort the whole save or print,
+      // but it must not vanish silently either.
+      reportDrop(dropped, annotation, error instanceof Error ? error.message : String(error));
     }
   }
   if (wrapInSourceSpace) page.pushOperators(PDFOperator.of(PDFOperatorNames.PopGraphicsState));
@@ -2170,9 +2211,17 @@ function savePdfChecked(pdf: PDFDocument): Promise<Uint8Array> {
  * marked ink stream per source page (so other viewers show them) and records
  * how to strip that stream on reopen.
  */
-export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets): Promise<Uint8Array> {
+export async function exportPdfWithReport(
+  input: PdfExportInput,
+  assets?: ExportAssets,
+): Promise<{ bytes: Uint8Array; droppedCount: number }> {
   // A tab with no pages would otherwise produce a valid, blank PDF.
   if (input.pages.length === 0) throw new Error("Nothing to export: the document has no pages");
+  const dropped = { count: 0 };
+  const finish = (bytes: Uint8Array): { bytes: Uint8Array; droppedCount: number } => {
+    if (dropped.count > 0) input.onDropped?.(dropped.count);
+    return { bytes, droppedCount: dropped.count };
+  };
   const flatten = input.mode === "flattened";
 
   const needsSource = input.pages.some((page) => page.pdfPageIndex !== undefined);
@@ -2225,7 +2274,7 @@ export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets
     const pages = pdf.getPages();
     for (let index = 0; index < input.pages.length; index += 1) {
       traces.push(
-        await applyExportPage(pdf, pages[index], input.pages[index], index, true, flatten, fonts, images, formulas, assets),
+        await applyExportPage(pdf, pages[index], input.pages[index], index, true, flatten, fonts, images, formulas, assets, dropped),
       );
     }
     // The fast path keeps the source catalog; drop stale outlines a rebuild would not have.
@@ -2259,26 +2308,31 @@ export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets
       const pageInput = input.pages[index];
       if (pageInput.pdfPageIndex !== undefined) {
         const page = pdf.addPage(copies[copyIndex++]);
-        traces.push(await applyExportPage(pdf, page, pageInput, index, true, flatten, fonts, images, formulas, assets));
+        traces.push(await applyExportPage(pdf, page, pageInput, index, true, flatten, fonts, images, formulas, assets, dropped));
       } else {
         const page = pdf.addPage([pageInput.widthMm * PT_PER_MM, pageInput.heightMm * PT_PER_MM]);
         // An incremental overlay must stay transparent: the source page beneath
         // it already carries the paper, and an opaque sheet would hide it.
         const template = input.overlayOnly ? undefined : paperById.get(pageInput.templateId);
         if (template) drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm);
-        traces.push(await applyExportPage(pdf, page, pageInput, index, false, flatten, fonts, images, formulas, assets));
+        traces.push(await applyExportPage(pdf, page, pageInput, index, false, flatten, fonts, images, formulas, assets, dropped));
       }
     }
   }
 
-  if (input.overlayOnly) return savePdfChecked(pdf);
+  if (input.overlayOnly) return finish(await savePdfChecked(pdf));
 
   writeOutlines(pdf, input.bookmarks);
   if (input.mode === "editable") {
     pdf.catalog.set(PDFName.of(SIDECAR_KEY), PDFString.of(encodeSidecar(serializedFromInput(input, traces))));
   }
 
-  return savePdfChecked(pdf);
+  return finish(await savePdfChecked(pdf));
+}
+
+/** Byte-only export used by existing callers; dropped annotations still report via `input.onDropped`. */
+export async function exportPdfCore(input: PdfExportInput, assets?: ExportAssets): Promise<Uint8Array> {
+  return (await exportPdfWithReport(input, assets)).bytes;
 }
 
 /**
@@ -2299,7 +2353,9 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
     return exportPdfCore(input);
   }
   try {
-    return await client.exportInWorker(input, assets);
+    const detailed = await client.exportInWorkerDetailed(input, assets);
+    if (detailed.droppedCount > 0) input.onDropped?.(detailed.droppedCount);
+    return detailed.bytes;
   } catch (error) {
     // A transferred source belongs to the worker now; only retry when the job
     // never left this thread (for example a worker that could not start).

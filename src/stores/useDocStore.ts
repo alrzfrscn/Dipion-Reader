@@ -268,6 +268,7 @@ function releaseNativeHandle(tab: DocumentTab, liveTabs: DocumentTab[]): void {
 
 /** Permanent close: free the rendered document and its autosaved blob. */
 function disposeTab(tab: DocumentTab, liveTabs: DocumentTab[]): void {
+  markdownHistoryAt.delete(tab.id);
   releaseTab(tab);
   clearSaveHandle(tab.id);
   releaseNativeHandle(tab, liveTabs);
@@ -1081,8 +1082,8 @@ export const useDocStore = create<DocState>((set, get) => ({
   restore: async (tabs, activeId) => {
     const previousTabs = get().tabs;
     const missing: string[] = [];
-    const restored = await Promise.all(
-      tabs.map(async (stored) => {
+    const restored: DocumentTab[] = new Array(tabs.length);
+    const restoreStored = async (stored: DocumentTab) => {
         // Every restored native tab is re-registered with a fresh handle; ids in
         // IndexedDB died with the previous process.
         const tab: DocumentTab = { ...stored, fileId: undefined };
@@ -1155,14 +1156,23 @@ export const useDocStore = create<DocState>((set, get) => ({
             pdf: { ...tab.pdf, url: "" },
           };
         }
-      }),
-    );
+    };
+    // Bounded batches: restoring every tab at once reads all native files into
+    // RAM simultaneously; order is preserved by writing back by index.
+    for (let start = 0; start < tabs.length; start += 3) {
+      await Promise.all(
+        tabs.slice(start, start + 3).map(async (stored, index) => {
+          restored[start + index] = await restoreStored(stored);
+        }),
+      );
+    }
     for (const tab of previousTabs) {
       releaseTab(tab);
       clearSaveHandle(tab.id);
       releaseNativeHandle(tab, restored);
     }
     // Restored pages are a new starting point: old undo entries point at dead URLs.
+    markdownHistoryAt.clear();
     resetSelection?.();
     const activeTab = restored.find((tab) => tab.id === activeId) ?? restored[0];
     set({

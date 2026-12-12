@@ -112,9 +112,12 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 fn remember_known(registry: &mut FileRegistry, path: &Path) {
-    if !registry.known.contains(&path.to_path_buf()) {
-        registry.known.push(path.to_path_buf());
+    // Normalized-aware dedupe: the same file in a different spelling changes
+    // nothing, so skip the disk rewrite entirely.
+    if registry.known.iter().any(|known| same_path(known, path)) {
+        return;
     }
+    registry.known.push(path.to_path_buf());
     while registry.known.len() > KNOWN_LIMIT {
         registry.known.remove(0);
     }
@@ -148,26 +151,17 @@ fn is_markdown(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Percent-encodes a value for the boot query; spaces become `+` so a paper name
-/// such as `A4 Landscape` survives the trip into the webview.
-fn encode(value: &str) -> String {
+/// Percent-encodes a value. Safe bytes pass through; everything else is `%XX`.
+/// `space_as_plus` is for the boot query, where spaces become `+` so a paper
+/// name such as `A4 Landscape` survives the trip into the webview. Otherwise
+/// this is strict RFC 3986 component encoding (`encodeURIComponent`
+/// compatible): spaces are `%20` and a literal `+` stays a `+`.
+fn encode_uri(value: &str, space_as_plus: bool) -> String {
     value
         .bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
-            b' ' => "+".to_string(),
-            other => format!("%{other:02X}"),
-        })
-        .collect()
-}
-
-/// Strict RFC 3986 component encoding (`encodeURIComponent` compatible): spaces
-/// are `%20` and a literal `+` stays a `+`.
-fn encode_component(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
+            b' ' if space_as_plus => "+".to_string(),
             other => format!("%{other:02X}"),
         })
         .collect()
@@ -232,7 +226,7 @@ fn boot_query(args: &[String]) -> String {
                     None => None,
                 };
                 if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
-                    query.push(format!("new={}", encode(value.trim())));
+                    query.push(format!("new={}", encode_uri(value.trim(), true)));
                 }
             }
             "fullscreen" | "print" => {
@@ -880,10 +874,29 @@ fn read_known_file(file: &Path) -> Vec<PathBuf> {
 fn write_known_file(file: &Path, paths: &[PathBuf]) -> std::io::Result<()> {
     let text = paths
         .iter()
-        .map(|path| encode_component(&path.to_string_lossy()))
+        .map(|path| encode_uri(&path.to_string_lossy(), false))
         .collect::<Vec<_>>()
         .join("\n");
-    std::fs::write(file, text)
+    // Atomic like write_atomic: a crash mid-write must not corrupt the list
+    // that restored tabs depend on to find their files again.
+    let temp = sibling_path(file, "tmp");
+    let write_result = (|| {
+        let mut handle = std::fs::File::create(&temp)?;
+        handle.write_all(text.as_bytes())?;
+        handle.flush()?;
+        handle.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    match std::fs::rename(&temp, file) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            Err(error)
+        }
+    }
 }
 
 fn restore_candidate(path: &Path, known: &[PathBuf]) -> Option<PathBuf> {
@@ -1053,6 +1066,9 @@ fn file_response(path: &Path, method: &Method, range: Option<&str>, limit: Optio
         .body(Vec::new())
         .unwrap_or_else(|_| Response::new(Vec::new())),
         _ => {
+            // shortcut: Tauri v2's responder takes Response<Vec<u8>> (no streaming
+            // body), so a non-Range request reads the whole file into RAM. The
+            // pdf.js Range path above reads only the asked bytes.
             let bytes = std::fs::File::open(path)
                 .and_then(|file| {
                     let mut bytes = Vec::with_capacity(len as usize);
@@ -1594,6 +1610,24 @@ mod tests {
         let path = dir.join("\u{dc}n\u{ef}code + name.pdf");
         write_known_file(&file, &[path.clone()]).unwrap();
         assert_eq!(read_known_file(&file), vec![path]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn known_files_write_is_atomic_and_leaves_no_temp() {
+        let dir = temp_dir("known-atomic");
+        let file = dir.join("known-files.txt");
+        let first = dir.join("first.pdf");
+        let second = dir.join("second.pdf");
+        write_known_file(&file, &[first.clone()]).unwrap();
+        write_known_file(&file, &[first.clone(), second.clone()]).unwrap();
+        assert_eq!(read_known_file(&file), vec![first, second]);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
