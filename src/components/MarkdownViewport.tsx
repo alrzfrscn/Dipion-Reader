@@ -61,7 +61,8 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
             : saved.scrollTop;
         }
         lastScrollTopRef.current = saved.scrollTop;
-        const range = (reader?.scrollHeight ?? 0) - (reader?.clientHeight ?? 0);
+        const source = reader ?? editor;
+        const range = source ? source.scrollHeight - source.clientHeight : 0;
         if (range > 0) scrollRatioRef.current = Math.min(1, Math.max(0, saved.scrollTop / range));
       }
       return;

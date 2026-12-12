@@ -62,12 +62,17 @@ function sidecarFor(tab: DocumentTab, baseLength: number, bookmarks: PdfBookmark
 }
 
 /** One transparent sheet per page that carries ink, at the page's sheet size. */
-async function overlayFor(tab: DocumentTab, annotated: { page: DocumentTab["pages"][number] }[]): Promise<Uint8Array> {
+async function overlayFor(
+  tab: DocumentTab,
+  annotated: { page: DocumentTab["pages"][number] }[],
+  onDropped?: (count: number) => void,
+): Promise<Uint8Array> {
   if (annotated.length === 0) return new Uint8Array();
   const input: PdfExportInput = {
     title: tab.title,
     mode: "flattened",
     overlayOnly: true,
+    ...(onDropped ? { onDropped } : {}),
     pages: annotated.map(({ page }) => {
       const size = pageSizeMm(tab, page);
       return {
@@ -89,7 +94,7 @@ async function overlayFor(tab: DocumentTab, annotated: { page: DocumentTab["page
  * clean base. Throws on any failure; the caller must fall back to a full
  * export so a save never fails.
  */
-export async function saveIncrementally(tab: DocumentTab): Promise<void> {
+export async function saveIncrementally(tab: DocumentTab, onDropped?: (count: number) => void): Promise<void> {
   const pdf = tab.pdf;
   const fileId = tab.fileId;
   const baseLength = pdf?.baseLength;
@@ -120,7 +125,7 @@ export async function saveIncrementally(tab: DocumentTab): Promise<void> {
       pageIndex: entry.pageIndex,
       depth: entry.depth,
     }));
-  const overlay = await overlayFor(tab, annotated);
+  const overlay = await overlayFor(tab, annotated, onDropped);
   const manifest: Manifest = {
     baseByteLength: baseLength,
     basePageCount: pdf.pageCount,

@@ -25,16 +25,26 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+const MAX_COORD = 10_000;
+
+function boundedCoord(value: unknown): value is number {
+  return isFiniteNumber(value) && Math.abs(value) <= MAX_COORD;
+}
+
+function clamp01(value: number): number {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
 function isPoint(value: unknown): value is Pt {
-  return Array.isArray(value) && value.length === 2 && isFiniteNumber(value[0]) && isFiniteNumber(value[1]);
+  return Array.isArray(value) && value.length === 2 && boundedCoord(value[0]) && boundedCoord(value[1]);
 }
 
 function isInkPoint(value: unknown): value is InkPoint {
   return (
     Array.isArray(value) &&
     value.length === 3 &&
-    isFiniteNumber(value[0]) &&
-    isFiniteNumber(value[1]) &&
+    boundedCoord(value[0]) &&
+    boundedCoord(value[1]) &&
     isFiniteNumber(value[2])
   );
 }
@@ -55,6 +65,25 @@ function hasGeometry(value: Record<string, unknown>, keys: string[]): boolean {
 
 const BOX_KEYS = ["xMm", "yMm", "widthMm", "heightMm"];
 
+/** Boxed types: coordinates capped, size/font must be positive and bounded. */
+function hasBoundedBox(value: Record<string, unknown>, withFont: boolean): boolean {
+  if (!hasGeometry(value, [...BOX_KEYS, "rotation", "opacity"])) return false;
+  if (withFont && !hasGeometry(value, ["fontSizePt"])) return false;
+  const width = value.widthMm as number;
+  const height = value.heightMm as number;
+  const font = value.fontSizePt as number;
+  return (
+    boundedCoord(value.xMm) &&
+    boundedCoord(value.yMm) &&
+    boundedCoord(value.rotation) &&
+    width > 0 &&
+    width <= 2000 &&
+    height > 0 &&
+    height <= 2000 &&
+    (!withFont || (font > 0 && font <= 500))
+  );
+}
+
 /**
  * The one validator behind both backup import and sidecar decoding. A value it
  * rejects is dropped, never trusted: `FavoriteGlyph` and the canvas assume the
@@ -65,46 +94,57 @@ export function sanitizeAnnotation(value: unknown): Annotation | null {
   switch (value.type) {
     case "pen":
     case "marker": {
-      if (!Array.isArray(value.points) || !value.points.every(isInkPoint)) return null;
-      if (!isFiniteNumber(value.thicknessMm) || value.thicknessMm <= 0) return null;
+      if (!Array.isArray(value.points) || value.points.length < 1 || value.points.length > 20_000) return null;
+      if (!value.points.every(isInkPoint)) return null;
+      if (!isFiniteNumber(value.thicknessMm) || value.thicknessMm <= 0 || value.thicknessMm > 50) return null;
       if (!isFiniteNumber(value.opacity)) return null;
-      return { ...value, color: safeHexColor(value.color, DEFAULT_INK_COLOR) } as unknown as Annotation;
+      const points: InkPoint[] = value.points.map((point) => [point[0], point[1], clamp01(point[2])]);
+      return {
+        ...value,
+        points,
+        opacity: clamp01(value.opacity),
+        color: safeHexColor(value.color, DEFAULT_INK_COLOR),
+      } as unknown as Annotation;
     }
     case "shape": {
       if (!SHAPE_TYPES.has(value.shapeType as ShapeType)) return null;
       if (!isPoint(value.start) || !isPoint(value.end)) return null;
-      if (!Array.isArray(value.points) || !value.points.every(isPoint)) return null;
+      if (!Array.isArray(value.points) || value.points.length > 5_000 || !value.points.every(isPoint)) return null;
       if (!LINE_STYLES.has(value.lineStyle as LineStyleName)) return null;
+      if (!isFiniteNumber(value.lineWidthMm) || value.lineWidthMm < 0 || value.lineWidthMm > 50) return null;
       if (!isFiniteNumber(value.opacity)) return null;
       return {
         ...value,
+        opacity: clamp01(value.opacity),
         strokeColor: safeHexColor(value.strokeColor, DEFAULT_INK_COLOR),
         fillColor: value.fillColor === null ? null : safeHexColor(value.fillColor, DEFAULT_FILL_COLOR),
       } as unknown as Annotation;
     }
     case "text": {
-      if (!hasGeometry(value, [...BOX_KEYS, "fontSizePt", "rotation", "opacity"])) return null;
-      if (typeof value.text !== "string") return null;
+      if (!hasBoundedBox(value, true)) return null;
+      if (typeof value.text !== "string" || value.text.length > 50_000) return null;
       return {
         ...value,
+        opacity: clamp01(value.opacity as number),
         textColor: safeHexColor(value.textColor, DEFAULT_INK_COLOR),
         boxFillColor: safeHexColor(value.boxFillColor, DEFAULT_FILL_COLOR),
         frameColor: safeHexColor(value.frameColor, DEFAULT_INK_COLOR),
       } as unknown as Annotation;
     }
     case "formula": {
-      if (!hasGeometry(value, [...BOX_KEYS, "fontSizePt", "rotation", "opacity"])) return null;
-      if (typeof value.latex !== "string") return null;
+      if (!hasBoundedBox(value, true)) return null;
+      if (typeof value.latex !== "string" || value.latex.length > 10_000) return null;
       return {
         ...value,
+        opacity: clamp01(value.opacity as number),
         color: safeHexColor(value.color, DEFAULT_INK_COLOR),
         fillColor: safeHexColor(value.fillColor, DEFAULT_FILL_COLOR),
       } as unknown as Annotation;
     }
     case "stamp": {
-      if (!hasGeometry(value, [...BOX_KEYS, "rotation", "opacity"])) return null;
+      if (!hasBoundedBox(value, false)) return null;
       if (typeof value.stampId !== "string") return null;
-      const stamp = { ...value };
+      const stamp: Record<string, unknown> = { ...value, opacity: clamp01(value.opacity as number) };
       const imageUrl = safeStampImageUrl(value.imageUrl);
       if (imageUrl) stamp.imageUrl = imageUrl;
       else delete stamp.imageUrl;

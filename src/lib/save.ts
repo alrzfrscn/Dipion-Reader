@@ -209,16 +209,25 @@ async function savePdfTab(tab: DocumentTab, mode: PersistenceMode, ask: boolean,
   ui.setSaving(true);
   if (!silent) ui.setToast(mode === "flattened" ? "Flattening PDF…" : "Preparing editable PDF…");
   let saved = false;
+  let droppedCount = 0;
+  const noteDropped = (count: number): void => {
+    droppedCount = count;
+  };
   try {
     const name = fileName(tab.title, mode);
     if (canSaveIncrementally(tab, mode, ask)) {
       try {
-        await saveIncrementally(tab);
+        await saveIncrementally(tab, noteDropped);
         saved = true;
         const current = useDocStore.getState().tabs.find((item) => item.id === tab.id);
         // An edit made while the save ran is not in the file just written.
         if (current?.pages === tab.pages) useDocStore.getState().markSaved(tab.id);
-        if (!silent) useUIStore.getState().setToast(`Saved ${name}`);
+        // Dropped annotations are reported even for silent (autosave) saves.
+        if (droppedCount > 0) {
+          useUIStore.getState().setToast(`Saved ${name} (${droppedCount} annotations could not be rendered)`);
+        } else if (!silent) {
+          useUIStore.getState().setToast(`Saved ${name}`);
+        }
       } catch (error) {
         // The fast path is an optimisation: any failure falls back to the full
         // export, so a save can never fail because of it.
@@ -227,7 +236,9 @@ async function savePdfTab(tab: DocumentTab, mode: PersistenceMode, ask: boolean,
       }
     }
     if (!saved) {
-      const bytes = await exportPdf(await exportInputFromTab(tab, mode));
+      droppedCount = 0;
+      const input = await exportInputFromTab(tab, mode);
+      const bytes = await exportPdf({ ...input, onDropped: noteDropped });
       const key = handleKey(tab.id, mode);
       const result = await writeFile({
         bytes,
@@ -256,6 +267,10 @@ async function savePdfTab(tab: DocumentTab, mode: PersistenceMode, ask: boolean,
       // Confirm before the autosave flush: a slow IndexedDB write must not hide it.
       const label = (mode === "flattened" || ask) ? `Saved to ${result.path ?? name}` : `Saved ${name}`;
       if (!silent) useUIStore.getState().setToast(result.saved ? label : "Save cancelled");
+      // Dropped annotations are reported even for silent (autosave) saves.
+      if (result.saved && droppedCount > 0) {
+        useUIStore.getState().setToast(`Saved ${name} (${droppedCount} annotations could not be rendered)`);
+      }
     }
   } catch (error) {
     if (silent) {
@@ -385,12 +400,18 @@ function printPdfBytes(bytes: Uint8Array): void {
   const frame = document.createElement("iframe");
   frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
   frame.src = url;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    frame.remove();
+    URL.revokeObjectURL(url);
+  };
   frame.onload = () => {
     frame.contentWindow?.print();
-    window.setTimeout(() => {
-      frame.remove();
-      URL.revokeObjectURL(url);
-    }, 60000);
+    frame.contentWindow?.addEventListener("afterprint", cleanup);
+    // Fallback only: WebView2 may not fire afterprint for a hidden frame.
+    window.setTimeout(cleanup, 300_000);
   };
   document.body.appendChild(frame);
 }
