@@ -34,17 +34,19 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
   const library = variant === "library";
   // The catalog is async, so both lists are derived once it lands.
   const { stamps, userStamps } = useStampCatalog();
+  const groups = useMemo(() => stampGroups(), [stamps]);
+  const groupNames = useMemo(() => new Map(groups.map((entry) => [entry.slug, entry.name])), [groups]);
   const factoryItems = useMemo<GalleryItem[]>(
     () =>
       stamps.map((stamp) => ({
         id: stamp.id,
         name: stamp.title.en,
-        sub: stamp.title.de,
+        sub: groupNames.get(stamp.groupSlug) ?? "",
         imageUrl: stamp.imageUrl ?? "",
         width: stamp.width,
         height: stamp.height,
       })),
-    [stamps],
+    [groupNames, stamps],
   );
   const factoryGroup = useMemo(() => new Map(stamps.map((stamp) => [stamp.id, stamp.groupSlug])), [stamps]);
   const userItems = useMemo<GalleryItem[]>(
@@ -59,7 +61,6 @@ export function StampGallery({ variant = "panel", onPick }: { variant?: "panel" 
       })),
     [userStamps],
   );
-  const groups = useMemo(() => stampGroups(), [stamps]);
   const columns = library ? 7 : 3;
 
   const customItems = useMemo<GalleryItem[]>(

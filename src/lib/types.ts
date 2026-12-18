@@ -82,9 +82,9 @@ export interface Stamp {
   assetWidth: number;
   assetHeight: number;
   vectorInkBytes: number | null;
-  artSource: "gif-raster" | "app-thumbnail" | "generated-text" | "missing";
+  artSource: "gif-raster" | "app-thumbnail" | "generated-text" | "studio-vector" | "missing";
   imageUrl: string | null;
-  title: { en: string; de: string };
+  title: { en: string; de?: string };
 }
 
 export interface UserStamp {

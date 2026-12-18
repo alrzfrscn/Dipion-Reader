@@ -64,7 +64,7 @@ export function CommandPalette() {
       {
         id: "stamp-library",
         label: "Open stamp library",
-        hint: "Factory and own stamps",
+        hint: "Built-in and saved stamps",
         group: "Actions",
         Icon: TOOL_ICONS.stamp,
         run: () => {

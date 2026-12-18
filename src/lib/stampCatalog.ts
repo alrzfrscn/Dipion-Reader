@@ -1,18 +1,28 @@
 import { create } from "zustand";
-import { groups } from "./data";
+import { groups as legacyGroups } from "./data";
 import type { Stamp, UserStamp } from "./types";
+
+export interface StampGroup {
+  slug: string;
+  name: string;
+  description?: string;
+  count: number;
+}
 
 interface StampCatalog {
   loaded: boolean;
   stamps: Stamp[];
   userStamps: UserStamp[];
+  groups: StampGroup[];
 }
 
-/**
- * Factory and imported stamps are ~570 kB of JSON, so they load after first
- * paint. Every accessor below is safe before the load: it just sees nothing.
- */
-export const useStampCatalog = create<StampCatalog>(() => ({ loaded: false, stamps: [], userStamps: [] }));
+/** The catalogue loads after first paint; every accessor is safe before it lands. */
+export const useStampCatalog = create<StampCatalog>(() => ({
+  loaded: false,
+  stamps: [],
+  userStamps: [],
+  groups: [],
+}));
 
 let loading: Promise<void> | null = null;
 
@@ -27,6 +37,7 @@ export function loadStampCatalog(): Promise<void> {
         loaded: true,
         stamps,
         userStamps: (user.default.stamps as unknown as UserStamp[]) ?? [],
+        groups: (factory.default.groups as unknown as StampGroup[] | undefined) ?? [],
       });
     },
   );
@@ -49,19 +60,19 @@ export function stampsOfGroup(groupSlug: string): Stamp[] {
   return useStampCatalog.getState().stamps.filter((stamp) => stamp.groupSlug === groupSlug);
 }
 
-/** Stamp groups in factory order, joined with their localized captions. */
-export function stampGroups() {
-  const seen: { slug: string; name: string; de: string; count: number }[] = [];
-  for (const group of groups) {
-    const own = stampsOfGroup(group.slug);
-    if (own.length > 0) {
-      seen.push({
-        slug: group.slug,
-        name: group.captions.en,
-        de: group.captions.de,
-        count: own.length,
-      });
-    }
+/** Stamp groups in factory order, counting the stamps currently loaded for each. */
+export function stampGroups(): StampGroup[] {
+  const own = useStampCatalog.getState().groups;
+  if (own.length > 0) {
+    return own
+      .map((group) => ({ ...group, count: stampsOfGroup(group.slug).length }))
+      .filter((group) => group.count > 0);
   }
-  return seen;
+  return legacyGroups
+    .map((group) => ({
+      slug: group.slug,
+      name: group.captions.en,
+      count: stampsOfGroup(group.slug).length,
+    }))
+    .filter((group) => group.count > 0);
 }
