@@ -1,6 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { WhiteboardShell } from "./authoring-core/whiteboard/WhiteboardShell";
+import { InteractiveCanvas } from "./authoring-core/whiteboard/InteractiveCanvas";
+import { SheetGrid } from "./authoring-core/sheet/SheetGrid";
+import { FlowEditor } from "./authoring-core/flow/FlowEditor";
+import { SlideEditor } from "./authoring-core/slides/SlideEditor";
 import { ContextMenu } from "./components/ContextMenu";
 import { FavoriteToolsBar } from "./components/FavoriteToolsBar";
 import { Inspector } from "./components/Inspector";
@@ -110,7 +114,7 @@ export default function App() {
   const setPage = useDocStore((state) => state.setPage);
   const dirtyCount = useDocStore((state) => state.tabs.filter((tab) => tab.dirty).length);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
-  const [view, setView] = useState<"pdf" | "whiteboard">("pdf");
+  const [view, setView] = useState<"pdf" | "whiteboard" | "sheet" | "flow" | "slides">("pdf");
   const viewRef = useRef(view);
   viewRef.current = view;
   const ready = useRef(false);
@@ -185,7 +189,7 @@ export default function App() {
             saveFailed.current = true;
             useUIStore
               .getState()
-              .setAutosaveError("Workspace autosave failed — storage may be full. Export a backup.");
+              .setAutosaveError("Workspace autosave failed â€” storage may be full. Export a backup.");
           }
         }
       })();
@@ -303,10 +307,10 @@ export default function App() {
     return () => window.removeEventListener("pm:stroke-begin", onStrokeBegin);
   }, []);
 
-  // Ctrl/⌘+wheel is document zoom everywhere, never WebView2 chrome scaling.
+  // Ctrl/âŒک+wheel is document zoom everywhere, never WebView2 chrome scaling.
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
-      if (viewRef.current === "whiteboard") return;
+      if (viewRef.current !== "pdf") return;
       if (event.ctrlKey || event.metaKey) event.preventDefault();
     };
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -316,7 +320,7 @@ export default function App() {
   // Images arrive through the clipboard as files, not annotations.
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (viewRef.current === "whiteboard") return;
+      if (viewRef.current !== "pdf") return;
       if (isTyping(event.target)) return;
       const items = [...(event.clipboardData?.items ?? [])];
       const item = items.find((entry) => entry.type.startsWith("image/"));
@@ -331,11 +335,11 @@ export default function App() {
     return () => window.removeEventListener("paste", onPaste);
   }, []);
 
-  // WebView2 claims Ctrl/⌘ +/-/0 for its own UI scaling before the app sees it.
+  // WebView2 claims Ctrl/âŒک +/-/0 for its own UI scaling before the app sees it.
   // Capture the keys, stop the default zoom, and let the app's shortcuts run.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (viewRef.current === "whiteboard") return;
+      if (viewRef.current !== "pdf") return;
       if (!event.ctrlKey && !event.metaKey) return;
       const zoomKey = ["+", "=", "-", "_", "0"].includes(event.key) ||
         ["Equal", "Minus", "NumpadAdd", "NumpadSubtract", "Digit0", "Numpad0"].includes(event.code);
@@ -355,9 +359,9 @@ export default function App() {
         }
         return;
       }
-      if (viewRef.current === "whiteboard") return;
+      if (viewRef.current !== "pdf") return;
       // An editor or menu that already handled this key must not also trigger a
-      // global action. Ctrl/⌘ zoom is exempt: the capture listener above only
+      // global action. Ctrl/âŒک zoom is exempt: the capture listener above only
       // stops the WebView's own zoom and expects the app to act on it.
       if (event.defaultPrevented && !event.ctrlKey && !event.metaKey) return;
       const pressed = bindingFromEvent(event);
@@ -588,33 +592,41 @@ export default function App() {
       />
       {!presentation && (
         <div
-          className="flex items-center gap-1.5 border-b px-2 py-1"
+          className="flex items-center gap-1.5 border-b px-2 py-1 overflow-x-auto"
           style={{ borderColor: "var(--border)", background: "var(--panel, #fff)" }}
           data-testid="app-view-switcher"
         >
-          <button
-            type="button"
-            className="chip h-7 px-2.5 text-[11px]"
-            aria-pressed={view === "pdf"}
-            style={view === "pdf" ? { background: "var(--accent, #2563eb)", color: "#fff" } : undefined}
-            onClick={() => setView("pdf")}
-          >
-            PDF Master
-          </button>
-          <button
-            type="button"
-            className="chip h-7 px-2.5 text-[11px]"
-            aria-pressed={view === "whiteboard"}
-            style={view === "whiteboard" ? { background: "var(--accent, #2563eb)", color: "#fff" } : undefined}
-            onClick={() => setView("whiteboard")}
-          >
-            Authoring Core / Whiteboard
-          </button>
+          {([
+            ["pdf", "PDF Master"],
+            ["flow", "Word / Flow"],
+            ["sheet", "Excel / Sheet"],
+            ["slides", "Slides"],
+            ["whiteboard", "Whiteboard"],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="chip h-7 px-2.5 text-[11px] whitespace-nowrap"
+              aria-pressed={view === id}
+              style={view === id ? { background: "var(--accent, #2563eb)", color: "#fff" } : undefined}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       )}
-      {view === "whiteboard" && !presentation ? (
-        <main className="flex min-h-0 flex-1 items-start justify-center overflow-auto p-4">
-          <WhiteboardShell />
+      {view !== "pdf" && !presentation ? (
+        <main className="flex min-h-0 flex-1 overflow-auto p-4" style={{ background: "var(--bg, #f8fafc)" }}>
+          {view === "whiteboard" && (
+            <div className="flex w-full flex-col gap-4">
+              <WhiteboardShell />
+              <InteractiveCanvas />
+            </div>
+          )}
+          {view === "sheet" && <div className="w-full"><SheetGrid /></div>}
+          {view === "flow" && <div className="w-full max-w-5xl mx-auto"><FlowEditor /></div>}
+          {view === "slides" && <div className="w-full"><SlideEditor /></div>}
         </main>
       ) : presentation ? (
         <div className="relative h-full w-full overflow-hidden">
@@ -731,3 +743,4 @@ export default function App() {
     </div>
   );
 }
+

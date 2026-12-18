@@ -40,28 +40,23 @@ export class MemoryStorageAdapter implements StorageAdapter {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  const g = globalThis as unknown as { Buffer?: { from(data: Uint8Array): { toString(enc: string): string } }; btoa?: (s: string) => string };
+  if (g.Buffer?.from) {
+    return g.Buffer.from(bytes).toString('base64');
   }
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  // btoa is available in browsers and modern Node.
-  const btoaFn = (globalThis as unknown as { btoa?: (s: string) => string }).btoa;
-  if (typeof btoaFn !== 'function') {
-    throw new Error('Base64 encoding is not available in this environment');
-  }
-  return btoaFn(binary);
+  if (typeof g.btoa !== 'function') throw new Error('Base64 encoding is not available in this environment');
+  return g.btoa(binary);
 }
 
 function base64ToBytes(base64: string): Uint8Array {
-  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
-    return new Uint8Array(Buffer.from(base64, 'base64'));
+  const g = globalThis as unknown as { Buffer?: { from(s: string, enc: string): Uint8Array }; atob?: (s: string) => string };
+  if (g.Buffer?.from) {
+    return new Uint8Array(g.Buffer.from(base64, 'base64'));
   }
-  const atobFn = (globalThis as unknown as { atob?: (s: string) => string }).atob;
-  if (typeof atobFn !== 'function') {
-    throw new Error('Base64 decoding is not available in this environment');
-  }
-  const binary = atobFn(base64);
+  if (typeof g.atob !== 'function') throw new Error('Base64 decoding is not available in this environment');
+  const binary = g.atob(base64);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
   return out;

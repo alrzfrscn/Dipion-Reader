@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useRef, useState } from 'react';
+﻿import { useMemo, useRef, useState } from 'react';
 import {
   addSheet,
   colIndexToName,
@@ -200,3 +200,4 @@ export function SheetGrid({ rows = 8, cols = 6, sheetName = 'Sheet1' }: SheetGri
 }
 
 export default SheetGrid;
+

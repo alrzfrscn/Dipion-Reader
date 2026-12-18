@@ -23,7 +23,7 @@ export type McpToolResult<T = unknown> = McpToolSuccess<T> | McpToolFailure;
 export type ValidationOk = { ok: true };
 export type ValidationFail = { ok: false; errors: string[] };
 export type ValidationResult = ValidationOk | ValidationFail;
-export type ValidateFn<TArgs = unknown> = (args: unknown) => ValidationResult | ValidationFail | ValidationOk;
+export type ValidateFn<TArgs = unknown> = (args: TArgs) => ValidationResult | ValidationFail | ValidationOk;
 
 export type McpToolHandler<TArgs = unknown, TResult = unknown, TCtx = unknown> = (
   args: TArgs,
@@ -306,3 +306,4 @@ export function createDefaultMcpRuntime(): McpRuntime<BuiltinMcpContext> {
 
   return runtime;
 }
+
