@@ -1151,6 +1151,37 @@ describe("PDF engine", () => {
     expect(flattened.byteLength).toBeGreaterThan(100);
   });
 
+  it("keeps non-standard font identities and rotated rounded frames exportable", async () => {
+    const styled: TextAnnotation = {
+      ...text,
+      id: "text-styled",
+      fontFamily: "Segoe UI",
+      text: "Styled text",
+      frameType: 2,
+      rotation: 45,
+      autoFit: true,
+    };
+    const page = { templateId: "paper-000", landscape: false, rotation: 0 as const, widthMm: 210, heightMm: 297 };
+    const editable = await exportPdf({
+      title: "Styled",
+      mode: "editable",
+      pages: [{ ...page, annotations: [styled] }],
+    });
+    const sidecar = await loadSidecar(editable);
+    expect(sidecar?.pages[0].annotations[0]).toMatchObject({
+      type: "text",
+      fontFamily: "Segoe UI",
+      frameType: 2,
+      rotation: 45,
+    });
+    const flattened = await exportPdf({
+      title: "Styled flat",
+      mode: "flattened",
+      pages: [{ ...page, annotations: [styled] }],
+    });
+    expect(flattened.byteLength).toBeGreaterThan(100);
+  });
+
   it("keeps bookmarks in the sidecar across an export round-trip", async () => {
     const bookmarks = [
       { id: "bm-1", title: "Chapter 1", pageIndex: 0, depth: 0 },

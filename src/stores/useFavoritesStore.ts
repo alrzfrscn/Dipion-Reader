@@ -18,20 +18,20 @@ const VERSION_KEY = "pm.favoriteTools.defaults";
  * Bump this whenever DEFAULT_FAVORITES changes: an installed app keeps its
  * stored list, so only a version change brings the new shipped shortcuts in.
  */
-export const DEFAULTS_VERSION = 1;
+export const DEFAULTS_VERSION = 2;
 
 /** The ten shortcuts every install starts with. */
 export const DEFAULT_FAVORITES: FavoriteTool[] = [
   { id: "fav-pen-05", label: "Blue Pen 0.5 mm", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 0.5, opacity: 1, pressureSensitive: true, pressureLevel: 75 } },
   { id: "fav-pen-1", label: "Blue Pen 1 mm", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 1, opacity: 1, pressureSensitive: true, pressureLevel: 75 } },
   { id: "fav-pen-15", label: "Blue Pen 1.5 mm", tool: "pen", penStyle: "pro", props: { color: "#0044FF", thicknessMm: 1.5, opacity: 1, pressureSensitive: true, pressureLevel: 75 } },
-  { id: "fav-marker-yellow", label: "Yellow Highlighter", tool: "marker", props: { color: "#FFE600", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
-  { id: "fav-marker-green", label: "Green Highlighter", tool: "marker", props: { color: "#10B981", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
-  { id: "fav-marker-cyan", label: "Cyan Highlighter", tool: "marker", props: { color: "#06B6D4", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
-  { id: "fav-marker-red", label: "Red Highlighter", tool: "marker", props: { color: "#EF4444", thicknessMm: 5, opacity: 0.6, straightHighlight: true, tipStyle: "ball" } },
+  { id: "fav-marker-yellow", label: "Yellow Highlighter", tool: "marker", props: { color: "#FFE600", thicknessMm: 5, opacity: 0.6, straightHighlight: false, tipStyle: "ball" } },
+  { id: "fav-marker-green", label: "Green Highlighter", tool: "marker", props: { color: "#10B981", thicknessMm: 5, opacity: 0.6, straightHighlight: false, tipStyle: "ball" } },
+  { id: "fav-marker-cyan", label: "Cyan Highlighter", tool: "marker", props: { color: "#06B6D4", thicknessMm: 5, opacity: 0.6, straightHighlight: false, tipStyle: "ball" } },
+  { id: "fav-marker-red", label: "Red Highlighter", tool: "marker", props: { color: "#EF4444", thicknessMm: 5, opacity: 0.6, straightHighlight: false, tipStyle: "ball" } },
   { id: "fav-line-blue", label: "Blue Line", tool: "line", props: { color: "#2563EB", thicknessMm: 0.7, lineStyle: "solid" } },
   { id: "fav-arrow-blue", label: "Blue Arrow", tool: "arrow", props: { color: "#2563EB", thicknessMm: 0.2, lineStyle: "solid", arrowHead: 3, arrowTail: 0 } },
-  { id: "fav-text-blue", label: "Blue Text", tool: "text", props: { color: "#2563EB", fontSize: 12, fontName: "Arial", textAlign: "right" } },
+  { id: "fav-text-blue", label: "Blue Text", tool: "text", props: { color: "#2563EB", fontSize: 12, fontName: "Arial", textAlign: "right", dir: "auto" } },
 ];
 
 function validFavorite(item: FavoriteTool): boolean {

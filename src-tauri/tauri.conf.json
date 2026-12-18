@@ -24,6 +24,7 @@
         "dragDropEnabled": false,
         "zoomHotkeysEnabled": false,
         "theme": "Light",
+        "maximized": true,
         "backgroundColor": "#dfe5ef",
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI --no-proxy-server"
       }

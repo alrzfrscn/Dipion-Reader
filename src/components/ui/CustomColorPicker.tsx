@@ -210,6 +210,7 @@ export function CustomColorPicker({
         createPortal(
         <div
           ref={popoverRef}
+          data-pm-color-picker="true"
           className="menu-surface anim-in fixed z-[100] w-[244px] rounded-2xl p-2.5"
           style={{ left: position?.left ?? -9999, top: position?.top ?? -9999 }}
           onPointerDown={(event) => event.stopPropagation()}

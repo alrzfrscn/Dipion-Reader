@@ -72,15 +72,40 @@ describe("box annotation geometry", () => {
     expect(hitTest(rotated, [140, 40])).toBe(false);
   });
 
-  it("grows the font with the box and keeps text centred", () => {
+  it("keeps the text point size while the box grows and stays centred", () => {
     const scaled = scaleAnnotation(text, [50, 38], 2, 2);
     expect(scaled.type).toBe("text");
     if (scaled.type !== "text") return;
     expect(scaled.widthMm).toBeCloseTo(120);
     expect(scaled.heightMm).toBeCloseTo(32);
-    expect(scaled.fontSizePt).toBeCloseTo(24);
+    expect(scaled.fontSizePt).toBeCloseTo(12);
     expect(scaled.xMm + scaled.widthMm / 2).toBeCloseTo(50);
     expect(scaled.yMm + scaled.heightMm / 2).toBeCloseTo(38);
+  });
+
+  it("scales formula type with the box", () => {
+    const scaled = scaleAnnotation(formula, [120, 50], 2, 2);
+    expect(scaled.type).toBe("formula");
+    if (scaled.type !== "formula") return;
+    expect(scaled.fontSizePt).toBeCloseTo(28);
+  });
+
+  it("keeps a 12 mm text floor and grows the height to hold wrapped lines", () => {
+    const narrow = scaleAnnotation(text, [50, 38], 0.1, 1);
+    if (narrow.type !== "text") return;
+    expect(narrow.widthMm).toBeCloseTo(12);
+    expect(narrow.fontSizePt).toBeCloseTo(12);
+
+    const long = scaleAnnotation(
+      { ...text, text: "Hello world this is a long sentence that must wrap across lines" },
+      [50, 38],
+      0.2,
+      1,
+    );
+    if (long.type !== "text") return;
+    expect(long.widthMm).toBeCloseTo(12);
+    expect(long.fontSizePt).toBeCloseTo(12);
+    expect(long.heightMm).toBeGreaterThan(16);
   });
 
   it("rotates text about its centre and normalises the angle", () => {
@@ -100,7 +125,7 @@ describe("box annotation geometry", () => {
     // A 90° box's local width runs down the page, so page-X growth must not widen it.
     expect(scaled.widthMm).toBeCloseTo(60);
     expect(scaled.heightMm).toBeCloseTo(32);
-    expect(scaled.fontSizePt).toBeCloseTo(18);
+    expect(scaled.fontSizePt).toBeCloseTo(12);
     expect(scaled.xMm + scaled.widthMm / 2).toBeCloseTo(100);
     expect(scaled.yMm + scaled.heightMm / 2).toBeCloseTo(38);
   });
@@ -117,7 +142,7 @@ describe("box annotation geometry", () => {
     if (result.annotation.type !== "text") return;
     expect(result.annotation.widthMm).toBeCloseTo(60);
     expect(result.annotation.heightMm).toBeCloseTo(32);
-    expect(result.annotation.fontSizePt).toBeCloseTo(18);
+    expect(result.annotation.fontSizePt).toBeCloseTo(12);
     // A second identical drag commits exactly the box the preview showed.
     expect(scaleBoxAlong(rotated, "se", [74, 68], false)).toEqual(result);
   });
@@ -130,6 +155,73 @@ describe("box annotation geometry", () => {
     expect(bounds.y).toBeCloseTo(30);
     expect(bounds.width).toBeCloseTo(120);
     expect(bounds.height).toBeCloseTo(32);
+  });
+
+  it("preserves the chosen text direction through scaling", () => {
+    const scaled = scaleAnnotation({ ...text, dir: "rtl" }, [50, 38], 1.5, 1);
+    if (scaled.type !== "text") return;
+    expect(scaled.dir).toBe("rtl");
+  });
+
+  it("keeps an auto-fit text box fixed and its target point size intact", () => {
+    const scaled = scaleAnnotation(
+      {
+        ...text,
+        autoFit: true,
+        fontSizePt: 12,
+        text: "Hello world this is a long sentence that must wrap across several lines inside this box",
+      },
+      [50, 38],
+      0.5,
+      0.5,
+    );
+    if (scaled.type !== "text") return;
+    expect(scaled.widthMm).toBeCloseTo(30);
+    expect(scaled.heightMm).toBeCloseTo(8);
+    expect(scaled.fontSizePt).toBe(12);
+  });
+
+  it("grows an unrotated text box from its top edge and keeps font size", () => {
+    const grown = scaleAnnotation(
+      { ...text, text: "Hello world this is a long sentence that must wrap across several lines inside this box" },
+      [50, 38],
+      1,
+      1,
+    );
+    if (grown.type !== "text") return;
+    expect(grown.heightMm).toBeGreaterThan(16);
+    expect(grown.xMm).toBeCloseTo(20);
+    expect(grown.yMm).toBeCloseTo(30);
+    expect(grown.fontSizePt).toBe(12);
+  });
+
+  it("pins the rotated top-left corner in page space while the box grows", () => {
+    const corner = (box: TextAnnotation): [number, number] => {
+      const angle = (box.rotation * Math.PI) / 180;
+      const cx = box.xMm + box.widthMm / 2;
+      const cy = box.yMm + box.heightMm / 2;
+      const lx = -box.widthMm / 2;
+      const ly = -box.heightMm / 2;
+      return [cx + lx * Math.cos(angle) - ly * Math.sin(angle), cy + lx * Math.sin(angle) + ly * Math.cos(angle)];
+    };
+    const base: TextAnnotation = {
+      ...text,
+      xMm: 40,
+      yMm: 30,
+      widthMm: 24,
+      heightMm: 9,
+      rotation: 45,
+      text: "Hello world this is a long sentence that must wrap across several lines inside this box",
+    };
+    const center: [number, number] = [base.xMm + base.widthMm / 2, base.yMm + base.heightMm / 2];
+    const grown = scaleAnnotation(base, center, 1, 1);
+    if (grown.type !== "text") return;
+    expect(grown.heightMm).toBeGreaterThan(9);
+    expect(grown.fontSizePt).toBe(12);
+    const [beforeX, beforeY] = corner(base);
+    const [afterX, afterY] = corner(grown);
+    expect(afterX).toBeCloseTo(beforeX, 6);
+    expect(afterY).toBeCloseTo(beforeY, 6);
   });
 });
 

@@ -34,6 +34,7 @@ export const PdfBackground = memo(function PdfBackground({ page, widthMm, height
     canvas.height = 0;
     markPdfPageMounted(page.url, page.pageNumber, true);
     return () => {
+      cancelPdfRender(canvas);
       markPdfPageMounted(page.url, page.pageNumber, false);
       canvas.width = 0;
       canvas.height = 0;
@@ -44,34 +45,31 @@ export const PdfBackground = memo(function PdfBackground({ page, widthMm, height
     let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas || !page.url) return;
-    const key = `${page.url}|${page.pageNumber}|${widthMm}|${heightMm}|${renderQuality}`;
+    const baseKey = `${page.url}|${page.pageNumber}|${widthMm}|${heightMm}`;
+    const key = `${baseKey}|${renderQuality}`;
     const recovering = wasDeferred.current && !deferRender;
     wasDeferred.current = deferRender;
-    // A fling already has the paper frame; starting rasters now would only
-    // spawn throwaway work that is cancelled before it paints.
-    if (deferRender) {
-      cancelPdfRender(canvas);
-      return;
-    }
+    // A fling only defers new rasters; a mounted canvas keeps its bitmap and
+    // whatever render already started finishes instead of flashing blank.
+    if (deferRender) return;
     // Coming back from a fling is the destination: no debounce, and a canvas
     // already showing this page must not be rendered twice.
     if (recovering && canvas.width > 0 && lastRenderedKey.current === key) return;
+    const qualityOnly = canvas.width > 0 && lastRenderedKey.current.startsWith(`${baseKey}|`);
     const timer = window.setTimeout(
       () => {
         if (cancelled) return;
         void renderPdfPage(page.url, page.pageNumber, canvas, widthMm * PX_PER_MM, heightMm * PX_PER_MM, renderQuality).then(
-          () => {
-            if (!cancelled) lastRenderedKey.current = key;
+          (painted) => {
+            if (painted && !cancelled) lastRenderedKey.current = key;
           },
         );
       },
-      recovering ? 0 : 50,
+      recovering ? 0 : qualityOnly ? 130 : canvas.width === 0 ? 10 : 50,
     );
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      // Rapid scrolling unmounts the row: stop the worker before its buffer grows.
-      cancelPdfRender(canvas);
     };
   }, [page.url, page.pageNumber, widthMm, heightMm, renderQuality, deferRender]);
 

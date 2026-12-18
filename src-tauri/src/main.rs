@@ -1181,6 +1181,13 @@ fn main() {
                     }
                 });
             }
+            // Start maximised like a desktop document window; this is not
+            // Presentation Mode (that stays mobile `--fullscreen`/`?fullscreen=1`).
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.maximize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

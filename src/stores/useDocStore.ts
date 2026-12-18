@@ -795,6 +795,9 @@ export const useDocStore = create<DocState>((set, get) => ({
 
   openPdfBytes: async (bytes, name, filePath, handle, fileId) => {
     set({ lastError: null });
+    const opening = useUIStore
+      .getState()
+      .beginOpening(name, hasSidecarMarker(bytes) ? "Preparing annotations…" : "Indexing pages…");
     let url = "";
     try {
       // A PDF saved by this app bakes its ink for other viewers; strip it before
@@ -802,6 +805,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       // Worker strip first; if that fails on a marked file, retry on the main
       // thread and warn rather than silently baking annotations into the page.
       const loaded = await stripSidecarResilient(bytes);
+      useUIStore.getState().updateOpening(opening, "Indexing pages…");
       if (!loaded && hasSidecarMarker(bytes)) {
         useUIStore
           .getState()
@@ -863,22 +867,34 @@ export const useDocStore = create<DocState>((set, get) => ({
       }
       if (fileId) void nativeReleaseFile(fileId).catch(() => {});
       set({ lastError: `Could not open ${name}: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      useUIStore.getState().endOpening(opening);
     }
   },
   openPdfFile: async (file, filePath, handle) => {
-    await get().openPdfBytes(new Uint8Array(await file.arrayBuffer()), file.name, filePath, handle);
+    const opening = useUIStore.getState().beginOpening(file.name, "Reading file…");
+    try {
+      await get().openPdfBytes(new Uint8Array(await file.arrayBuffer()), file.name, filePath, handle);
+    } finally {
+      useUIStore.getState().endOpening(opening);
+    }
   },
   openPdfUrl: async (url, name) => {
     set({ lastError: null });
+    const opening = useUIStore.getState().beginOpening(name, "Loading document…");
     try {
       const response = await fetch(url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       await get().openPdfBytes(new Uint8Array(await response.arrayBuffer()), name);
     } catch (error) {
       set({ lastError: `Could not open ${name}: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      useUIStore.getState().endOpening(opening);
     }
   },
   openNativePdf: async (file) => {
+    const opening = useUIStore.getState().beginOpening(file.name, "Reading file…");
+    try {
     // An incremental file streams its clean base through `pmpdf`; the sidecar
     // comes from the Rust tail, so neither a 70 MB read nor an ink strip is needed.
     if (file.inlineSidecar) {
@@ -891,6 +907,7 @@ export const useDocStore = create<DocState>((set, get) => ({
           return;
         }
         const url = nativePdfUrl(file.id);
+        useUIStore.getState().updateOpening(opening, "Indexing pages…");
         const info = await inspectPdf(url);
         const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
         const title = file.name.replace(/\.pdf$/i, "");
@@ -935,6 +952,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     if (file.hasSidecar) {
       try {
         const bytes = await nativeReadFile(file.id);
+        useUIStore.getState().updateOpening(opening, "Indexing pages…");
         await get().openPdfBytes(bytes, file.name, file.path, undefined, file.id);
       } catch (error) {
         void nativeReleaseFile(file.id).catch(() => {});
@@ -944,6 +962,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     }
     set({ lastError: null });
     const url = nativePdfUrl(file.id);
+    useUIStore.getState().updateOpening(opening, "Indexing pages…");
     try {
       const info = await inspectPdf(url);
       const pages = pdfPages(info, url);
@@ -981,6 +1000,9 @@ export const useDocStore = create<DocState>((set, get) => ({
     } catch (error) {
       void nativeReleaseFile(file.id).catch(() => {});
       set({ lastError: `Could not open ${file.name}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+    } finally {
+      useUIStore.getState().endOpening(opening);
     }
   },
 

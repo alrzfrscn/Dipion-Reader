@@ -61,6 +61,44 @@ describe("sanitizeAnnotation caps", () => {
     expect(sanitizeAnnotation(boxed("formula", { latex: "x^2", fontSizePt: 12 }))).not.toBeNull();
   });
 
+  it("keeps only valid text direction and boolean auto-fit values", () => {
+    const rtl = sanitizeAnnotation(boxed("text", { text: "سلام", fontSizePt: 12, dir: "rtl", autoFit: true }));
+    expect(rtl?.type === "text" && rtl.dir).toBe("rtl");
+    expect(rtl?.type === "text" && rtl.autoFit).toBe(true);
+    const bogus = sanitizeAnnotation(boxed("text", { text: "hi", fontSizePt: 12, dir: "rtl;evil", autoFit: "yes" }));
+    expect(bogus?.type === "text" && bogus.dir).toBeUndefined();
+    expect(bogus?.type === "text" && bogus.autoFit).toBe(false);
+  });
+
+  it("preserves valid font identities and sanitizes text style fields", () => {
+    const segoe = sanitizeAnnotation(
+      boxed("text", { text: "hi", fontSizePt: 12, fontFamily: "Segoe UI", script: "super", align: "center", frameType: 3 }),
+    );
+    expect(segoe?.type === "text" && segoe.fontFamily).toBe("Segoe UI");
+    expect(segoe?.type === "text" && segoe.script).toBe("super");
+    expect(segoe?.type === "text" && segoe.align).toBe("center");
+    expect(segoe?.type === "text" && segoe.frameType).toBe(3);
+
+    const bogus = sanitizeAnnotation(
+      boxed("text", {
+        text: "hi",
+        fontSizePt: 12,
+        fontFamily: "Evil; font",
+        script: "bogus",
+        align: "justify",
+        frameType: 9,
+        bold: "yes",
+        lineWidthMm: -3,
+      }),
+    );
+    expect(bogus?.type === "text" && bogus.fontFamily).toBe("Helvetica");
+    expect(bogus?.type === "text" && bogus.script).toBe("normal");
+    expect(bogus?.type === "text" && bogus.align).toBe("left");
+    expect(bogus?.type === "text" && bogus.frameType).toBe(0);
+    expect(bogus?.type === "text" && bogus.bold).toBe(false);
+    expect(bogus?.type === "text" && bogus.lineWidthMm).toBe(0.4);
+  });
+
   it("rejects shapes with too many points or an out-of-range line width", () => {
     const shape = {
       id: "shape-1",

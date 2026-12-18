@@ -71,6 +71,8 @@ export const BASE_PROPS: ToolProps = {
   underline: false,
   strikeOut: false,
   textAlign: "left",
+  dir: "auto",
+  autoFit: false,
   dimensionUnit: "mm",
   pressureSensitive: true,
   smoothing: false,
@@ -81,13 +83,20 @@ export const BASE_PROPS: ToolProps = {
   straightHighlight: false,
 };
 
-export const ARROW_HEADS = [
+export const ARROW_HEAD_OPTIONS = [
   { value: 0, label: "None" },
   { value: 3, label: "Open" },
   { value: 5, label: "Filled" },
+];
+
+export const ARROW_TAIL_OPTIONS = [
+  { value: 0, label: "None" },
   { value: 7, label: "Hollow" },
   { value: 10, label: "Solid" },
 ];
+
+/** Every arrowhead code, used where one list of head/tail styles is needed. */
+export const ARROW_HEADS = [...ARROW_HEAD_OPTIONS, { value: 7, label: "Hollow" }, { value: 10, label: "Solid" }];
 
 /** The one palette every colour picker in the app shares. */
 export const SWATCHES = ["#EF4444", "#2563EB", "#000000", "#10B981", "#8B5CF6", "#F97316", "#FACC15", "#EC4899", "#06B6D4"];

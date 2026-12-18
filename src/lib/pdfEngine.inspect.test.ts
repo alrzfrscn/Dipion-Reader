@@ -92,7 +92,7 @@ function fakeCanvas() {
     width: 0,
     height: 0,
     isConnected: false,
-    getContext: () => ({ drawImage: vi.fn() }),
+    getContext: () => ({ drawImage: vi.fn(), fillRect: vi.fn() }),
   } as unknown as HTMLCanvasElement;
 }
 

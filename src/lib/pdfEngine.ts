@@ -11,8 +11,15 @@ import {
   PDFRawStream,
   PDFString,
   StandardFonts,
+  clip,
+  closePath,
   decodePDFRawStream,
   degrees,
+  endPath,
+  lineTo,
+  moveTo,
+  popGraphicsState,
+  pushGraphicsState,
   rgb,
   type PDFFont,
   type PDFImage,
@@ -23,8 +30,10 @@ import {
 import type { DocumentPage, PaperTemplate, DocumentTab, PdfBookmark } from "./types";
 import type { Annotation, FormulaAnnotation, Pt, TextAnnotation } from "./annotationTypes";
 import { formatDimension } from "./annotationGeometry";
+import { arrowGeometry, type ArrowGlyphGeometry } from "./arrowGeometry";
 import { inkPath, markerOpacity, markerPath, penStyleOptions, polylinePath } from "./ink";
-import { layoutText, measureTextWidthMm, isWinAnsiText, TEXT_PADDING_MM, PT_TO_MM } from "./textLayout";
+import { layoutText, measureTextWidthMm, needsTextRaster, TEXT_PADDING_MM, PT_TO_MM } from "./textLayout";
+import { resolveLineAlign, resolveParagraphDir } from "./bidi";
 import { paperById } from "./data";
 import { paperGeometry } from "./paper";
 import { pageSizeMm } from "./pageUtils";
@@ -594,11 +603,12 @@ export async function renderPdfPage(
   cssWidthPx: number,
   cssHeightPx: number,
   quality: number,
-): Promise<void> {
+): Promise<boolean> {
   const wasConnected = canvas.isConnected;
   const state = documentRenderState(url);
   state.queued += 1;
   let started = false;
+  let paintedResult = false;
   try {
     await renderQueue.run({
       id: canvas,
@@ -616,6 +626,7 @@ export async function renderPdfPage(
         let painted = false;
         try {
           painted = await rasterizePage(url, pageNumber, canvas, cssWidthPx, cssHeightPx, quality, isCancelled, wasConnected);
+          paintedResult = painted;
         } finally {
           state.active -= 1;
           if (painted) state.rendered += 1;
@@ -633,6 +644,7 @@ export async function renderPdfPage(
       scheduleDocCleanup(url);
     }
   }
+  return paintedResult;
 }
 
 async function rasterizePage(
@@ -696,10 +708,15 @@ async function renderDirect(
 ): Promise<boolean> {
   canvas.width = width;
   canvas.height = height;
-  if (!canvas.getContext("2d", { alpha: false })) {
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) {
     zeroCanvas(canvas);
     return false;
   }
+  // An alpha:false canvas resets to opaque black; white avoids a dark flash
+  // while PDF.js paints.
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, width, height);
   let task: { promise: Promise<void>; cancel: () => void } | null = null;
   try {
     task = page.render({ canvas, viewport });
@@ -732,10 +749,14 @@ async function renderIntoScratch(
   return withScratch(async (scratch) => {
     scratch.width = width;
     scratch.height = height;
-    if (!scratch.getContext("2d", { alpha: false })) {
+    const scratchContext = scratch.getContext("2d", { alpha: false });
+    if (!scratchContext) {
       zeroCanvas(scratch);
       return false;
     }
+    // Same black-reset guard as renderDirect; transparent PDF pixels stay white.
+    scratchContext.fillStyle = "#ffffff";
+    scratchContext.fillRect(0, 0, width, height);
     let task: { promise: Promise<void>; cancel: () => void } | null = null;
     try {
       task = page.render({ canvas: scratch, viewport });
@@ -1072,39 +1093,6 @@ const DASH: Record<LineStyleName, (width: number) => number[]> = {
   "dash-dot": (width) => [Math.max(1.4, width * 5), Math.max(0.8, width * 2), Math.max(0.2, width), Math.max(0.8, width * 2)],
 };
 
-function arrowHeadPath(tip: Pt, from: Pt, kind: number, size: number): { path: string; filled: boolean } | null {
-  if (!kind) return null;
-  const angle = Math.atan2(tip[1] - from[1], tip[0] - from[0]);
-  const length = size;
-  const spread = size * 0.42;
-  const wing = (side: 1 | -1): Pt => [
-    tip[0] - Math.cos(angle) * length - Math.cos(angle + (Math.PI / 2) * side) * spread,
-    tip[1] - Math.sin(angle) * length - Math.sin(angle + (Math.PI / 2) * side) * spread,
-  ];
-  const left = wing(1);
-  const right = wing(-1);
-  if (kind === 3) {
-    return { path: `M ${left[0]} ${left[1]} L ${tip[0]} ${tip[1]} L ${right[0]} ${right[1]}`, filled: false };
-  }
-  if (kind === 7) {
-    const back: Pt = [tip[0] - Math.cos(angle) * length, tip[1] - Math.sin(angle) * length];
-    return {
-      path: polylinePath([tip, left, back, right], true),
-      filled: true,
-    };
-  }
-  if (kind === 10) {
-    const radius = size * 0.35;
-    const cx = tip[0] - Math.cos(angle) * radius;
-    const cy = tip[1] - Math.sin(angle) * radius;
-    return {
-      path: `M ${cx - radius} ${cy} A ${radius} ${radius} 0 1 0 ${cx + radius} ${cy} A ${radius} ${radius} 0 1 0 ${cx - radius} ${cy} Z`,
-      filled: true,
-    };
-  }
-  return { path: polylinePath([tip, left, right], true), filled: true };
-}
-
 interface DrawContext {
   pdf: PDFDocument;
   page: PDFPage;
@@ -1338,17 +1326,22 @@ function drawBoxFill(
   const opacity = options.opacity ?? 1;
   const corner = rotatedLowerLeft(box, box.rotation, heightMm);
   const color = options.fillTransparent ? undefined : options.fillColor ? hexToRgb(options.fillColor) : undefined;
-  if (options.rounded && box.rotation === 0) {
+  if (options.rounded) {
     const radius = Math.min(3, box.widthMm / 4, box.heightMm / 4);
     const x = box.xMm;
     const y = box.yMm;
     const w = box.widthMm;
     const h = box.heightMm;
+    const boxCenter: Pt = [x + w / 2, y + h / 2];
+    const pt = (px: number, py: number) => {
+      const rotated = box.rotation ? rotateMm([px, py], boxCenter, box.rotation) : [px, py];
+      return `${rotated[0]} ${rotated[1]}`;
+    };
     const path =
-      `M ${x + radius} ${y} H ${x + w - radius} Q ${x + w} ${y} ${x + w} ${y + radius} ` +
-      `V ${y + h - radius} Q ${x + w} ${y + h} ${x + w - radius} ${y + h} ` +
-      `H ${x + radius} Q ${x} ${y + h} ${x} ${y + h - radius} ` +
-      `V ${y + radius} Q ${x} ${y} ${x + radius} ${y} Z`;
+      `M ${pt(x + radius, y)} L ${pt(x + w - radius, y)} Q ${pt(x + w, y)} ${pt(x + w, y + radius)} ` +
+      `L ${pt(x + w, y + h - radius)} Q ${pt(x + w, y + h)} ${pt(x + w - radius, y + h)} ` +
+      `L ${pt(x + radius, y + h)} Q ${pt(x, y + h)} ${pt(x, y + h - radius)} ` +
+      `L ${pt(x, y + radius)} Q ${pt(x, y)} ${pt(x + radius, y)} Z`;
     page.drawSvgPath(path, {
       x: 0,
       y: heightMm * PT_PER_MM,
@@ -1356,7 +1349,7 @@ function drawBoxFill(
       color,
       opacity: color ? opacity : undefined,
       borderColor: options.borderWidth > 0 ? hexToRgb(options.borderColor) : undefined,
-      borderWidth: options.borderWidth > 0 ? options.borderWidth : undefined,
+      borderWidth: options.borderWidth > 0 ? options.borderWidth * PT_PER_MM : undefined,
       borderOpacity: opacity,
     });
     return;
@@ -1396,6 +1389,7 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
         fillTransparent: false,
         borderColor: annotation.frameColor,
         borderWidth: 0,
+        rounded: true,
         opacity: 0.18 * annotation.opacity,
       },
     );
@@ -1411,8 +1405,8 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
 
   if (!annotation.text) return;
   const layout = layoutText(annotation);
-  if (layout.lines.some((line) => line.text && !isWinAnsiText(line.text))) {
-    // Persian, CJK, Cyrillic and emoji cannot be written with a standard font.
+  if (needsTextRaster(annotation)) {
+    // Non-standard families and non-WinAnsi scripts are embedded as a raster.
     let rasterBytes: Uint8Array | null = null;
     if (context.assets) {
       rasterBytes = context.textRaster ?? null;
@@ -1451,41 +1445,65 @@ async function drawTextBox(context: DrawContext, annotation: TextAnnotation): Pr
   const padding = TEXT_PADDING_MM;
   const fontSizeMm = layout.fontSizePt * PT_TO_MM;
 
-  for (const line of layout.lines) {
-    if (!line.text) continue;
-    const widthMm = measureTextWidthMm(line.text, annotation.fontFamily, annotation.bold, layout.fontSizePt);
-    let xMm = annotation.xMm + padding;
-    if (annotation.align === "center") xMm = annotation.xMm + (annotation.widthMm - widthMm) / 2;
-    if (annotation.align === "right") xMm = annotation.xMm + annotation.widthMm - padding - widthMm;
-    const scriptShiftMm =
-      annotation.script === "sub" ? fontSizeMm * 0.22 : annotation.script === "super" ? -fontSizeMm * 0.3 : 0;
-    const baselineMm =
-      annotation.yMm + padding + line.topMm + fontSizeMm * 0.82 + scriptShiftMm;
-    const start = toPdfPoint(rotateMm([xMm, baselineMm], center, annotation.rotation), heightMm);
-    const size = annotation.script === "normal" ? layout.fontSizePt : layout.fontSizePt * 0.72;
-    page.drawText(line.text, {
-      x: start.x,
-      y: start.y,
-      size,
-      font,
-      color: hexToRgb(annotation.textColor),
-      opacity,
-      rotate: degrees(-annotation.rotation),
-    });
-    const under = (offsetMm: number, thickness: number) => {
-      const yMm = baselineMm + offsetMm;
-      const a = rotateMm([xMm, yMm], center, annotation.rotation);
-      const b = rotateMm([xMm + widthMm, yMm], center, annotation.rotation);
-      page.drawLine({
-        start: toPdfPoint(a, heightMm),
-        end: toPdfPoint(b, heightMm),
-        thickness,
+  // Clip the text to its rotated box so wrapped lines can never paint outside.
+  const corners: Pt[] = [
+    [annotation.xMm, annotation.yMm],
+    [annotation.xMm + annotation.widthMm, annotation.yMm],
+    [annotation.xMm + annotation.widthMm, annotation.yMm + annotation.heightMm],
+    [annotation.xMm, annotation.yMm + annotation.heightMm],
+  ].map((corner) => rotateMm(corner as Pt, center, annotation.rotation));
+  const pdfCorners = corners.map((corner) => toPdfPoint(corner, heightMm));
+  page.pushOperators(pushGraphicsState());
+  page.pushOperators(
+    moveTo(pdfCorners[0].x, pdfCorners[0].y),
+    lineTo(pdfCorners[1].x, pdfCorners[1].y),
+    lineTo(pdfCorners[2].x, pdfCorners[2].y),
+    lineTo(pdfCorners[3].x, pdfCorners[3].y),
+    closePath(),
+    clip(),
+    endPath(),
+  );
+  try {
+    for (const line of layout.lines) {
+      if (!line.text) continue;
+      const size = annotation.script === "normal" ? layout.fontSizePt : layout.fontSizePt * 0.72;
+      const widthMm = font.widthOfTextAtSize(line.text, size) / PT_PER_MM;
+      const paragraphDir = resolveParagraphDir(annotation.dir, line.text);
+      const align = resolveLineAlign(annotation.align, annotation.dir, paragraphDir);
+      let xMm = annotation.xMm + padding;
+      if (align === "center") xMm = annotation.xMm + (annotation.widthMm - widthMm) / 2;
+      if (align === "right") xMm = annotation.xMm + annotation.widthMm - padding - widthMm;
+      const scriptShiftMm =
+        annotation.script === "sub" ? fontSizeMm * 0.22 : annotation.script === "super" ? -fontSizeMm * 0.3 : 0;
+      const baselineMm =
+        annotation.yMm + padding + line.topMm + fontSizeMm * 0.82 + scriptShiftMm;
+      const start = toPdfPoint(rotateMm([xMm, baselineMm], center, annotation.rotation), heightMm);
+      page.drawText(line.text, {
+        x: start.x,
+        y: start.y,
+        size,
+        font,
         color: hexToRgb(annotation.textColor),
         opacity,
+        rotate: degrees(-annotation.rotation),
       });
-    };
-    if (annotation.underline) under(0.55, Math.max(0.35, fontSizeMm * 0.07 * PT_PER_MM));
-    if (annotation.strikeOut) under(-fontSizeMm * 0.28, Math.max(0.3, fontSizeMm * 0.06 * PT_PER_MM));
+      const under = (offsetMm: number, thickness: number) => {
+        const yMm = baselineMm + offsetMm;
+        const a = rotateMm([xMm, yMm], center, annotation.rotation);
+        const b = rotateMm([xMm + widthMm, yMm], center, annotation.rotation);
+        page.drawLine({
+          start: toPdfPoint(a, heightMm),
+          end: toPdfPoint(b, heightMm),
+          thickness,
+          color: hexToRgb(annotation.textColor),
+          opacity,
+        });
+      };
+      if (annotation.underline) under(0.55, Math.max(0.35, fontSizeMm * 0.07 * PT_PER_MM));
+      if (annotation.strikeOut) under(-fontSizeMm * 0.28, Math.max(0.3, fontSizeMm * 0.06 * PT_PER_MM));
+    }
+  } finally {
+    page.pushOperators(popGraphicsState());
   }
 }
 
@@ -1608,7 +1626,7 @@ async function drawShape(
     color: fill ?? undefined,
     opacity: fill ? annotation.opacity : undefined,
   };
-  const drawHead = (head: { path: string; filled: boolean }) => {
+  const drawGlyph = (head: ArrowGlyphGeometry) => {
     page.drawSvgPath(
       head.path,
       head.filled
@@ -1662,15 +1680,11 @@ async function drawShape(
     const b: Pt = [end[0] + nx * offset, end[1] + ny * offset];
     page.drawSvgPath(`M ${start[0]} ${start[1]} L ${a[0]} ${a[1]}`, { ...options, borderWidth: annotation.lineWidthMm * 0.6 });
     page.drawSvgPath(`M ${end[0]} ${end[1]} L ${b[0]} ${b[1]}`, { ...options, borderWidth: annotation.lineWidthMm * 0.6 });
-    page.drawSvgPath(`M ${a[0]} ${a[1]} L ${b[0]} ${b[1]}`, options);
     const size = Math.max(2, annotation.lineWidthMm * 5);
-    for (const [tip, from] of [
-      [a, b],
-      [b, a],
-    ] as [Pt, Pt][]) {
-      const head = arrowHeadPath(tip, from, 5, size);
-      if (head) drawHead(head);
-    }
+    const geometry = arrowGeometry(a, b, 5, 5, size);
+    page.drawSvgPath(`M ${geometry.start[0]} ${geometry.start[1]} L ${geometry.end[0]} ${geometry.end[1]}`, options);
+    if (geometry.tail) drawGlyph(geometry.tail);
+    if (geometry.head) drawGlyph(geometry.head);
     const label = formatDimension(length * annotation.dimensionScale, annotation.dimensionUnit);
     const midpoint: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     const textWidth = label.length * 3.4 * 0.55;
@@ -1686,12 +1700,16 @@ async function drawShape(
   }
 
   const [start, end] = [annotation.start, annotation.end];
-  page.drawSvgPath(`M ${start[0]} ${start[1]} L ${end[0]} ${end[1]}`, options);
   const size = Math.max(2.2, annotation.lineWidthMm * 5);
-  const head = annotation.shapeType === "arrow" ? arrowHeadPath(end, start, annotation.arrowHead || 5, size) : null;
-  if (head) drawHead(head);
-  const tail = annotation.shapeType === "arrow" ? arrowHeadPath(start, end, annotation.arrowTail, size) : null;
-  if (tail) drawHead(tail);
+  const geometry =
+    annotation.shapeType === "arrow"
+      ? arrowGeometry(start, end, annotation.arrowHead ?? 5, annotation.arrowTail, size)
+      : null;
+  const from = geometry ? geometry.start : start;
+  const to = geometry ? geometry.end : end;
+  page.drawSvgPath(`M ${from[0]} ${from[1]} L ${to[0]} ${to[1]}`, options);
+  if (geometry?.tail) drawGlyph(geometry.tail);
+  if (geometry?.head) drawGlyph(geometry.head);
 }
 
 function drawPaperBackground(page: PDFPage, template: PaperTemplate, landscape: boolean, widthMm: number, heightMm: number) {

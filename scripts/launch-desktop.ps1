@@ -61,7 +61,7 @@ if ($browser) {
   Write-Host "Opening PDF Master in an app window..."
   $arguments = @(
     "--app=$url",
-    "--window-size=1440,900",
+    "--start-maximized",
     "--user-data-dir=$profileDir",
     "--no-first-run",
     "--no-default-browser-check"

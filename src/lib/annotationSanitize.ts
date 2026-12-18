@@ -1,5 +1,6 @@
 import type { Annotation, InkPoint, Pt, ShapeType } from "./annotationTypes";
 import { STAMP_URL_PREFIXES } from "./stampUrls";
+import { normalizeTextFont } from "./textFonts";
 import type { LineStyleName } from "./types";
 
 /** Strict CSS hex colours: #rgb, #rgba, #rrggbb or #rrggbbaa. */
@@ -123,13 +124,29 @@ export function sanitizeAnnotation(value: unknown): Annotation | null {
     case "text": {
       if (!hasBoundedBox(value, true)) return null;
       if (typeof value.text !== "string" || value.text.length > 50_000) return null;
-      return {
+      const result: Record<string, unknown> = {
         ...value,
         opacity: clamp01(value.opacity as number),
         textColor: safeHexColor(value.textColor, DEFAULT_INK_COLOR),
         boxFillColor: safeHexColor(value.boxFillColor, DEFAULT_FILL_COLOR),
         frameColor: safeHexColor(value.frameColor, DEFAULT_INK_COLOR),
-      } as unknown as Annotation;
+        fontFamily: normalizeTextFont(typeof value.fontFamily === "string" ? value.fontFamily : undefined),
+        align: value.align === "center" || value.align === "right" ? value.align : "left",
+        script: value.script === "sub" || value.script === "super" ? value.script : "normal",
+        bold: value.bold === true,
+        italic: value.italic === true,
+        underline: value.underline === true,
+        strikeOut: value.strikeOut === true,
+        frameType: value.frameType === 1 || value.frameType === 2 || value.frameType === 3 ? value.frameType : 0,
+        lineWidthMm:
+          isFiniteNumber(value.lineWidthMm) && value.lineWidthMm > 0 && value.lineWidthMm <= 50
+            ? value.lineWidthMm
+            : 0.4,
+        boxFillTransparent: value.boxFillTransparent === true,
+      };
+      if (result.dir !== "auto" && result.dir !== "ltr" && result.dir !== "rtl") delete result.dir;
+      if (typeof result.autoFit !== "boolean") result.autoFit = false;
+      return result as unknown as Annotation;
     }
     case "formula": {
       if (!hasBoundedBox(value, true)) return null;

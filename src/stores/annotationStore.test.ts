@@ -172,6 +172,17 @@ describe("annotation store", () => {
     expect(runs.every((annotation) => annotation.type === "pen")).toBe(true);
   });
 
+  it("removes an annotation on an explicit page in one undo step", () => {
+    const first = setup();
+    useAnnotationStore.getState().addAt(first.id, 0, pen("empty-target", 20));
+    expect(annotations()).toHaveLength(1);
+
+    useAnnotationStore.getState().removeAt(first.id, 0, ["empty-target"]);
+    expect(annotations()).toHaveLength(0);
+    useDocStore.getState().undo();
+    expect(annotations().map((annotation) => annotation.id)).toEqual(["empty-target"]);
+  });
+
   it("records one history entry for a whole erase gesture", () => {
     useAnnotationStore.getState().addMany([pen("ink-1", 10), pen("ink-2", 20)]);
     useAnnotationStore.getState().eraseAt([20, 10], false, 3, true);

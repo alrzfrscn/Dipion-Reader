@@ -1,6 +1,8 @@
 import { PX_PER_MM } from "./paper";
 import type { BBox, TextAnnotation } from "./annotationTypes";
 import { layoutText, TEXT_PADDING_MM } from "./textLayout";
+import { resolveLineAlign, resolveParagraphDir } from "./bidi";
+import { textFontFamily } from "./textFonts";
 import type { PdfPageSource } from "./types";
 
 export interface RasterImage {
@@ -41,49 +43,70 @@ export async function readImageFile(file: File): Promise<RasterImage> {
 }
 
 const PT_TO_MM_RASTER = 25.4 / 72;
-
-function cssFontFamily(name: string): string {
-  if (name === "Courier") return "monospace";
-  if (name === "TimesRoman") return "serif";
-  return "sans-serif";
-}
+const MAX_RASTER_SIDE = 4096;
+const TARGET_TEXT_DPI = 300;
 
 /**
- * Draws a text box with the browser's own font stack. Standard PDF fonts only
- * support WinAnsi, so Persian, CJK, Cyrillic and emoji text is embedded as a
- * transparent PNG instead of aborting the export.
+ * Draws a text box with the browser's own font stack at up to 300 DPI (capped
+ * at 4096 px per side). Standard PDF fonts only support WinAnsi and non-standard
+ * families are not embedded, so those boxes are embedded as transparent PNGs.
  */
 export async function rasterizeTextAnnotation(annotation: TextAnnotation): Promise<RasterImage | null> {
   if (typeof document === "undefined") return null;
+  try {
+    await document.fonts?.ready;
+  } catch {
+    // Font loading API unavailable; proceed with the system stack.
+  }
   const widthMm = Math.max(1, annotation.widthMm);
   const heightMm = Math.max(1, annotation.heightMm);
-  const pxPerMm = Math.max(2, Math.min(8, 2048 / Math.max(widthMm, heightMm)));
-  const width = Math.max(1, Math.ceil(widthMm * pxPerMm));
-  const height = Math.max(1, Math.ceil(heightMm * pxPerMm));
+  const pxPerMm = Math.min(TARGET_TEXT_DPI / 25.4, MAX_RASTER_SIDE / Math.max(widthMm, heightMm));
+  const width = Math.max(1, Math.min(MAX_RASTER_SIDE, Math.ceil(widthMm * pxPerMm)));
+  const height = Math.max(1, Math.min(MAX_RASTER_SIDE, Math.ceil(heightMm * pxPerMm)));
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d");
   if (!context) return null;
   const layout = layoutText(annotation);
-  const fontPx = Math.max(1, layout.fontSizePt * PT_TO_MM_RASTER * pxPerMm);
-  const family = cssFontFamily(annotation.fontFamily);
-  context.font = `${annotation.italic ? "italic " : ""}${annotation.bold ? "600 " : ""}${fontPx}px ${family}`;
+  const padding = TEXT_PADDING_MM * pxPerMm;
+  const fontSizePx = Math.max(1, layout.fontSizePt * PT_TO_MM_RASTER * pxPerMm);
+  const fontPx = annotation.script === "normal" ? fontSizePx : fontSizePx * 0.72;
+  const family = textFontFamily(annotation.fontFamily);
+  const font = `${annotation.italic ? "italic " : ""}${annotation.bold ? "700 " : ""}${fontPx}px ${family}`;
+  const lineHeightPx = layout.lineHeightMm * pxPerMm;
+  const scriptShift =
+    annotation.script === "sub" ? fontPx * 0.22 : annotation.script === "super" ? -fontPx * 0.3 : 0;
+  const thickness = Math.max(1, fontPx * (annotation.underline ? 0.07 : 0.06));
+
+  context.save();
+  context.beginPath();
+  context.rect(padding, padding, Math.max(0, width - padding * 2), Math.max(0, height - padding * 2));
+  context.clip();
+  context.font = font;
   context.fillStyle = annotation.textColor;
   context.textBaseline = "alphabetic";
-  const padding = TEXT_PADDING_MM * pxPerMm;
-  for (const line of layout.lines) {
-    if (!line.text) continue;
-    const lineWidth = context.measureText(line.text).width;
-    const x =
-      annotation.align === "center"
-        ? (width - lineWidth) / 2
-        : annotation.align === "right"
-          ? width - padding - lineWidth
-          : padding;
-    const baseline = (TEXT_PADDING_MM + line.topMm + layout.fontSizePt * PT_TO_MM_RASTER * 0.82) * pxPerMm;
-    context.fillText(line.text, x, baseline);
+  context.textAlign = "left";
+  for (let index = 0; index < layout.lines.length; index += 1) {
+    const text = layout.lines[index].text;
+    if (!text) continue;
+    const paragraphDir = resolveParagraphDir(annotation.dir, text);
+    const align = resolveLineAlign(annotation.align, annotation.dir, paragraphDir);
+    context.direction = paragraphDir;
+    const lineWidth = context.measureText(text).width;
+    let x = padding;
+    if (align === "center") x = (width - lineWidth) / 2;
+    else if (align === "right") x = width - padding - lineWidth;
+    const baseline = padding + index * lineHeightPx + fontSizePx * 0.82 + scriptShift;
+    context.fillText(text, x, baseline);
+    if (annotation.underline) {
+      context.fillRect(x, baseline + Math.max(1, fontPx * 0.1), lineWidth, thickness);
+    }
+    if (annotation.strikeOut) {
+      context.fillRect(x, baseline - fontPx * 0.28, lineWidth, thickness);
+    }
   }
+  context.restore();
   return { dataUrl: canvas.toDataURL("image/png"), width, height };
 }
 
@@ -217,7 +240,7 @@ export interface CaptureRegionOptions {
     cssWidthPx: number,
     cssHeightPx: number,
     quality: number,
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
 }
 
 /**

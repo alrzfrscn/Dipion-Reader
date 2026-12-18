@@ -40,7 +40,6 @@ const MarkdownViewport = lazy(() =>
 const ROW_GAP_PX = 20;
 const DOC_PAD_TOP = 24;
 const DOC_PAD_BOTTOM = 48;
-const VIRTUAL_OVERSCAN = 250;
 
 function buildRows(count: number, twoPage: boolean, cover: boolean): number[][] {
   if (!twoPage) return Array.from({ length: count }, (_, index) => [index]);
@@ -209,7 +208,7 @@ const PageView = memo(function PageView({
       data-page-index={index}
       data-page-number={index + 1}
       className="paper-shadow relative shrink-0 overflow-hidden rounded-[2px]"
-      style={{ width: boxW, height: boxH }}
+      style={{ width: boxW, height: boxH, background: page.pdf ? "#ffffff" : undefined }}
       onPointerDownCapture={(event) => {
         if (inputLocked) return;
         if (event.button === 0 || event.button === 2 || event.button === 5) onActivate(index);
@@ -232,7 +231,7 @@ const PageView = memo(function PageView({
         >
           <div className="relative h-full w-full" style={{ clipPath, overflow: "hidden" }}>
             {page.pdf ? (
-              <div className="relative h-full w-full overflow-hidden" style={{ background: "var(--paper)" }}>
+              <div className="relative h-full w-full overflow-hidden" style={{ background: "#ffffff" }}>
                 <PdfBackground
                   page={page.pdf}
                   widthMm={widthMm}
@@ -485,18 +484,35 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   // Only rows near the viewport keep real DOM nodes; the active page's row is
   // always mounted so jumps, cropping and page export find their target.
   const windowRows = useMemo(() => {
+    const anchor = zoomAnchorRef.current;
+    let effectiveScrollTop = scrollTop;
+    if (anchor) {
+      const scroller = scrollRef.current;
+      const rect = pageRects[anchor.pageIndex];
+      if (scroller && rect) {
+        // The zoom-anchor layout effect has not run yet; project where the
+        // anchored row will land so this frame keeps the right virtual rows.
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        effectiveScrollTop = Math.max(0, rect.top + anchor.v * rect.height - (anchor.targetY - scrollerTop));
+      }
+    }
     const range = visibleRows(
       layout.tops,
       layout.heights,
-      Math.max(0, scrollTop - DOC_PAD_TOP),
+      Math.max(0, effectiveScrollTop - DOC_PAD_TOP),
       scrollerHeight,
-      VIRTUAL_OVERSCAN,
+      Math.max(900, scrollerHeight),
     );
     const rows: number[] = [];
     for (let index = range.start; index <= range.end; index += 1) rows.push(index);
-    if (!rows.includes(activeRowIndex)) rows.push(activeRowIndex);
+    // Adjacent rows stay mounted across a zoom so neighbour PDF canvases never
+    // unmount and repaint from scratch.
+    for (const candidate of [activeRowIndex - 1, activeRowIndex, activeRowIndex + 1]) {
+      if (candidate >= 0 && candidate < layout.tops.length && !rows.includes(candidate)) rows.push(candidate);
+    }
+    rows.sort((a, b) => a - b);
     return rows;
-  }, [layout, scrollTop, scrollerHeight, activeRowIndex]);
+  }, [layout, pageRects, scrollTop, scrollerHeight, activeRowIndex]);
 
   // One-page and two-page panning must never lose the page in the empty workspace.
   const clampViewportPan = (next: PanOffset): PanOffset => {

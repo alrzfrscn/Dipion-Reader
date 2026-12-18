@@ -28,6 +28,13 @@ describe("favourite tools", () => {
     ]);
   });
 
+  it("ships v2 defaults with straight highlight off on all four markers", () => {
+    expect(DEFAULTS_VERSION).toBe(2);
+    const markers = DEFAULT_FAVORITES.filter((item) => item.tool === "marker");
+    expect(markers).toHaveLength(4);
+    for (const marker of markers) expect(marker.props.straightHighlight, marker.id).toBe(false);
+  });
+
   it("replaces an installed list when the shipped defaults change", () => {
     writeStorage("pm.favoriteTools", JSON.stringify([{ id: "fav-old", label: "Old", tool: "pen", props: {} }]));
     writeStorage("pm.favoriteTools.defaults", "0");

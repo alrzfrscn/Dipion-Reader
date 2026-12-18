@@ -4,7 +4,7 @@ import { formulaAssetKey, textAssetKey } from "./exportAssetKeys";
 import { latexToPng } from "./formulaRaster";
 import { rasterizeTextAnnotation } from "./raster";
 import { STAMP_URL_PREFIXES } from "./stampUrls";
-import { isWinAnsiText, layoutText, PT_TO_MM } from "./textLayout";
+import { needsTextRaster, PT_TO_MM } from "./textLayout";
 import type { FormulaAnnotation, TextAnnotation } from "./annotationTypes";
 import type { PdfExportInput } from "./pdfEngine";
 
@@ -67,8 +67,7 @@ export async function prepareExportAssets(input: PdfExportInput): Promise<Export
       } else if (annotation.type === "formula") {
         formulas.set(formulaAssetKey(annotation), annotation);
       } else if (annotation.type === "text" && annotation.text) {
-        const layout = layoutText(annotation);
-        if (layout.lines.some((line) => line.text && !isWinAnsiText(line.text))) {
+        if (needsTextRaster(annotation)) {
           texts.set(textAssetKey(pageIndex, annotationIndex), annotation);
         }
       }
