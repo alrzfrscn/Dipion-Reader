@@ -21,7 +21,7 @@ export const TOOLS: ToolMeta[] = [
   { id: "ellipse", name: "Ellipse", shortcut: "O", needsProperties: true, hint: "Shift for a circle." },
   { id: "polygon", name: "Polygon", shortcut: "G", needsProperties: true, hint: "Click to add points, Enter to close." },
   { id: "dimension", name: "Dimension", shortcut: "D", needsProperties: true, hint: "Calibrated distance and area." },
-  { id: "stamp", name: "Stamp", shortcut: "S", needsProperties: true, hint: "464 factory stamps plus your own." },
+  { id: "stamp", name: "Stamp", shortcut: "S", needsProperties: true, hint: "98 factory stamps plus your own." },
   { id: "eraser", name: "Eraser", shortcut: "E", needsProperties: false, hint: "Whole annotation or split strokes." },
   { id: "measure", name: "Measure", shortcut: "U", needsProperties: false, hint: "Distance, perimeter, area and angle." },
   { id: "formula", name: "Formula", shortcut: "F", needsProperties: true, hint: "LaTeX expressions as ink." },

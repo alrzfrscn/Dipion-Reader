@@ -1,6 +1,6 @@
 # PDF Master
 
-A precision glass studio for PDF, paper and Markdown: vector ink, shapes, text, LaTeX formulas, calibrated measurements, 464 stamps, snapshots, cropping, bookmarks, a Markdown reader and editor with PDF export, and presentation mode — in the browser, as an installed PWA, or as a desktop window.
+A precision glass studio for PDF, paper and Markdown: vector ink, shapes, text, LaTeX formulas, calibrated measurements, 98 stamps, snapshots, cropping, bookmarks, a Markdown reader and editor with PDF export, and presentation mode — in the browser, as an installed PWA, or as a desktop window.
 
 PDF Master is a ground-up rebuild of the behaviour and data model of **PDF Annotator 10.0.0.1011**, replacing its Delphi VCL + PDF-XChange stack with React 19, PDF.js and pdf-lib. The design direction is defined in [`.impeccable.md`](./.impeccable.md).
 
@@ -35,7 +35,7 @@ Requires Node 20+ (developed on Node 26, Windows 11).
 | Rectangle / Ellipse | `R` / `O` | Fill, opacity and dash styles; `Shift` for square/circle. |
 | Polygon | `G` | Click to add points, `Enter` to close. |
 | Dimension | `D` | Distance or area with extension lines, editable scale and unit. |
-| Stamp | `S` | 464 factory stamps plus your own; drag, resize, rotate, flip. |
+| Stamp | `S` | 98 built-in stamps plus your own; drag, resize, rotate, flip. |
 | Eraser | `E` | Whole annotation or split strokes; rapid scribble erases ink underneath. |
 | Measure | `U` | Distance, perimeter, area, angle, with calibration scales and unit conversion. |
 | Formula | `F` | LaTeX via KaTeX, live preview, editable after insertion. |
@@ -87,9 +87,9 @@ PDF Master keeps what was worth keeping — the tool model, presets, stamps, pap
 | PDF engine | PDF-XChange Editor SDK 10.8.4.409 (closed, GDI) | PDF.js 6 (render) + pdf-lib 1.17 (write), both open |
 | Annotation model | Editable sidecar data, saved as transparent images | Vector geometry + images, kept as annotation data and written as vector PDF content |
 | Save quality | Fixed by the chosen DPI (72/150/300/600/1200) | Zoom-independent vectors; images at source resolution |
-| Install footprint | 93.9 MB, 18 files + language modules | 2.24 MB of JavaScript across 10 chunks (630 kB gzip), plus a 1.2 MB PDF worker; 7.1 MB total with fonts and stamp artwork |
+| Install footprint | 93.9 MB, 18 files + language modules | 2.14 MB of JavaScript across 13 chunks (636 kB gzip), plus a 1.3 MB PDF worker; 7.3 MB total with fonts and stamp artwork |
 | Tool presets | 617 presets in an 8.67 MB XML parsed at startup | Same 617 presets and 21 groups, bundled as JSON and split from app code |
-| Stamps | 464 GIF stamps hex-encoded inside the XML | 464 PNG stamps in a lazy catalogue chunk, plus user stamps |
+| Stamps | Stamp artwork hex-encoded as GIFs inside the XML | 98 transparent PNG stamps built from Lucide vector art in a lazy catalogue chunk, plus saved stamps |
 | Paper templates | 129 templates in `PAStyleTemplates.xml` | 129 parametric recipes as JSON, drawn as SVG |
 | Text | Text boxes rasterised on save | Real PDF text with the same layout model on screen and in export |
 | Formulas | LaTeX as ink | KaTeX rendered to PNG at export (same on-screen result) |
@@ -105,7 +105,7 @@ PDF Master keeps what was worth keeping — the tool model, presets, stamps, pap
 
 - Tool families, property semantics (mm, opacity, dash, arrowheads), and the "highlighter never syncs" rule.
 - Default shortcuts (`Ctrl+O/S/P`, tool letters, `Shift` modifiers) and the rebindable keymap.
-- 129 paper recipes, 617 presets, 464 stamps, 21 groups — migrated in Phase 2, not recreated by hand.
+- 129 paper recipes, 617 presets, 21 preset groups - migrated in Phase 2; the 98 studio stamps are original English artwork.
 - Print, presentation, page operations, bookmarks, measurement scales and the launch contract.
 - The visual goal: a professional annotation desk, not a generic web form.
 
@@ -217,7 +217,7 @@ src/
     presets, data, tools, sync, images, raster, formula
     measure, customStamps, prefs, shortcuts, bootArgs
     storage               IndexedDB autosave, v1/v2 workspace backups
-  data/                    617 presets, 464 stamps, 129 paper recipes, 21 groups
+  data/                    617 presets, 98 studio stamps, 129 paper recipes, 21 preset groups
 src-tauri/                 Tauri v2 shell (config, capabilities, icons, Rust entry)
 scripts/                   launch-desktop.ps1, make_icons.py, conversion tooling
 public/                    manifest.webmanifest, icon.svg, stamp assets
@@ -270,7 +270,7 @@ Unit coverage includes annotation geometry, text layout, ink paths, measurement 
 - **Print uses the DOM print pipeline**, so hidden PDF canvas fragments that have not painted print blank; pages are rasterised at a 2× floor to keep them sharp.
 - **Snapshot capture is best-effort** for PDF pages that have not painted yet.
 - **Desktop windows are Chromium** (WebView2 for Tauri, Edge/Chrome for the launcher); Safari/Firefox are untested.
-- **Stamp catalogue is one ~556 kB chunk** (57 kB gzip); the Vite warning limit is raised to 600 kB rather than lazy-loading synchronous stamp lookup everywhere.
+- **Stamp catalogue is one ~28 kB chunk** (3 kB gzip); it loads lazily after first paint.
 - **Older compressed exports may lose annotations on import.** The sidecar byte scan only finds the `PDFMasterAnnotations` key in uncompressed exports; files written before this change can open without their editable annotations.
 
 ---
@@ -284,4 +284,4 @@ Unit coverage includes annotation geometry, text layout, ink paths, measurement 
 
 Phase reports from the build are kept in the local `agent-report/` folder; they are working notes and are not part of the repository. `src/data/migration_manifest.json` records provenance and checksums for the migrated assets and is not imported by the app.
 
-The 464 stamps are the original artwork converted from hex GIF to PNG during the offline migration; PDF Master ships no code from PDF Annotator. The stamp artwork and the bundled `Notes_*.pdf` samples are for private use only — replace them before a public distribution. The 396 stamps listed in `src/data/user_stamps.json` (PNGs in `public/assets/user_stamps/`) are imported from the author's PDF Annotator Tools folder; review their rights and empty that catalogue (the **My stamps** chip disappears on its own) before a public distribution.
+The 98 studio stamps in `src/data/stamps.json` are original English artwork generated by `scripts/generate-stamps.mjs` from Lucide glyphs and rasterised to 4× transparent PNGs under `public/assets/stamps/`. The bundled `Notes_*.pdf` samples are for private use only — replace them before a public distribution. `src/data/user_stamps.json` starts empty; stamps saved locally from snapshots live in browser storage and never touch the factory catalogue.
