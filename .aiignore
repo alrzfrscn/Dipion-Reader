@@ -1,6 +1,4 @@
-agent-report
-.openchamber
-.claude
-.agents
 scripts
+agent-report
+dist
 public
