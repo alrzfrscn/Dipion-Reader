@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "udm@1.0.0",
+  "documentId": "01J00000000000000000000000",
+  "rootId": "01J00000000000000000000001",
+  "title": "نمونه سند حداقلی",
+  "locale": "fa-IR",
+  "direction": "rtl",
+  "nodes": {
+    "01J00000000000000000000001": {
+      "id": "01J00000000000000000000001",
+      "type": "document",
+      "parent": null,
+      "children": ["01J00000000000000000000002"],
+      "fractionalIndex": "a0",
+      "attrs": {
+        "pageSetup": {
+          "width": 595,
+          "height": 842,
+          "margins": { "top": 72, "right": 72, "bottom": 72, "left": 72 }
+        }
+      }
+    },
+    "01J00000000000000000000002": {
+      "id": "01J00000000000000000000002",
+      "type": "paragraph",
+      "parent": "01J00000000000000000000001",
+      "children": [],
+      "fractionalIndex": "a1",
+      "attrs": { "styleId": "Normal", "dir": "rtl" },
+      "text": "سلام دنیا. این یک پاراگراف نمونه است.",
+      "marks": [
+        { "type": "bold", "range": [0, 9] }
+      ]
+    }
+  },
+  "assets": {},
+  "compute": { "nodes": [], "edges": [], "manifest": {} },
+  "provenance": { "entries": {} },
+  "styles": { "Normal": { "fontFamily": "Vazirmatn", "fontSize": 12 } },
+  "settings": { "calendar": "jalali", "numerals": "persian" }
+}

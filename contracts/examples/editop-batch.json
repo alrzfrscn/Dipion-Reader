@@ -1,0 +1,42 @@
+{
+  "version": "editop@1",
+  "batchId": "01J00000000000000000000010",
+  "traceId": "trace-demo-001",
+  "source": {
+    "actorKind": "ai",
+    "actorId": "agent-1",
+    "model": "opencode/iceman-free",
+    "tier": "T2",
+    "requestId": "req-001"
+  },
+  "intent": "درج فرمول و اصلاح متن پاراگراف",
+  "preconditions": {
+    "documentId": "01J00000000000000000000000",
+    "expectedSchemaVersion": "udm@1.0.0"
+  },
+  "ops": [
+    {
+      "op": "replaceText",
+      "opId": "01J00000000000000000000011",
+      "rationale": "اصلاح مقدار شتاب گرانش",
+      "confidence": 0.98,
+      "node": "01J00000000000000000000002",
+      "range": [0, 9],
+      "text": "شتاب گرانش",
+      "as": "trackedChange"
+    },
+    {
+      "op": "setFormula",
+      "opId": "01J00000000000000000000012",
+      "rationale": "درج فرمول XLOOKUP نمونه",
+      "confidence": 0.95,
+      "sheet": "01J00000000000000000000020",
+      "cell": "D10",
+      "formula": "=XLOOKUP(A10,B:B,C:C)",
+      "explain": "جستجوی مقدار A10 در ستون B و بازگرداندن مقدار متناظر از ستون C"
+    }
+  ],
+  "metadata": {
+    "locale": "fa-IR"
+  }
+}

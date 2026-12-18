@@ -1,0 +1,905 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://authoring-core.local/contracts/editop.schema.json",
+  "title": "Authoring Core AI Edit Operations",
+  "description": "Structured, schema-validated document mutations emitted by AI or tools. AI never writes free text directly to the document; it emits EditOp[].",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/editOpBatch"
+    },
+    {
+      "$ref": "#/$defs/editOp"
+    }
+  ],
+  "$defs": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "nodeId": {
+      "$ref": "#/$defs/ulid"
+    },
+    "jsonPointer": {
+      "type": "string",
+      "pattern": "^(/[^/~]*(~[01][^/~]*)*)*$",
+      "description": "RFC 6901 JSON Pointer relative to the target object."
+    },
+    "traceId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "editOpBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ops"
+      ],
+      "properties": {
+        "version": {
+          "const": "editop@1"
+        },
+        "batchId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "traceId": {
+          "$ref": "#/$defs/traceId"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "intent": {
+          "type": "string",
+          "description": "Human-readable intent for audit/preview."
+        },
+        "preconditions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "documentId": {
+              "$ref": "#/$defs/ulid"
+            },
+            "documentHash": {
+              "type": "string"
+            },
+            "expectedSchemaVersion": {
+              "type": "string"
+            }
+          },
+          "default": {}
+        },
+        "ops": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/editOp"
+          }
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "actorKind"
+      ],
+      "properties": {
+        "actorKind": {
+          "type": "string",
+          "enum": [
+            "human",
+            "ai",
+            "system"
+          ]
+        },
+        "actorId": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "tier": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "T0",
+            "T1",
+            "T2",
+            "T3",
+            null
+          ],
+          "default": null
+        },
+        "requestId": {
+          "type": "string"
+        }
+      }
+    },
+    "editOp": {
+      "type": "object",
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "type": "string"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string",
+          "description": "Optional short reason for audit/provenance."
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/opInsertNode"
+        },
+        {
+          "$ref": "#/$defs/opDeleteNode"
+        },
+        {
+          "$ref": "#/$defs/opMoveNode"
+        },
+        {
+          "$ref": "#/$defs/opReplaceText"
+        },
+        {
+          "$ref": "#/$defs/opSetAttr"
+        },
+        {
+          "$ref": "#/$defs/opSetMarks"
+        },
+        {
+          "$ref": "#/$defs/opSetStyle"
+        },
+        {
+          "$ref": "#/$defs/opInsertTableRow"
+        },
+        {
+          "$ref": "#/$defs/opInsertTableColumn"
+        },
+        {
+          "$ref": "#/$defs/opSetCellValue"
+        },
+        {
+          "$ref": "#/$defs/opSetFormula"
+        },
+        {
+          "$ref": "#/$defs/opSetBinding"
+        },
+        {
+          "$ref": "#/$defs/opSetSemantic"
+        },
+        {
+          "$ref": "#/$defs/opAddComment"
+        },
+        {
+          "$ref": "#/$defs/opApplyTrackChange"
+        },
+        {
+          "$ref": "#/$defs/opUndoMarker"
+        }
+      ]
+    },
+    "nodeObject": {
+      "type": "object",
+      "description": "A UDM node object. Kept loose here to avoid circular duplication; authoritative structure is udm.schema.json#/$defs/node.",
+      "required": [
+        "id",
+        "type",
+        "attrs"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "type": {
+          "type": "string"
+        },
+        "attrs": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "opInsertNode": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "insertNode"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "parent": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Child index at insertion time; fractionalIndex may also be supplied in node."
+        },
+        "node": {
+          "$ref": "#/$defs/nodeObject"
+        }
+      },
+      "required": [
+        "op",
+        "parent",
+        "index",
+        "node"
+      ],
+      "additionalProperties": false
+    },
+    "opDeleteNode": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "deleteNode"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": true
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "soft": {
+          "type": "boolean",
+          "default": false,
+          "description": "Soft delete/tombstone for history-aware operations."
+        }
+      },
+      "required": [
+        "op",
+        "node"
+      ],
+      "additionalProperties": false
+    },
+    "opMoveNode": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "moveNode"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "newParent": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fractionalIndex": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "newParent",
+        "index"
+      ],
+      "additionalProperties": false
+    },
+    "opReplaceText": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "replaceText"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "range": {
+          "type": "array",
+          "description": "UTF-16 [start,end) range in node.text.",
+          "prefixItems": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "text": {
+          "type": "string"
+        },
+        "as": {
+          "type": "string",
+          "enum": [
+            "direct",
+            "trackedChange",
+            "suggestion"
+          ],
+          "default": "direct",
+          "description": "How mutation is applied; trackedChange/suggestion preserve review semantics."
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "range",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "opSetAttr": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setAttr"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "path": {
+          "$ref": "#/$defs/jsonPointer",
+          "description": "JSON pointer within node, e.g. /attrs/style or /attrs/level."
+        },
+        "value": {}
+      },
+      "required": [
+        "op",
+        "node",
+        "path",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "opSetMarks": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setMarks"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "marks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "marks"
+      ],
+      "additionalProperties": false
+    },
+    "opSetStyle": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setStyle"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "styleId": {
+          "type": "string"
+        },
+        "overrides": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "styleId"
+      ],
+      "additionalProperties": false
+    },
+    "opInsertTableRow": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "insertTableRow"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "table": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cells": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nodeObject"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "op",
+        "table",
+        "index"
+      ],
+      "additionalProperties": false
+    },
+    "opInsertTableColumn": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "insertTableColumn"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "table": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "defaultCell": {
+          "$ref": "#/$defs/nodeObject"
+        }
+      },
+      "required": [
+        "op",
+        "table",
+        "index"
+      ],
+      "additionalProperties": false
+    },
+    "opSetCellValue": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setCellValue"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "sheet": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "address": {
+          "type": "string",
+          "pattern": "^[A-Z]+[1-9][0-9]*$",
+          "description": "A1 address."
+        },
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "date",
+            "null"
+          ],
+          "default": "string"
+        }
+      },
+      "required": [
+        "op",
+        "sheet",
+        "address",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "opSetFormula": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setFormula"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "sheet": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "cell": {
+          "type": "string",
+          "description": "A1 address or sheet-qualified ref; prefer A1 + sheet field."
+        },
+        "formula": {
+          "type": "string",
+          "pattern": "^=.*"
+        },
+        "explain": {
+          "type": "string",
+          "description": "Optional human explanation for audit/UI."
+        }
+      },
+      "required": [
+        "op",
+        "sheet",
+        "cell",
+        "formula"
+      ],
+      "additionalProperties": false
+    },
+    "opSetBinding": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setBinding"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "binding": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "kind",
+            "source",
+            "targetPath"
+          ]
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "binding"
+      ],
+      "additionalProperties": false
+    },
+    "opSetSemantic": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "setSemantic"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "semantic": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "semantic"
+      ],
+      "additionalProperties": false
+    },
+    "opAddComment": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "addComment"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "node": {
+          "$ref": "#/$defs/nodeId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "anchor": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional anchor (text range, cell, shape id, point)."
+        }
+      },
+      "required": [
+        "op",
+        "node",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "opApplyTrackChange": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "applyTrackChange"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": true
+        },
+        "changeId": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "reject"
+          ]
+        }
+      },
+      "required": [
+        "op",
+        "changeId",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "opUndoMarker": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "undoMarker"
+        },
+        "opId": {
+          "$ref": "#/$defs/ulid"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "requiresConfirmation": {
+          "type": "boolean",
+          "default": false
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "label"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,346 @@
+openapi: 3.1.0
+info:
+  title: Authoring Core Layout Service API
+  version: 0.1.0
+  description: |
+    Layout-as-a-Service for paginated flow documents (Word projection).
+    The service computes deterministic layout maps over UDM content and returns
+    page/line/box geometry. The client renders editable text using returned metrics.
+
+    Design notes:
+    - Stateless per request; reproducible given same inputs and font set.
+    - Supports incremental layout by accepting dirty node hints.
+    - Never mutates UDM semantics; only returns geometry and warnings.
+servers:
+  - url: http://localhost:4010
+    description: Local development
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Health check
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, engine]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  engine: { type: string, description: Layout engine identifier/version }
+                  fontsLoaded: { type: integer, minimum: 0 }
+
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: Layout engine capabilities
+      responses:
+        '200':
+          description: Capabilities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+
+  /v1/layout:
+    post:
+      operationId: layoutDocument
+      summary: Compute layout map for a flow document
+      description: |
+        Returns page geometry and positioned boxes for the provided UDM flow content.
+        For incremental relayout, pass `dirtyNodeIds` and previous `layoutHash`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LayoutRequest'
+      responses:
+        '200':
+          description: Layout computed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LayoutResponse'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Layout failed with diagnostic details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    LayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [documentId, udm, pageSetup]
+      properties:
+        documentId:
+          type: string
+          description: ULID of the document.
+        udm:
+          type: object
+          description: UDM document or flow subtree. Must conform to contracts/udm.schema.json.
+          additionalProperties: true
+        rootNodeId:
+          type: string
+          description: Root flow node to layout; defaults to document root.
+        fonts:
+          type: array
+          description: Available fonts/resources for shaping and metrics.
+          items: { $ref: '#/components/schemas/FontSpec' }
+          default: []
+        pageSetup:
+          $ref: '#/components/schemas/PageSetup'
+        locale:
+          type: string
+          description: BCP-47 locale, e.g. fa-IR.
+          default: fa-IR
+        direction:
+          type: string
+          enum: [auto, ltr, rtl]
+          default: auto
+        options:
+          $ref: '#/components/schemas/LayoutOptions'
+        previousLayoutHash:
+          type: string
+          description: Previous layout hash for incremental layout.
+        dirtyNodeIds:
+          type: array
+          description: Node IDs changed since previous layout; enables incremental relayout.
+          items: { type: string }
+          default: []
+
+    FontSpec:
+      type: object
+      additionalProperties: false
+      required: [family]
+      properties:
+        family: { type: string }
+        source:
+          type: string
+          description: URL/path/asset id for font file.
+        weight: { type: integer, minimum: 1, maximum: 1000, default: 400 }
+        style: { type: string, enum: [normal, italic], default: normal }
+        unicodeRange: { type: string }
+        features:
+          type: object
+          additionalProperties: { type: [boolean, integer, string] }
+          default: {}
+
+    PageSetup:
+      type: object
+      additionalProperties: false
+      required: [width, height, margins]
+      properties:
+        width: { type: number, exclusiveMinimum: 0, description: Page width in points. }
+        height: { type: number, exclusiveMinimum: 0, description: Page height in points. }
+        margins:
+          $ref: '#/components/schemas/Insets'
+        headerHeight: { type: number, minimum: 0, default: 0 }
+        footerHeight: { type: number, minimum: 0, default: 0 }
+        columns: { type: integer, minimum: 1, default: 1 }
+        columnGap: { type: number, minimum: 0, default: 0 }
+        direction: { type: string, enum: [auto, ltr, rtl], default: auto }
+
+    Insets:
+      type: object
+      additionalProperties: false
+      required: [top, right, bottom, left]
+      properties:
+        top: { type: number, minimum: 0 }
+        right: { type: number, minimum: 0 }
+        bottom: { type: number, minimum: 0 }
+        left: { type: number, minimum: 0 }
+
+    LayoutOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum: [full, incremental]
+          default: incremental
+        pagination:
+          type: boolean
+          default: true
+        showTrackChanges:
+          type: boolean
+          default: true
+        showComments:
+          type: boolean
+          default: true
+        lineNumbering:
+          type: boolean
+          default: false
+        hyphenation:
+          type: boolean
+          default: false
+        maxPages:
+          type: integer
+          minimum: 1
+          description: Optional safety cap for previews.
+        timeoutMs:
+          type: integer
+          minimum: 100
+          default: 5000
+
+    LayoutResponse:
+      type: object
+      additionalProperties: false
+      required: [documentId, layoutHash, pages, warnings]
+      properties:
+        documentId: { type: string }
+        layoutHash:
+          type: string
+          description: Deterministic hash of layout inputs + output.
+        engine:
+          type: string
+          description: Engine identifier/version.
+        pages:
+          type: array
+          items: { $ref: '#/components/schemas/PageLayout' }
+        warnings:
+          type: array
+          items: { $ref: '#/components/schemas/LayoutWarning' }
+        stats:
+          $ref: '#/components/schemas/LayoutStats'
+
+    PageLayout:
+      type: object
+      additionalProperties: false
+      required: [index, width, height, boxes]
+      properties:
+        index: { type: integer, minimum: 0 }
+        width: { type: number, exclusiveMinimum: 0 }
+        height: { type: number, exclusiveMinimum: 0 }
+        boxes:
+          type: array
+          items: { $ref: '#/components/schemas/LayoutBox' }
+        headerBoxes:
+          type: array
+          items: { $ref: '#/components/schemas/LayoutBox' }
+          default: []
+        footerBoxes:
+          type: array
+          items: { $ref: '#/components/schemas/LayoutBox' }
+          default: []
+
+    LayoutBox:
+      type: object
+      additionalProperties: false
+      required: [nodeId, kind, rect]
+      properties:
+        nodeId: { type: string }
+        kind:
+          type: string
+          enum: [paragraph, line, run, table, cell, float, image, footnote, header, footer, pageNumber, field]
+        rect: { $ref: '#/components/schemas/Rect' }
+        baseline: { type: number, description: Baseline y coordinate for line/run boxes. }
+        textRange:
+          type: array
+          description: UTF-16 [start,end) range in source node text.
+          prefixItems: [{ type: integer, minimum: 0 }, { type: integer, minimum: 0 }]
+          minItems: 2
+          maxItems: 2
+        lineIndex: { type: integer, minimum: 0 }
+        pageBreak: { type: boolean, default: false }
+        direction: { type: string, enum: [ltr, rtl] }
+        marks:
+          type: array
+          items: { type: string }
+          default: []
+        data:
+          type: object
+          additionalProperties: true
+          default: {}
+
+    Rect:
+      type: object
+      additionalProperties: false
+      required: [x, y, w, h]
+      properties:
+        x: { type: number }
+        y: { type: number }
+        w: { type: number, minimum: 0 }
+        h: { type: number, minimum: 0 }
+
+    LayoutWarning:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Machine-readable warning code, e.g. FONT_FALLBACK, UNSUPPORTED_FIELD, OVERFLOW.
+        message: { type: string }
+        severity: { type: string, enum: [info, warning, error], default: warning }
+        nodeId: { type: string }
+        pageIndex: { type: integer, minimum: 0 }
+        data:
+          type: object
+          additionalProperties: true
+          default: {}
+
+    LayoutStats:
+      type: object
+      additionalProperties: false
+      properties:
+        totalMs: { type: number, minimum: 0 }
+        shapingMs: { type: number, minimum: 0 }
+        paginationMs: { type: number, minimum: 0 }
+        pageCount: { type: integer, minimum: 0 }
+        boxCount: { type: integer, minimum: 0 }
+        incremental: { type: boolean }
+
+    Capabilities:
+      type: object
+      additionalProperties: false
+      required: [engine, features]
+      properties:
+        engine: { type: string }
+        version: { type: string }
+        features:
+          type: object
+          additionalProperties: false
+          properties:
+            pagination: { type: boolean, default: true }
+            incrementalLayout: { type: boolean, default: false }
+            rtlBidi: { type: boolean, default: true }
+            harfBuzzShaping: { type: boolean, default: true }
+            tables: { type: boolean, default: true }
+            footnotes: { type: boolean, default: false }
+            trackChanges: { type: boolean, default: false }
+            fields: { type: boolean, default: false }
+            math: { type: boolean, default: false }
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object, additionalProperties: true }
+            traceId: { type: string }

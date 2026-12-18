@@ -1,0 +1,400 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://authoring-core.local/contracts/udm.schema.json",
+  "title": "Authoring Core Unified Document Model (UDM)",
+  "description": "Canonical document model. One model, four projections (flow, sheet, slides, whiteboard). CRDT-native, provenance-aware, compute-aware.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "documentId", "rootId", "nodes", "assets", "compute", "provenance"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^udm@[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "description": "UDM schema version, e.g. udm@1.0.0"
+    },
+    "documentId": { "$ref": "#/$defs/ulid" },
+    "rootId": { "$ref": "#/$defs/ulid" },
+    "title": { "type": "string" },
+    "locale": {
+      "type": "string",
+      "description": "BCP-47 primary locale, e.g. fa-IR, en-US",
+      "default": "fa-IR"
+    },
+    "direction": {
+      "type": "string",
+      "enum": ["auto", "ltr", "rtl"],
+      "default": "auto"
+    },
+    "nodes": {
+      "type": "object",
+      "description": "Node map keyed by node id. Stable IDs; never reuse.",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/ulid" },
+      "additionalProperties": { "$ref": "#/$defs/node" }
+    },
+    "assets": {
+      "type": "object",
+      "description": "Content-addressed asset metadata keyed by asset id/hash.",
+      "additionalProperties": { "$ref": "#/$defs/asset" },
+      "default": {}
+    },
+    "compute": { "$ref": "#/$defs/computeGraph" },
+    "provenance": { "$ref": "#/$defs/provenanceIndex" },
+    "styles": {
+      "type": "object",
+      "description": "Named styles/resources referenced by nodes.",
+      "additionalProperties": true,
+      "default": {}
+    },
+    "settings": {
+      "type": "object",
+      "description": "Document settings (page setup defaults, calendar mode, numeric mode, etc.).",
+      "additionalProperties": true,
+      "default": {}
+    },
+    "extensions": {
+      "type": "object",
+      "description": "Namespaced extension data. Keys should be reverse-DNS or package names.",
+      "additionalProperties": true,
+      "default": {}
+    }
+  },
+  "$defs": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "ULID identifier"
+    },
+    "nodeId": { "$ref": "#/$defs/ulid" },
+    "fractionalIndex": {
+      "type": "string",
+      "minLength": 1,
+      "description": "CRDT-safe fractional index for ordering."
+    },
+    "blake3Hash": {
+      "type": "string",
+      "pattern": "^blake3:[a-f0-9]{64}$"
+    },
+    "isoDateTime": { "type": "string", "format": "date-time" },
+    "nodeType": {
+      "type": "string",
+      "enum": [
+        "document",
+        "section",
+        "paragraph",
+        "textRun",
+        "table",
+        "tableRow",
+        "tableCell",
+        "image",
+        "hyperlink",
+        "footnote",
+        "commentThread",
+        "comment",
+        "sheet",
+        "cell",
+        "chart",
+        "dataset",
+        "slideDeck",
+        "slide",
+        "frame",
+        "canvas",
+        "shape",
+        "inkStroke",
+        "equation",
+        "codeBlock",
+        "molecule",
+        "circuit",
+        "plot",
+        "diagram",
+        "embed",
+        "unknownForeign"
+      ]
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "attrs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nodeId" },
+        "type": { "$ref": "#/$defs/nodeType" },
+        "parent": {
+          "anyOf": [{ "$ref": "#/$defs/nodeId" }, { "type": "null" }],
+          "default": null
+        },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nodeId" },
+          "default": [],
+          "description": "Ordered child IDs. Ordering is authoritative together with fractionalIndex."
+        },
+        "fractionalIndex": { "$ref": "#/$defs/fractionalIndex" },
+        "attrs": {
+          "type": "object",
+          "description": "Type-specific attributes. Validated by type-specific rules in implementation; unknown attrs allowed for forward compatibility.",
+          "additionalProperties": true,
+          "default": {}
+        },
+        "text": {
+          "type": "string",
+          "description": "Optional plain-text content for text-bearing nodes."
+        },
+        "marks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/mark" },
+          "default": []
+        },
+        "semantic": { "$ref": "#/$defs/semantic" },
+        "bindings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/binding" },
+          "default": [],
+          "description": "Live references to other nodes/compute outputs, e.g. {{ref:nd_x.result}}."
+        },
+        "foreign": { "$ref": "#/$defs/foreignShadow" },
+        "provenanceId": {
+          "anyOf": [{ "$ref": "#/$defs/ulid" }, { "type": "null" }],
+          "default": null
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true,
+          "default": {}
+        }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "e.g. bold, italic, underline, strike, code, link, color, font, rtl, ltr, highlight, commentRef"
+        },
+        "range": {
+          "type": "array",
+          "description": "UTF-16 code unit range [start, end) within node.text; implementation may also store grapheme range.",
+          "prefixItems": [
+            { "type": "integer", "minimum": 0 },
+            { "type": "integer", "minimum": 0 }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "attrs": { "type": "object", "additionalProperties": true, "default": {} }
+      }
+    },
+    "semantic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "quantity": { "$ref": "#/$defs/quantity" },
+        "formula": { "type": "string", "description": "LaTeX/MathML/Excel formula source as applicable." },
+        "language": { "type": "string", "description": "BCP-47 language tag for this node/content." },
+        "tags": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "verification": { "$ref": "#/$defs/verification" }
+      }
+    },
+    "quantity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "unit"],
+      "properties": {
+        "value": { "type": ["number", "string"], "description": "Number or exact decimal/string for high precision." },
+        "unit": { "type": "string", "description": "Unit expression, e.g. m*s^-2, kg/m^3." },
+        "uncertainty": { "type": ["number", "string", "null"], "default": null },
+        "sigFigs": { "type": ["integer", "null"], "minimum": 1, "default": null },
+        "dimension": { "type": ["string", "null"], "description": "Dimensional vector/expression, e.g. L*T^-2.", "default": null },
+        "interval": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["low", "high"],
+          "properties": {
+            "low": { "type": ["number", "string"] },
+            "high": { "type": ["number", "string"] }
+          },
+          "default": null
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "source", "targetPath"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["ref", "formula", "embed", "dataset", "codeOutput"] },
+        "source": {
+          "type": "string",
+          "description": "Reference expression, e.g. {{ref:nd_x.result}} or Sheet1!A1."
+        },
+        "targetPath": {
+          "type": "string",
+          "description": "JSON pointer-like path in node attrs/semantic where resolved value is projected."
+        },
+        "resolveMode": { "type": "string", "enum": ["live", "snapshot"], "default": "live" }
+      }
+    },
+    "foreignShadow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["understood"],
+      "properties": {
+        "format": { "type": "string", "enum": ["docx", "xlsx", "pptx", "odf", "pdf", "latex", "html", "md", "other"] },
+        "ooxmlPath": { "type": "string", "description": "Path inside original package, optionally with fragment locator." },
+        "part": { "type": "string", "description": "Package part path, e.g. word/document.xml." },
+        "rawHash": { "$ref": "#/$defs/blake3Hash" },
+        "understood": {
+          "type": "boolean",
+          "description": "false = must be preserved byte-for-byte on round-trip."
+        },
+        "patchMode": { "type": "string", "enum": ["surgical", "regenerate", "preserve"], "default": "preserve" }
+      }
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "hash", "mime", "sizeBytes"],
+      "properties": {
+        "id": { "type": "string" },
+        "hash": { "$ref": "#/$defs/blake3Hash" },
+        "mime": { "type": "string" },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "width": { "type": ["number", "null"] },
+        "height": { "type": ["number", "null"] },
+        "pageCount": { "type": ["integer", "null"], "minimum": 1 },
+        "meta": { "type": "object", "additionalProperties": true, "default": {} }
+      }
+    },
+    "computeGraph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/computeNode" },
+          "default": []
+        },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/computeEdge" },
+          "default": []
+        },
+        "manifest": { "$ref": "#/$defs/reproManifest" }
+      }
+    },
+    "computeNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "inputs", "outputs"],
+      "properties": {
+        "id": { "$ref": "#/$defs/nodeId" },
+        "kind": { "type": "string", "enum": ["formula", "code", "equation", "query", "simulation", "validation"] },
+        "language": { "type": "string", "description": "e.g. excel-formula, python, sql, sympy, spice." },
+        "sourceRef": { "$ref": "#/$defs/nodeId", "description": "UDM node containing the source." },
+        "inputs": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "outputs": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "state": { "type": "string", "enum": ["clean", "stale", "running", "error", "blocked"], "default": "stale" },
+        "computedAt": { "anyOf": [{ "$ref": "#/$defs/isoDateTime" }, { "type": "null" }], "default": null },
+        "envHash": { "type": ["string", "null"], "default": null },
+        "inputsHash": { "type": ["string", "null"], "default": null },
+        "resultRef": { "type": ["string", "null"], "description": "Pointer/hash to cached result.", "default": null },
+        "error": { "type": ["string", "null"], "default": null }
+      }
+    },
+    "computeEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to"],
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "kind": { "type": "string", "enum": ["data", "reference", "dependency"], "default": "dependency" }
+      }
+    },
+    "reproManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runtime": { "type": "string" },
+        "packages": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {}
+        },
+        "seed": { "type": ["integer", "null"], "default": null },
+        "datasets": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/blake3Hash" },
+          "default": {}
+        },
+        "envHash": { "type": ["string", "null"], "default": null }
+      },
+      "default": {}
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "enum": ["unverified", "verified", "failed", "not_applicable"] },
+        "method": { "type": "string", "description": "e.g. sympy, pint, sandbox, recalc, rdkit, manual." },
+        "details": { "type": "object", "additionalProperties": true, "default": {} },
+        "verifiedAt": { "anyOf": [{ "$ref": "#/$defs/isoDateTime" }, { "type": "null" }], "default": null },
+        "verifier": { "type": ["string", "null"], "description": "Tool/model/version identifier.", "default": null }
+      }
+    },
+    "provenanceIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/ulid" },
+          "additionalProperties": { "$ref": "#/$defs/provenanceEntry" },
+          "default": {}
+        }
+      }
+    },
+    "provenanceEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "timestamp", "actor", "action"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ulid" },
+        "timestamp": { "$ref": "#/$defs/isoDateTime" },
+        "actor": { "$ref": "#/$defs/actor" },
+        "action": { "type": "string", "description": "e.g. create, edit, ai_generate, verify, import, export, sign." },
+        "source": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Source anchors: nodeIds, page/rect, file hash, prompt id, dataset refs."
+        },
+        "reason": { "type": "string" },
+        "inputRefs": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "outputRefs": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "verification": { "$ref": "#/$defs/verification" },
+        "policy": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Policy decision record: tier, cloudAllowed, classification, reason."
+        }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["human", "ai", "system"] },
+        "id": { "type": "string" },
+        "displayName": { "type": "string" },
+        "model": { "type": ["string", "null"], "description": "provider/model for AI actors.", "default": null },
+        "tier": { "type": ["string", "null"], "enum": ["T0", "T1", "T2", "T3", null], "default": null }
+      }
+    }
+  }
+}
