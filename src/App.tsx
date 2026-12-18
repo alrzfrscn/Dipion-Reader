@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
+import { WhiteboardShell } from "./authoring-core/whiteboard/WhiteboardShell";
 import { ContextMenu } from "./components/ContextMenu";
 import { FavoriteToolsBar } from "./components/FavoriteToolsBar";
 import { Inspector } from "./components/Inspector";
@@ -109,6 +110,9 @@ export default function App() {
   const setPage = useDocStore((state) => state.setPage);
   const dirtyCount = useDocStore((state) => state.tabs.filter((tab) => tab.dirty).length);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [view, setView] = useState<"pdf" | "whiteboard">("pdf");
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const ready = useRef(false);
   const saveFailed = useRef(false);
   useDiskAutoSave();
@@ -302,6 +306,7 @@ export default function App() {
   // Ctrl/⌘+wheel is document zoom everywhere, never WebView2 chrome scaling.
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
+      if (viewRef.current === "whiteboard") return;
       if (event.ctrlKey || event.metaKey) event.preventDefault();
     };
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -311,6 +316,7 @@ export default function App() {
   // Images arrive through the clipboard as files, not annotations.
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
+      if (viewRef.current === "whiteboard") return;
       if (isTyping(event.target)) return;
       const items = [...(event.clipboardData?.items ?? [])];
       const item = items.find((entry) => entry.type.startsWith("image/"));
@@ -329,6 +335,7 @@ export default function App() {
   // Capture the keys, stop the default zoom, and let the app's shortcuts run.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (viewRef.current === "whiteboard") return;
       if (!event.ctrlKey && !event.metaKey) return;
       const zoomKey = ["+", "=", "-", "_", "0"].includes(event.key) ||
         ["Equal", "Minus", "NumpadAdd", "NumpadSubtract", "Digit0", "Numpad0"].includes(event.code);
@@ -348,6 +355,7 @@ export default function App() {
         }
         return;
       }
+      if (viewRef.current === "whiteboard") return;
       // An editor or menu that already handled this key must not also trigger a
       // global action. Ctrl/⌘ zoom is exempt: the capture listener above only
       // stops the WebView's own zoom and expects the app to act on it.
@@ -578,7 +586,37 @@ export default function App() {
           })();
         }}
       />
-      {presentation ? (
+      {!presentation && (
+        <div
+          className="flex items-center gap-1.5 border-b px-2 py-1"
+          style={{ borderColor: "var(--border)", background: "var(--panel, #fff)" }}
+          data-testid="app-view-switcher"
+        >
+          <button
+            type="button"
+            className="chip h-7 px-2.5 text-[11px]"
+            aria-pressed={view === "pdf"}
+            style={view === "pdf" ? { background: "var(--accent, #2563eb)", color: "#fff" } : undefined}
+            onClick={() => setView("pdf")}
+          >
+            PDF Master
+          </button>
+          <button
+            type="button"
+            className="chip h-7 px-2.5 text-[11px]"
+            aria-pressed={view === "whiteboard"}
+            style={view === "whiteboard" ? { background: "var(--accent, #2563eb)", color: "#fff" } : undefined}
+            onClick={() => setView("whiteboard")}
+          >
+            Authoring Core / Whiteboard
+          </button>
+        </div>
+      )}
+      {view === "whiteboard" && !presentation ? (
+        <main className="flex min-h-0 flex-1 items-start justify-center overflow-auto p-4">
+          <WhiteboardShell />
+        </main>
+      ) : presentation ? (
         <div className="relative h-full w-full overflow-hidden">
           <PaperViewport />
           <PresentationBar />
