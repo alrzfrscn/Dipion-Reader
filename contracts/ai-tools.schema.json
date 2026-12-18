@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://authoring-core.local/contracts/ai-tools.schema.json",
+  "title": "Authoring Core AI/MCP Tool Payloads",
+  "description": "JSON Schema for MCP/AI tool-call payloads. Tool inputs are validated before execution; AI-emitted mutations must go through document.applyEditOps with a schema-valid EditOp batch.",
+  "type": "object",
+  "$defs": {
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "nodeId": {
+      "$ref": "#/$defs/ulid"
+    },
+    "documentId": {
+      "$ref": "#/$defs/ulid"
+    },
+    "projection": {
+      "type": "string",
+      "enum": ["flow", "sheet", "slides", "whiteboard"],
+      "description": "One of the four UDM projections."
+    },
+    "anchorRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nodeId"],
+      "properties": {
+        "nodeId": { "$ref": "#/$defs/nodeId" },
+        "page": { "type": "integer", "minimum": 0 },
+        "anchor": { "type": "string", "minLength": 1 },
+        "rect": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "w", "h"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "w": { "type": "number", "minimum": 0 },
+            "h": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "documentGetInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId"],
+      "properties": {
+        "documentId": { "$ref": "#/$defs/documentId" },
+        "nodeId": {
+          "$ref": "#/$defs/nodeId",
+          "description": "Optional node to fetch; when omitted returns the document/root view."
+        },
+        "projection": {
+          "$ref": "#/$defs/projection",
+          "description": "Optional projection-specific view."
+        },
+        "includeChildren": {
+          "type": "boolean",
+          "default": false
+        },
+        "maxDepth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32,
+          "default": 1
+        }
+      }
+    },
+    "documentApplyEditOpsInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId", "batch"],
+      "properties": {
+        "documentId": { "$ref": "#/$defs/documentId" },
+        "batch": {
+          "$ref": "https://authoring-core.local/contracts/editop.schema.json#/$defs/editOpBatch",
+          "description": "Schema-validated EditOp batch. Ref by $id to the canonical editop contract."
+        },
+        "dryRun": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, validate and compute diff without applying."
+        },
+        "requireConfirmation": {
+          "type": "boolean",
+          "default": false,
+          "description": "Caller requests explicit human confirmation before apply."
+        }
+      }
+    },
+    "documentSearchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId", "query"],
+      "properties": {
+        "documentId": { "$ref": "#/$defs/documentId" },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "scopeNodeId": {
+          "$ref": "#/$defs/nodeId",
+          "description": "Optional node subtree to search."
+        },
+        "projection": {
+          "$ref": "#/$defs/projection"
+        },
+        "caseSensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 50
+        }
+      }
+    },
+    "computeEvaluateInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId"],
+      "properties": {
+        "documentId": { "$ref": "#/$defs/documentId" },
+        "targets": {
+          "type": "array",
+          "description": "Specific compute targets to evaluate. When omitted, evaluate stale/dirty nodes per DAG.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "ref"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["cell", "node", "formula", "code", "equation"]
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Target reference (e.g. Sheet1!A1, node ULID, binding id)."
+              }
+            }
+          },
+          "default": []
+        },
+        "force": {
+          "type": "boolean",
+          "default": false,
+          "description": "Recompute even if cached output is fresh."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "default": 5000
+        }
+      }
+    },
+    "verifyClaimInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentId", "claim", "kind"],
+      "properties": {
+        "documentId": { "$ref": "#/$defs/documentId" },
+        "claim": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000,
+          "description": "The claim to verify. Must be specific and machine-checkable where possible."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "math",
+            "units",
+            "formula",
+            "code",
+            "chemistry",
+            "citation",
+            "stats",
+            "general"
+          ],
+          "description": "Verifier route. Determines which deterministic/sandbox verifier is used."
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Evidence anchors or inputs used for verification.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["anchor", "cell", "node", "formula", "dataset", "text"]
+              },
+              "anchor": { "$ref": "#/$defs/anchorRef" },
+              "nodeId": { "$ref": "#/$defs/nodeId" },
+              "ref": { "type": "string" },
+              "value": { "type": "string" }
+            }
+          },
+          "default": []
+        },
+        "expected": {
+          "description": "Optional expected value/bound used by the verifier.",
+          "type": ["string", "number", "boolean", "object", "array", "null"]
+        },
+        "tolerance": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Numeric tolerance for numeric/ statistical checks."
+        }
+      }
+    }
+  }
+}

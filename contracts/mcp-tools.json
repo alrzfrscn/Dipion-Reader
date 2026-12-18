@@ -1,0 +1,42 @@
+{
+  "version": "mcp-tools@1",
+  "name": "authoring-core-mcp-tools",
+  "description": "MCP tool declarations for the Authoring Core. AI/tool callers discover and invoke these tools; inputs are validated against ai-tools.schema.json.",
+  "tools": [
+    {
+      "name": "document.get",
+      "description": "Read a document or a specific node/projection from the UDM. Returns canonical model data; never returns shadow OOXML bytes as editable truth.",
+      "inputSchema": {
+        "$ref": "https://authoring-core.local/contracts/ai-tools.schema.json#/$defs/documentGetInput"
+      }
+    },
+    {
+      "name": "document.applyEditOps",
+      "description": "Apply a validated EditOp batch to a document as a single CRDT transaction. The batch MUST validate against editop.schema.json and semantic/dry-run checks before apply. AI never writes free text directly.",
+      "inputSchema": {
+        "$ref": "https://authoring-core.local/contracts/ai-tools.schema.json#/$defs/documentApplyEditOpsInput"
+      }
+    },
+    {
+      "name": "document.search",
+      "description": "Search document content by text/query within a scope. Returns matching node ids/anchors for grounding; results may be used as evidence anchors.",
+      "inputSchema": {
+        "$ref": "https://authoring-core.local/contracts/ai-tools.schema.json#/$defs/documentSearchInput"
+      }
+    },
+    {
+      "name": "compute.evaluate",
+      "description": "Evaluate compute targets (cells/formulas/code bindings) in the document's reactive DAG. Evaluation is deterministic given envHash + seed + input hashes; outputs carry computedAt/envHash/inputsHash.",
+      "inputSchema": {
+        "$ref": "https://authoring-core.local/contracts/ai-tools.schema.json#/$defs/computeEvaluateInput"
+      }
+    },
+    {
+      "name": "verify.claim",
+      "description": "Verify a scientific/document claim using the appropriate verifier (CAS, units, sandbox, recalc, citation anchor). Unverified claims must be labeled unverified, never presented as fact.",
+      "inputSchema": {
+        "$ref": "https://authoring-core.local/contracts/ai-tools.schema.json#/$defs/verifyClaimInput"
+      }
+    }
+  ]
+}
