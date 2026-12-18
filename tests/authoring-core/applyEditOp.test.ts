@@ -88,4 +88,59 @@ describe('applyEditOps', () => {
       applyEditOps(baseDoc(), [{ op: 'replaceText', node: '01J00000000000000000000002', range: [0, 99], text: 'x' }]),
     ).toThrow(/Invalid range/);
   });
+
+  it('setMarks replaces marks and returns inverse', () => {
+    const doc = baseDoc();
+    doc.nodes['01J00000000000000000000002'].marks = [{ type: 'bold' }];
+    const result = applyEditOps(doc, [
+      { op: 'setMarks', node: '01J00000000000000000000002', marks: [{ type: 'italic' }, { type: 'underline' }] },
+    ]);
+    expect(result.doc.nodes['01J00000000000000000000002'].marks).toEqual([{ type: 'italic' }, { type: 'underline' }]);
+    expect(result.inverseOps[0]).toEqual({ op: 'setMarks', node: '01J00000000000000000000002', marks: [{ type: 'bold' }] });
+  });
+
+  it('setStyle sets styleId and merges styleOverrides', () => {
+    const doc = baseDoc();
+    doc.nodes['01J00000000000000000000002'].attrs = { styleId: 'Normal', styleOverrides: { color: 'red', size: 12 } };
+    const result = applyEditOps(doc, [
+      { op: 'setStyle', node: '01J00000000000000000000002', styleId: 'Heading1', overrides: { size: 16, weight: 700 } },
+    ]);
+    const attrs = result.doc.nodes['01J00000000000000000000002'].attrs as any;
+    expect(attrs.styleId).toBe('Heading1');
+    expect(attrs.styleOverrides).toEqual({ color: 'red', size: 16, weight: 700 });
+    expect(result.inverseOps).toEqual([
+      { op: 'setAttr', node: '01J00000000000000000000002', path: '/attrs/styleId', value: 'Normal' },
+      { op: 'setAttr', node: '01J00000000000000000000002', path: '/attrs/styleOverrides', value: { color: 'red', size: 12 } },
+    ]);
+  });
+
+  it('addComment appends to node.attrs.comments', () => {
+    const result = applyEditOps(baseDoc(), [
+      { op: 'addComment', node: '01J00000000000000000000002', text: 'Needs review', threadId: '01J00000000000000000000009' },
+    ]);
+    const comments = (result.doc.nodes['01J00000000000000000000002'].attrs as any).comments;
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toMatchObject({ text: 'Needs review', threadId: '01J00000000000000000000009' });
+    expect(result.inverseOps[0]).toEqual({
+      op: 'setAttr',
+      node: '01J00000000000000000000002',
+      path: '/attrs/comments',
+      value: [],
+    });
+  });
+
+  it('setBinding appends and replaces by kind+targetPath', () => {
+    const doc = baseDoc();
+    doc.nodes['01J00000000000000000000002'].bindings = [
+      { kind: 'formula', source: 'S1!A1', targetPath: '/text' },
+    ];
+    const result = applyEditOps(doc, [
+      { op: 'setBinding', node: '01J00000000000000000000002', binding: { kind: 'formula', source: 'S1!B2', targetPath: '/text' } },
+      { op: 'setBinding', node: '01J00000000000000000000002', binding: { kind: 'data', source: 'db.users', targetPath: '/attrs/name' } },
+    ]);
+    const bindings = result.doc.nodes['01J00000000000000000000002'].bindings as any[];
+    expect(bindings).toHaveLength(2);
+    expect(bindings[0]).toMatchObject({ kind: 'formula', source: 'S1!B2', targetPath: '/text' });
+    expect(bindings[1]).toMatchObject({ kind: 'data', source: 'db.users', targetPath: '/attrs/name' });
+  });
 });

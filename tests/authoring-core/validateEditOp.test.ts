@@ -45,5 +45,40 @@ describe('validateEditOps', () => {
     const res = validateEditOps(baseDoc(), { version: 'editop@1', ops: [{ op: 'freeText', node: '01J00000000000000000000002' } as any] });
     expect(res.ok).toBe(false);
   });
+
+  it('accepts setMarks for existing node', () => {
+    const res = validateEditOps(baseDoc(), { version: 'editop@1', ops: [{ op: 'setMarks', node: '01J00000000000000000000002', marks: [{ type: 'bold' }] }] });
+    expect(res).toEqual({ ok: true });
+  });
+
+  it('rejects setMarks for unknown node', () => {
+    const res = validateEditOps(baseDoc(), { version: 'editop@1', ops: [{ op: 'setMarks', node: '01J00000000000000000000999', marks: [] }] });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.errors.some((e) => e.message.includes('Node not found'))).toBe(true);
+  });
+
+  it('accepts setStyle for existing node', () => {
+    const res = validateEditOps(baseDoc(), { version: 'editop@1', ops: [{ op: 'setStyle', node: '01J00000000000000000000002', styleId: 'Heading1', overrides: { size: 16 } }] });
+    expect(res).toEqual({ ok: true });
+  });
+
+  it('accepts addComment with non-empty text', () => {
+    const res = validateEditOps(baseDoc(), { version: 'editop@1', ops: [{ op: 'addComment', node: '01J00000000000000000000002', text: 'Looks good' }] });
+    expect(res).toEqual({ ok: true });
+  });
+
+  it('rejects addComment with empty text', () => {
+    const res = validateEditOps(baseDoc(), { version: 'editop@1', ops: [{ op: 'addComment', node: '01J00000000000000000000002', text: '   ' }] });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.errors.some((e) => e.message.includes('non-empty text'))).toBe(true);
+  });
+
+  it('accepts setBinding for existing node', () => {
+    const res = validateEditOps(baseDoc(), {
+      version: 'editop@1',
+      ops: [{ op: 'setBinding', node: '01J00000000000000000000002', binding: { kind: 'formula', source: 'S1!A1', targetPath: '/text' } }],
+    });
+    expect(res).toEqual({ ok: true });
+  });
 });
 

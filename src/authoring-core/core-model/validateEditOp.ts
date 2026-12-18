@@ -61,9 +61,16 @@ export function validateEditOps(doc: UdmDocument, input: EditOp[] | EditOpBatch)
       case 'setSemantic':
       case 'setMarks':
       case 'setStyle':
-      case 'setBinding':
+      case 'setBinding': {
+        if (!doc.nodes[op.node as string]) push(errors, index, op, '/node', `Node not found: ${String(op.node)}`);
+        break;
+      }
       case 'addComment': {
         if (!doc.nodes[op.node as string]) push(errors, index, op, '/node', `Node not found: ${String(op.node)}`);
+        const text = op.text;
+        if (typeof text !== 'string' || text.trim().length === 0) {
+          push(errors, index, op, '/text', 'addComment requires non-empty text');
+        }
         break;
       }
       case 'moveNode': {

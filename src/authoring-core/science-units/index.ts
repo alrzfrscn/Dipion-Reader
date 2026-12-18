@@ -93,6 +93,20 @@ export function toBase(q: Quantity): number {
   return q.value * parseUnit(q.unit).factor;
 }
 
+function uncertaintyInUnit(q: Quantity, targetUnit: string): number | null {
+  if (q.uncertainty == null) return null;
+  const qFactor = parseUnit(q.unit).factor;
+  const targetFactor = parseUnit(targetUnit).factor;
+  return (q.uncertainty * qFactor) / targetFactor;
+}
+
+function propagatedAbsoluteUncertainty(a: Quantity, b: Quantity, targetUnit: string): number | null {
+  const ua = uncertaintyInUnit(a, targetUnit);
+  const ub = uncertaintyInUnit(b, targetUnit);
+  if (ua == null || ub == null) return null;
+  return Math.sqrt(ua * ua + ub * ub);
+}
+
 export function add(a: Quantity, b: Quantity): Quantity {
   if (!sameDimension(a.dimension, b.dimension)) {
     throw new Error(`Dimensional mismatch: cannot add ${dimToString(a.dimension)} (${a.unit}) to ${dimToString(b.dimension)} (${b.unit})`);
@@ -100,13 +114,75 @@ export function add(a: Quantity, b: Quantity): Quantity {
   const aBase = toBase(a);
   const bBase = toBase(b);
   const aFactor = parseUnit(a.unit).factor;
-  return { value: (aBase + bBase) / aFactor, unit: a.unit, dimension: a.dimension, uncertainty: null, sigFigs: null };
+  return {
+    value: (aBase + bBase) / aFactor,
+    unit: a.unit,
+    dimension: a.dimension,
+    uncertainty: propagatedAbsoluteUncertainty(a, b, a.unit),
+    sigFigs: null,
+  };
+}
+
+export function subtract(a: Quantity, b: Quantity): Quantity {
+  if (!sameDimension(a.dimension, b.dimension)) {
+    throw new Error(`Dimensional mismatch: cannot subtract ${dimToString(b.dimension)} (${b.unit}) from ${dimToString(a.dimension)} (${a.unit})`);
+  }
+  const aBase = toBase(a);
+  const bBase = toBase(b);
+  const aFactor = parseUnit(a.unit).factor;
+  return {
+    value: (aBase - bBase) / aFactor,
+    unit: a.unit,
+    dimension: a.dimension,
+    uncertainty: propagatedAbsoluteUncertainty(a, b, a.unit),
+    sigFigs: null,
+  };
 }
 
 export function multiply(a: Quantity, b: Quantity): Quantity {
   const dimension = { ...ZERO };
   (Object.keys(ZERO) as (keyof DimensionVector)[]).forEach((k) => { dimension[k] = a.dimension[k] + b.dimension[k]; });
   return { value: a.value * b.value, unit: `${a.unit}*${b.unit}`, dimension, uncertainty: null, sigFigs: null };
+}
+
+export function divide(a: Quantity, b: Quantity): Quantity {
+  const dimension = { ...ZERO };
+  (Object.keys(ZERO) as (keyof DimensionVector)[]).forEach((k) => { dimension[k] = a.dimension[k] - b.dimension[k]; });
+  return { value: a.value / b.value, unit: `${a.unit}/(${b.unit})`, dimension, uncertainty: null, sigFigs: null };
+}
+
+export function sqrt(q: Quantity): Quantity {
+  const dimension = { ...ZERO };
+  (Object.keys(ZERO) as (keyof DimensionVector)[]).forEach((k) => {
+    if (q.dimension[k] % 2 !== 0) {
+      throw new Error(`Cannot sqrt quantity with odd exponent for ${k}: ${q.dimension[k]}`);
+    }
+    dimension[k] = q.dimension[k] / 2;
+  });
+  return {
+    value: Math.sqrt(q.value),
+    unit: `sqrt(${q.unit})`,
+    dimension,
+    uncertainty: null,
+    sigFigs: null,
+  };
+}
+
+export function withUncertainty(value: number, unit: string, uncertainty: number): Quantity {
+  return quantity(value, unit, { uncertainty });
+}
+
+export function parseQuantity(input: string): Quantity {
+  const trimmed = input.trim();
+  const m = trimmed.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(.*)$/);
+  if (!m) throw new Error(`Invalid quantity: ${input}`);
+  const value = Number(m[1]);
+  const unit = (m[2] || '1').trim() || '1';
+  return quantity(value, unit);
+}
+
+export function isDimensionless(q: Quantity): boolean {
+  return sameDimension(q.dimension, ZERO);
 }
 
 export function formatSigFigs(value: number, sigFigs: number): string {
