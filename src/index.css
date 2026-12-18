@@ -3,6 +3,7 @@
 /* ---------- theme tokens ---------- */
 :root,
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: #dfe5ef;
   --glow-1: rgba(124, 170, 255, 0.38);
   --glow-2: rgba(255, 186, 214, 0.28);
@@ -10,7 +11,7 @@
   --fg: #14161b;
   --muted: #6a7280;
   --glass: rgba(255, 255, 255, 0.58);
-  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-strong: rgba(255, 255, 255, 0.88);
   --surface-menu: rgba(255, 255, 255, 0.98);
   --panel: rgba(255, 255, 255, 0.5);
   --border: rgba(17, 24, 39, 0.1);
@@ -32,6 +33,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #090b10;
   --glow-1: rgba(38, 96, 190, 0.35);
   --glow-2: rgba(120, 60, 160, 0.24);
@@ -39,12 +41,12 @@
   --fg: #f2f4f8;
   --muted: #9aa3b2;
   --glass: rgba(26, 30, 38, 0.62);
-  --glass-strong: rgba(34, 39, 49, 0.82);
+  --glass-strong: rgba(24, 28, 36, 0.9);
   --surface-menu: rgba(24, 28, 36, 0.98);
   --panel: rgba(22, 26, 34, 0.55);
   --border: rgba(255, 255, 255, 0.1);
   --edge: rgba(255, 255, 255, 0.12);
-  --track: rgba(255, 255, 255, 0.1);
+  --track: rgba(255, 255, 255, 0.22);
   --hover: rgba(255, 255, 255, 0.08);
   --active: rgba(255, 255, 255, 0.14);
   --accent: #0a84ff;
@@ -61,6 +63,7 @@
 }
 
 :root[data-theme="sepia"] {
+  color-scheme: light;
   --bg: #efe4cf;
   --glow-1: rgba(214, 168, 104, 0.45);
   --glow-2: rgba(186, 120, 92, 0.3);
@@ -68,7 +71,7 @@
   --fg: #3a2f22;
   --muted: #8a775e;
   --glass: rgba(255, 250, 240, 0.6);
-  --glass-strong: rgba(255, 249, 236, 0.82);
+  --glass-strong: rgba(255, 249, 236, 0.9);
   --surface-menu: rgba(255, 250, 240, 0.98);
   --panel: rgba(255, 251, 242, 0.5);
   --border: rgba(74, 56, 32, 0.14);
@@ -152,6 +155,14 @@ textarea {
   box-shadow: var(--shadow), inset 0 1px 0 var(--edge);
   backdrop-filter: blur(34px) saturate(180%);
   -webkit-backdrop-filter: blur(34px) saturate(180%);
+}
+
+/* Precision crosshair: a dark core with a white halo that reads on ink and paper. */
+.cursor-crosshair-precision {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M12 2v8M12 14v8M2 12h8M14 12h8' stroke='%23ffffff' stroke-width='3'/%3E%3Cpath d='M12 2v8M12 14v8M2 12h8M14 12h8' stroke='%2314161b' stroke-width='1.25'/%3E%3C/g%3E%3C/svg%3E")
+      12 12,
+    crosshair;
 }
 
 /* Menus must stay legible over busy pages: near-opaque, blurred, above every rail. */

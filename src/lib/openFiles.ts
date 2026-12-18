@@ -40,14 +40,19 @@ export async function openDocumentFile(file: File, handle?: SaveFileHandle): Pro
 
 /** Opens one file the desktop shell already registered, without a Base64 copy. */
 export async function openNativeFile(file: NativeFileMeta): Promise<void> {
-  if (MARKDOWN_NAME.test(file.name)) {
-    const bytes = await nativeReadFile(file.id);
-    useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), file.name, file.path);
-    // A Markdown tab keeps its text, not the shell handle.
-    void nativeReleaseFile(file.id).catch(() => {});
-    return;
+  const opening = useUIStore.getState().beginOpening(file.name, "Opening file…");
+  try {
+    if (MARKDOWN_NAME.test(file.name)) {
+      const bytes = await nativeReadFile(file.id);
+      useDocStore.getState().openMarkdownText(new TextDecoder().decode(bytes), file.name, file.path);
+      // A Markdown tab keeps its text, not the shell handle.
+      void nativeReleaseFile(file.id).catch(() => {});
+      return;
+    }
+    await useDocStore.getState().openNativePdf(file);
+  } finally {
+    useUIStore.getState().endOpening(opening);
   }
-  await useDocStore.getState().openNativePdf(file);
 }
 
 /**

@@ -4,6 +4,9 @@ import katex from "katex";
 import { marked } from "marked";
 import { PDFDocument } from "pdf-lib";
 import { rasterizeHtml } from "./raster";
+import { isPredominantlyRtl } from "./bidi";
+
+export { isPredominantlyRtl };
 
 /** Inline/block math is parked behind private-use markers while marked parses. */
 const MATH_START = "\uE000";
@@ -54,16 +57,6 @@ export function slugifyHeading(text: string): string {
       .replace(/-+/g, "-")
       .replace(/^-+|-+$/g, "") || "section"
   );
-}
-
-/** True when the prose is mostly Persian/Arabic rather than Latin. */
-export function isPredominantlyRtl(text: string): boolean {
-  const prose = text.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
-  const rtl = (prose.match(/[\u0600-\u06FF]/g) ?? []).length;
-  const latin = (prose.match(/[A-Za-z]/g) ?? []).length;
-  if (rtl !== latin) return rtl > latin;
-  const first = /[A-Za-z\u0600-\u06FF]/.exec(prose)?.[0] ?? "";
-  return /[\u0600-\u06FF]/.test(first);
 }
 
 function uniqueSlug(text: string, used: Map<string, number>): string {

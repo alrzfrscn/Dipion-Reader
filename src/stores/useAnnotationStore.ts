@@ -99,6 +99,8 @@ interface AnnotationState {
   update: (ids: string[], patch: AnnotationPatch, recordHistory?: boolean) => void;
   /** Updates an explicit tab/page; no-ops if it was closed while the editor was open. */
   updateAt: (tabId: string, pageIndex: number, ids: string[], patch: AnnotationPatch, recordHistory?: boolean) => void;
+  /** Removes annotations on an explicit tab/page in one undo step. */
+  removeAt: (tabId: string, pageIndex: number, ids: string[]) => void;
   transform: (fn: (annotation: Annotation) => Annotation) => void;
   mutate: (fn: (annotations: Annotation[]) => Annotation[], history?: boolean) => void;
   remove: (ids: string[]) => void;
@@ -172,6 +174,16 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     const ctx = contextAt(tabId, pageIndex);
     if (!ctx) return;
     updateAnnotations(ctx, ids, patch, recordHistory);
+  },
+  removeAt: (tabId, pageIndex, ids) => {
+    const ctx = contextAt(tabId, pageIndex);
+    if (!ctx) return;
+    const wanted = new Set(ids);
+    const remaining = ctx.page.annotations.filter((annotation) => !wanted.has(annotation.id));
+    if (remaining.length === ctx.page.annotations.length) return;
+    withHistory(ctx);
+    useDocStore.getState().setPages(ctx.tabId, replacePage(ctx, { ...ctx.page, annotations: remaining }));
+    set((state) => ({ selection: state.selection.filter((id) => !wanted.has(id)) }));
   },
 
   transform: (fn) => {
@@ -379,7 +391,7 @@ export const useAnnotationStore = create<AnnotationState>((set, get) => ({
     );
   },
 
-  eraseAt: (point, split, radiusMm = 2.5, recordHistory = true) => {
+  eraseAt: (point, split, radiusMm = 1, recordHistory = true) => {
     const ctx = activeContext();
     if (!ctx) return false;
     let changed = false;

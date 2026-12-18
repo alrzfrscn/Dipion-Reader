@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextMenu } from "./components/ContextMenu";
+import { DocumentLoadingOverlay } from "./components/DocumentLoadingOverlay";
 import { FavoriteToolsBar } from "./components/FavoriteToolsBar";
 import { Inspector } from "./components/Inspector";
 import { NewDocumentModal } from "./components/NewDocumentModal";
@@ -636,6 +637,7 @@ export default function App() {
           <SettingsModal />
         </>
       )}
+      <DocumentLoadingOverlay />
       <ContextMenu />
       {closeConfirmOpen && (
         <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]">

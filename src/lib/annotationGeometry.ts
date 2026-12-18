@@ -1,5 +1,6 @@
-import type { Annotation, BBox, InkPoint, Pt } from "./annotationTypes";
+import type { Annotation, BBox, InkPoint, Pt, TextAnnotation } from "./annotationTypes";
 import { markerNibSize } from "./ink";
+import { computeTextLayout, TEXT_PADDING_MM } from "./textLayout";
 
 const RAD = Math.PI / 180;
 
@@ -340,6 +341,33 @@ export function translateAnnotation<T extends Annotation>(annotation: T, dx: num
 
 type BoxAnnotation = Extract<Annotation, { type: "stamp" | "text" | "formula" }>;
 
+const MIN_TEXT_WIDTH_MM = 12;
+
+/**
+ * Keeps a text box's rotated top-left corner fixed in page space while its
+ * height grows or shrinks (unrotated this simply pins x/y).
+ */
+export function pinTextBoxGrowth(
+  box: Pick<TextAnnotation, "xMm" | "yMm" | "widthMm" | "heightMm" | "rotation">,
+  newHeightMm: number,
+): { xMm: number; yMm: number } {
+  const angle = box.rotation * RAD;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const cx = box.xMm + box.widthMm / 2;
+  const cy = box.yMm + box.heightMm / 2;
+  const halfW = box.widthMm / 2;
+  const halfOld = box.heightMm / 2;
+  const halfNew = newHeightMm / 2;
+  // Original rotated top-left corner.
+  const px = cx + -halfW * cos - -halfOld * sin;
+  const py = cy + -halfW * sin + -halfOld * cos;
+  // New centre that keeps that corner fixed for the new height.
+  const newCx = px + halfW * cos - halfNew * sin;
+  const newCy = py + halfW * sin + halfNew * cos;
+  return { xMm: newCx - halfW, yMm: newCy - halfNew };
+}
+
 /** Scales a box along its own rotated axes, keeping its centre where the page-axis map puts it. */
 function scaleBox<T extends BoxAnnotation>(annotation: T, origin: Pt, scaleX: number, scaleY: number): T {
   const angle = annotation.rotation * RAD;
@@ -349,18 +377,37 @@ function scaleBox<T extends BoxAnnotation>(annotation: T, origin: Pt, scaleX: nu
   // not the page axes the drag was measured in.
   const widthScale = annotation.rotation === 0 ? Math.abs(scaleX) : Math.hypot(scaleX * cos, scaleY * sin);
   const heightScale = annotation.rotation === 0 ? Math.abs(scaleY) : Math.hypot(scaleX * sin, scaleY * cos);
-  const widthMm = Math.max(0.5, annotation.widthMm * widthScale);
-  const heightMm = Math.max(0.5, annotation.heightMm * heightScale);
+  const widthMm =
+    annotation.type === "text"
+      ? Math.max(MIN_TEXT_WIDTH_MM, annotation.widthMm * widthScale)
+      : Math.max(0.5, annotation.widthMm * widthScale);
+  const scaledHeight = Math.max(0.5, annotation.heightMm * heightScale);
   const centerX = origin[0] + (annotation.xMm + annotation.widthMm / 2 - origin[0]) * scaleX;
   const centerY = origin[1] + (annotation.yMm + annotation.heightMm / 2 - origin[1]) * scaleY;
+
+  if (annotation.type === "text") {
+    const text = annotation as unknown as TextAnnotation;
+    const box = { ...text, xMm: centerX - widthMm / 2, yMm: centerY - scaledHeight / 2, widthMm, heightMm: scaledHeight };
+    // Text keeps its point size while resizing; only the box reflows. Auto-fit
+    // keeps the box fixed (the layout shrinks the type), otherwise the box
+    // grows height from its top-left (following rotation) so lines never clip.
+    if (text.autoFit) {
+      return box as unknown as T;
+    }
+    const layout = computeTextLayout({ ...box, autoFit: false });
+    const heightMm = Math.max(scaledHeight, layout.lines.length * layout.lineHeightMm + TEXT_PADDING_MM * 2);
+    const pinned = pinTextBoxGrowth(box, heightMm);
+    return { ...box, ...pinned, heightMm } as unknown as T;
+  }
+
   const scaled = {
     ...annotation,
     xMm: centerX - widthMm / 2,
-    yMm: centerY - heightMm / 2,
+    yMm: centerY - scaledHeight / 2,
     widthMm,
-    heightMm,
+    heightMm: scaledHeight,
   };
-  if (scaled.type === "text" || scaled.type === "formula") {
+  if (scaled.type === "formula") {
     const factor = (widthScale + heightScale) / 2;
     return { ...scaled, fontSizePt: Math.max(4, scaled.fontSizePt * factor) };
   }

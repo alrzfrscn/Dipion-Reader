@@ -2,7 +2,8 @@ import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEn
 import { useMemo, useRef, useState } from "react";
 import { presets } from "../lib/data";
 import { pageSizeMm } from "../lib/pageUtils";
-import { SHAPE_LABEL, TEXT_FONTS, type Annotation, type AnnotationPatch, type AlignMode, type TextAlign } from "../lib/annotationTypes";
+import { SHAPE_LABEL, TEXT_FONTS, type Annotation, type AnnotationPatch, type AlignMode, type TextAlign, type TextDir, type TextScript } from "../lib/annotationTypes";
+import { fitTextBox } from "../lib/textLayout";
 import { resolveStamp, useCustomStampStore } from "../lib/customStamps";
 import {
   MEASURE_MODES,
@@ -25,7 +26,8 @@ import { PresetGallery } from "./PresetGallery";
 import { PropertyControls } from "./PropertyControls";
 import { StampGallery } from "./StampGallery";
 import { TOOL_ICONS } from "./toolIcons";
-import { ColorRow, SectionTitle, Segmented, SliderRow } from "./ui/controls";
+import { ColorRow, SectionTitle, Segmented, SliderRow, ToggleRow } from "./ui/controls";
+import { Select } from "./ui/Select";
 
 const ALIGNMENTS: { mode: AlignMode; label: string; Icon: typeof AlignStartVertical }[] = [
   { mode: "left", label: "Align left", Icon: AlignStartVertical },
@@ -68,13 +70,12 @@ function MeasureInspector({ pageWidthMm }: { pageWidthMm: number }) {
 
       <div className="field">
         <span className="field-label">Scale</span>
-        <select className="text-input" value={activeId} onChange={(event) => setActive(event.target.value)} aria-label="Measurement scale">
-          {scales.map((scale) => (
-            <option key={scale.id} value={scale.id}>
-              {scale.label}
-            </option>
-          ))}
-        </select>
+        <Select
+          value={activeId}
+          options={scales.map((scale) => ({ value: scale.id, label: scale.label }))}
+          onChange={setActive}
+          ariaLabel="Measurement scale"
+        />
       </div>
 
       <div className="field">
@@ -297,20 +298,30 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
       {singleText && (
         <>
           <SectionTitle>Text</SectionTitle>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              className="chip h-7 justify-center"
+              onClick={() => window.dispatchEvent(new CustomEvent("pm:edit-text", { detail: singleText.id }))}
+            >
+              Edit text
+            </button>
+            <button
+              type="button"
+              className="chip h-7 justify-center"
+              onClick={() => patch(fitTextBox(singleText))}
+            >
+              Fit to text
+            </button>
+          </div>
           <div className="field">
             <span className="field-label">Font</span>
-            <select
-              className="text-input"
+            <Select
               value={singleText.fontFamily}
-              aria-label="Text font"
-              onChange={(event) => patch({ fontFamily: event.target.value })}
-            >
-              {TEXT_FONTS.map((font) => (
-                <option key={font} value={font}>
-                  {font}
-                </option>
-              ))}
-            </select>
+              options={TEXT_FONTS.map((font) => ({ value: font, label: font }))}
+              onChange={(fontFamily) => patch({ fontFamily })}
+              ariaLabel="Text font"
+            />
           </div>
           <SliderRow
             label="Size"
@@ -355,6 +366,36 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
             />
           </div>
           <div className="field">
+            <span className="field-label">Direction</span>
+            <Segmented<TextDir>
+              value={singleText.dir ?? "auto"}
+              options={[
+                { value: "auto", label: "Auto" },
+                { value: "ltr", label: "LTR" },
+                { value: "rtl", label: "RTL" },
+              ]}
+              onChange={(value) => patch({ dir: value })}
+            />
+          </div>
+          <div className="field">
+            <span className="field-label">Script</span>
+            <Segmented<TextScript>
+              value={singleText.script}
+              options={[
+                { value: "normal", label: "Normal" },
+                { value: "sub", label: "Sub" },
+                { value: "super", label: "Super" },
+              ]}
+              onChange={(value) => patch({ script: value })}
+            />
+          </div>
+          <ToggleRow
+            label="Auto-fit text"
+            hint="Shrink type to stay inside the box"
+            checked={singleText.autoFit}
+            onChange={(value) => patch({ autoFit: value })}
+          />
+          <div className="field">
             <span className="field-label">Frame</span>
             <Segmented
               value={String(singleText.frameType)}
@@ -367,6 +408,22 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
               onChange={(value) => patch({ frameType: Number(value) as 0 | 1 | 2 | 3 })}
             />
           </div>
+          <ColorRow
+            label="Frame colour"
+            value={singleText.frameColor}
+            onChange={(value) => value && patch({ frameColor: value })}
+          />
+          <SliderRow
+            label="Frame width"
+            value={singleText.lineWidthMm}
+            min={0.2}
+            max={4}
+            step={0.1}
+            unit="mm"
+            onDragStart={beginDrag}
+            onDragEnd={endDrag}
+            onChange={(value) => sliderPatch({ lineWidthMm: value })}
+          />
           <ColorRow
             label="Text box fill"
             value={singleText.boxFillTransparent ? null : singleText.boxFillColor}
@@ -517,7 +574,7 @@ export function Inspector() {
   };
 
   return (
-    <aside className="inspector glass anim-in absolute right-[78px] top-1/2 z-30 flex max-h-[calc(100vh-96px)] w-[320px] -translate-y-1/2 flex-col overflow-hidden rounded-2xl">
+    <aside data-pm-inspector="true" className="inspector glass-strong anim-in absolute right-[78px] top-1/2 z-30 flex max-h-[calc(100vh-96px)] w-[320px] -translate-y-1/2 flex-col overflow-hidden rounded-2xl">
       <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3 py-2.5">
         <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
           <Icon size={18} strokeWidth={1.75} />

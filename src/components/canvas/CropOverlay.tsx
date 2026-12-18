@@ -177,8 +177,8 @@ export function CropOverlay({ widthMm, heightMm, cropBox, rotation = 0, zoom, on
   return (
     <div
       ref={containerRef}
-      className="crop-overlay absolute inset-0 z-30 select-none"
-      style={{ touchAction: "none", cursor: "crosshair" }}
+      className="crop-overlay cursor-crosshair-precision absolute inset-0 z-30 select-none"
+      style={{ touchAction: "none" }}
       onPointerMove={move}
       onPointerUp={end}
       onPointerCancel={end}

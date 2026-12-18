@@ -1,6 +1,7 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
-import { SHAPE_LABEL, type DimensionUnit, type MarkerTip, type TextAlign } from "../lib/annotationTypes";
-import { ARROW_HEADS, SWATCHES } from "../lib/presets";
+import { SHAPE_LABEL, TEXT_FONTS, type DimensionUnit, type MarkerTip, type TextAlign, type TextDir, type TextScript } from "../lib/annotationTypes";
+import { ARROW_HEAD_OPTIONS, ARROW_TAIL_OPTIONS, SWATCHES } from "../lib/presets";
+import { arrowGeometry } from "../lib/arrowGeometry";
 import { inkPath, markerOpacity, markerPath, penStyleOptions } from "../lib/ink";
 import type { InkPoint, PenStyle } from "../lib/annotationTypes";
 import { isShapeTool, SHAPE_TOOLS } from "../lib/tools";
@@ -9,8 +10,7 @@ import { useToolStore } from "../stores/useToolStore";
 import { TOOL_ICONS } from "./toolIcons";
 import { ColorRow, Segmented, ToggleRow } from "./ui/controls";
 import { CustomColorPicker } from "./ui/CustomColorPicker";
-
-const FONTS = ["Arial", "Helvetica", "Times New Roman", "Georgia", "Courier New", "Verdana", "Calibri", "Trebuchet MS"];
+import { Select } from "./ui/Select";
 
 const PEN_PRESETS = [0.25, 0.4, 0.5, 0.7, 1, 1.5, 2, 3, 4, 5];
 const PEN_TICKS = [0.5, 1, 2, 3, 4, 5].map((value) => ({ value, label: String(value) }));
@@ -233,18 +233,13 @@ function ValuePill({
 }) {
   const all = [...new Set([...options, value])].sort((a, b) => a - b);
   return (
-    <select
-      className="h-6 rounded-md border border-[var(--border)] bg-[var(--panel)] px-1 text-[10.5px] font-medium tabular-nums outline-none"
+    <Select<number>
       value={value}
-      aria-label={`Value in ${unit}`}
-      onChange={(event) => onChange(Number(event.target.value))}
-    >
-      {all.map((option) => (
-        <option key={option} value={option}>
-          {Number(option.toFixed(2))} {unit}
-        </option>
-      ))}
-    </select>
+      options={all.map((option) => ({ value: option, label: `${Number(option.toFixed(2))} ${unit}` }))}
+      onChange={onChange}
+      ariaLabel={`Value in ${unit}`}
+      className="h-6 w-auto min-w-[58px] rounded-md px-1.5 text-[10.5px] font-medium tabular-nums"
+    />
   );
 }
 
@@ -399,16 +394,15 @@ function StudioInk({ tool, props, setProps }: { tool: ToolId; props: ToolProps; 
 function TextStudio({ props, setProps }: { props: ToolProps; setProps: (patch: Partial<ToolProps>) => void }) {
   return (
     <div className="flex flex-col gap-3">
-      <label className="field">
+      <div className="field">
         <span className="field-label">Font</span>
-        <select className="text-input" value={props.fontName} onChange={(event) => setProps({ fontName: event.target.value })}>
-          {FONTS.map((font) => (
-            <option key={font} value={font}>
-              {font}
-            </option>
-          ))}
-        </select>
-      </label>
+        <Select
+          value={props.fontName}
+          options={TEXT_FONTS.map((font) => ({ value: font, label: font }))}
+          onChange={(fontName) => setProps({ fontName })}
+          ariaLabel="Text font"
+        />
+      </div>
 
       <TickSlider
         label="Size"
@@ -449,6 +443,39 @@ function TextStudio({ props, setProps }: { props: ToolProps; setProps: (patch: P
         />
       </div>
 
+      <div className="field">
+        <span className="field-label">Direction</span>
+        <Segmented<TextDir>
+          value={props.dir ?? "auto"}
+          options={[
+            { value: "auto", label: "Auto" },
+            { value: "ltr", label: "LTR" },
+            { value: "rtl", label: "RTL" },
+          ]}
+          onChange={(dir) => setProps({ dir })}
+        />
+      </div>
+
+      <div className="field">
+        <span className="field-label">Script</span>
+        <Segmented<TextScript>
+          value={props.script ?? "normal"}
+          options={[
+            { value: "normal", label: "Normal" },
+            { value: "sub", label: "Sub" },
+            { value: "super", label: "Super" },
+          ]}
+          onChange={(script) => setProps({ script })}
+        />
+      </div>
+
+      <ToggleRow
+        label="Auto-fit text"
+        hint="Shrink type to stay inside the box"
+        checked={props.autoFit ?? false}
+        onChange={(autoFit) => setProps({ autoFit })}
+      />
+
       <ColorGrid value={props.color} onChange={(color) => setProps({ color })} />
 
       <details className="rounded-xl border border-[var(--border)] px-2.5 py-2">
@@ -456,6 +483,24 @@ function TextStudio({ props, setProps }: { props: ToolProps; setProps: (patch: P
           Box frame &amp; fill
         </summary>
         <div className="flex flex-col gap-3 pt-2.5">
+          <div className="field">
+            <span className="field-label">Frame style</span>
+            <Segmented
+              value={String(props.frameType ?? 0)}
+              options={[
+                { value: "0", label: "None" },
+                { value: "1", label: "Box" },
+                { value: "2", label: "Round" },
+                { value: "3", label: "Shadow" },
+              ]}
+              onChange={(value) => setProps({ frameType: Number(value) as 0 | 1 | 2 | 3 })}
+            />
+          </div>
+          <ColorRow
+            label="Frame colour"
+            value={props.frameColor ?? props.color}
+            onChange={(value) => value && setProps({ frameColor: value })}
+          />
           <TickSlider
             label="Frame width"
             value={props.thicknessMm}
@@ -492,27 +537,30 @@ function polygonPreviewPoints(sides: number): string {
   }).join(" ");
 }
 
-function arrowTip(x: number, y: number, direction: 1 | -1, code: number, stroke: string) {
-  if (!code) return null;
-  const size = 10;
-  if (code === 3) {
-    return (
-      <path
-        d={`M${x + direction * size} ${y - 6} L${x} ${y} L${x + direction * size} ${y + 6}`}
-        fill="none"
-        stroke={stroke}
-        strokeWidth={PREVIEW_STROKE}
+function ArrowOptionIcon({ code }: { code: number }) {
+  const geometry = arrowGeometry([1, 6], [27, 6], code, 0, 12);
+  return (
+    <svg width="26" height="12" viewBox="0 0 28 12" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <line
+        x1={geometry.start[0]}
+        y1={geometry.start[1]}
+        x2={geometry.end[0]}
+        y2={geometry.end[1]}
+        stroke="currentColor"
+        strokeWidth="1.5"
         strokeLinecap="round"
       />
-    );
-  }
-  return (
-    <path
-      d={`M${x + direction * size} ${y - 6} L${x} ${y} L${x + direction * size} ${y + 6} Z`}
-      fill={code === 7 ? "none" : stroke}
-      stroke={stroke}
-      strokeWidth={PREVIEW_STROKE}
-    />
+      {geometry.head && (
+        <path
+          d={geometry.head.path}
+          fill={geometry.head.filled ? "currentColor" : "none"}
+          stroke="currentColor"
+          strokeWidth="1.3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </svg>
   );
 }
 
@@ -520,6 +568,7 @@ function arrowTip(x: number, y: number, direction: 1 | -1, code: number, stroke:
 function ShapePreview({ tool, props }: { tool: ShapeTool; props: ToolProps }) {
   const stroke = props.color;
   const fill = props.fill ?? "none";
+  const arrow = arrowGeometry([30, 62], [290, 24], props.arrowHead ?? 5, props.arrowTail, 11);
   const common = {
     stroke,
     fill,
@@ -540,9 +589,20 @@ function ShapePreview({ tool, props }: { tool: ShapeTool; props: ToolProps }) {
         {tool === "line" && <line x1="30" y1="62" x2="290" y2="24" {...flat} />}
         {tool === "arrow" && (
           <g {...flat}>
-            <line x1="30" y1="62" x2="290" y2="24" />
-            {arrowTip(30, 62, -1, props.arrowTail, stroke)}
-            {arrowTip(290, 24, 1, props.arrowHead || 5, stroke)}
+            <line x1={arrow.start[0]} y1={arrow.start[1]} x2={arrow.end[0]} y2={arrow.end[1]} />
+            {[arrow.tail, arrow.head].map((glyph, index) =>
+              glyph ? (
+                <path
+                  key={index}
+                  d={glyph.path}
+                  fill={glyph.filled ? stroke : "none"}
+                  stroke={glyph.filled ? "none" : stroke}
+                  strokeWidth={PREVIEW_STROKE}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : null,
+            )}
           </g>
         )}
         {tool === "rectangle" && <rect x="76" y="22" width="168" height="44" rx="3" {...common} />}
@@ -624,26 +684,32 @@ export function PropertyControls({ tool }: { tool: ToolId }) {
 
         {shape === "arrow" && (
           <div className="grid grid-cols-2 gap-2">
-            <label className="field">
+            <div className="field">
               <span className="field-label">Head</span>
-              <select className="text-input" value={props.arrowHead} onChange={(event) => setProps({ arrowHead: Number(event.target.value) })}>
-                {ARROW_HEADS.map((head) => (
-                  <option key={head.value} value={head.value}>
-                    {head.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
+              <Select<number>
+                value={props.arrowHead}
+                options={ARROW_HEAD_OPTIONS.map((head) => ({
+                  value: head.value,
+                  label: head.label,
+                  icon: <ArrowOptionIcon code={head.value} />,
+                }))}
+                onChange={(arrowHead) => setProps({ arrowHead })}
+                ariaLabel="Arrow head"
+              />
+            </div>
+            <div className="field">
               <span className="field-label">Tail</span>
-              <select className="text-input" value={props.arrowTail} onChange={(event) => setProps({ arrowTail: Number(event.target.value) })}>
-                {ARROW_HEADS.map((head) => (
-                  <option key={head.value} value={head.value}>
-                    {head.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <Select<number>
+                value={props.arrowTail}
+                options={ARROW_TAIL_OPTIONS.map((tail) => ({
+                  value: tail.value,
+                  label: tail.label,
+                  icon: <ArrowOptionIcon code={tail.value} />,
+                }))}
+                onChange={(arrowTail) => setProps({ arrowTail })}
+                ariaLabel="Arrow tail"
+              />
+            </div>
           </div>
         )}
 

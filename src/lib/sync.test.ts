@@ -22,6 +22,8 @@ const BASE: ToolProps = {
   smoothing: false,
   penStyle: "pro",
   pressureLevel: 55,
+  dir: "auto",
+  autoFit: false,
 };
 
 const TOOLS: ToolId[] = [

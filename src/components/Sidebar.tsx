@@ -19,6 +19,7 @@ import { useToolStore } from "../stores/useToolStore";
 import { useUIStore } from "../stores/useUIStore";
 import { PaperSheet } from "./canvas/PaperSheet";
 import { Segmented, SectionTitle, Switch } from "./ui/controls";
+import { Select } from "./ui/Select";
 
 const TABS: { id: SidebarTab; label: string; Icon: typeof FileText }[] = [
   { id: "pages", label: "Pages", Icon: FileText },
@@ -171,8 +172,8 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
       }}
     >
       <span
-        className="relative grid place-items-center overflow-hidden rounded-[3px] bg-[var(--paper)]"
-        style={{ width: boxWidth, height: boxHeight, boxShadow: "var(--shadow-soft)" }}
+        className="relative grid place-items-center overflow-hidden rounded-[3px]"
+        style={{ width: boxWidth, height: boxHeight, background: page.pdf ? "#ffffff" : "var(--paper)", boxShadow: "var(--shadow-soft)" }}
       >
         {page.pdf ? (
           crop ? (
@@ -651,6 +652,7 @@ export function Sidebar() {
     if (!sidebarOpen || drawerPinned) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
+      if ((target as Element | null)?.closest?.("[data-pm-select-portal]")) return;
       if (railRef.current?.contains(target) || drawerRef.current?.contains(target) || viewRef.current?.contains(target)) return;
       useUIStore.getState().toggleSidebar();
     };
@@ -662,6 +664,7 @@ export function Sidebar() {
     if (!viewOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
+      if ((target as Element | null)?.closest?.("[data-pm-select-portal]")) return;
       // The button's own onClick toggles the popover. Treating its pointerdown
       // as an outside click closes it first, then the click reopens it.
       if (viewRef.current?.contains(target) || viewButtonRef.current?.contains(target)) return;
@@ -794,16 +797,15 @@ export function Sidebar() {
             )}
           </div>
           <div className="divider my-1.5" />
-          <label className="field">
+          <div className="field">
             <span className="field-label">Grid line</span>
-            <select className="text-input" value={gridStyle} onChange={(event) => setGridStyle(event.target.value as GridStyle)} aria-label="Grid line">
-              {GRID_STYLES.map((style) => (
-                <option key={style.id} value={style.id}>
-                  {style.label}
-                </option>
-              ))}
-            </select>
-          </label>
+            <Select<GridStyle>
+              value={gridStyle}
+              options={GRID_STYLES.map((style) => ({ value: style.id, label: style.label }))}
+              onChange={setGridStyle}
+              ariaLabel="Grid line"
+            />
+          </div>
         </div>
       )}
 

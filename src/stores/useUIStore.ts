@@ -18,6 +18,14 @@ export type ViewMode = "one-page" | "one-continuous" | "two-page" | "two-continu
 
 export type GridStyle = "none" | "squared-5" | "squared-10" | "ruled-8" | "dots-5" | "millimeter";
 
+export interface DocumentOpening {
+  id: number;
+  name: string;
+  stage: string;
+}
+
+let nextOpeningId = 1;
+
 interface UIState {
   theme: ThemeName;
   sidebarOpen: boolean;
@@ -47,6 +55,11 @@ interface UIState {
   searchOpen: boolean;
   /** The Pages drawer shrinks to a narrow thumbnail strip. */
   pagesCompactMode: boolean;
+  /** Ref-counted file openings; the newest entry drives the loading overlay. */
+  openings: DocumentOpening[];
+  beginOpening: (name: string, stage: string) => number;
+  updateOpening: (id: number, stage: string) => void;
+  endOpening: (id: number) => void;
   setViewMode: (mode: ViewMode) => void;
   toggleSeparateCoverPage: () => void;
   togglePagesCompactMode: () => void;
@@ -97,12 +110,27 @@ export const useUIStore = create<UIState>((set) => ({
   saving: false,
   autosaveError: null,
   eraserSplit: false,
-  eraserSizeMm: 5.2,
+  eraserSizeMm: 1,
   viewMode: "one-continuous",
   separateCoverPage: false,
   gridStyle: "none",
   searchOpen: false,
   pagesCompactMode: false,
+  openings: [],
+  beginOpening: (name, stage) => {
+    const id = nextOpeningId++;
+    set((state) => ({ openings: [...state.openings, { id, name, stage }] }));
+    return id;
+  },
+  updateOpening: (id, stage) =>
+    set((state) => ({
+      openings: state.openings.map((opening) => (opening.id === id ? { ...opening, stage } : opening)),
+    })),
+  endOpening: (id) =>
+    set((state) => {
+      const openings = state.openings.filter((opening) => opening.id !== id);
+      return openings.length === state.openings.length ? state : { openings };
+    }),
   setViewMode: (viewMode) => set({ viewMode }),
   toggleSeparateCoverPage: () => set((state) => ({ separateCoverPage: !state.separateCoverPage })),
   togglePagesCompactMode: () => set((state) => ({ pagesCompactMode: !state.pagesCompactMode })),

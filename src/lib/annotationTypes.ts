@@ -86,6 +86,8 @@ export interface StampAnnotation extends AnnotationBase {
 
 export type TextAlign = "left" | "center" | "right";
 export type TextScript = "normal" | "sub" | "super";
+/** "auto" follows the first strong character; ltr/rtl force the paragraph base direction. */
+export type TextDir = "auto" | "ltr" | "rtl";
 
 /** A framed text box; geometry is the unrotated box, rotation pivots on its centre. */
 export interface TextAnnotation extends AnnotationBase {
@@ -95,7 +97,7 @@ export interface TextAnnotation extends AnnotationBase {
   widthMm: number;
   heightMm: number;
   text: string;
-  /** PDF standard family: Helvetica, TimesRoman or Courier. */
+  /** Font registry identity; only Helvetica/TimesRoman/Courier are PDF base-14. */
   fontFamily: string;
   fontSizePt: number;
   textColor: string;
@@ -111,6 +113,8 @@ export interface TextAnnotation extends AnnotationBase {
   frameType: 0 | 1 | 2 | 3;
   frameColor: string;
   lineWidthMm: number;
+  /** Paragraph base direction; absent means auto. */
+  dir?: TextDir;
   /** Shrink the type to stay inside the box instead of overflowing. */
   autoFit: boolean;
   rotation: number;
@@ -187,14 +191,19 @@ export interface AnnotationPatch {
   boxFillTransparent?: boolean;
   frameType?: 0 | 1 | 2 | 3;
   frameColor?: string;
+  dir?: TextDir;
   autoFit?: boolean;
   rotation?: number;
   latex?: string;
+  xMm?: number;
+  yMm?: number;
   widthMm?: number;
   heightMm?: number;
 }
 
-export const TEXT_FONTS = ["Helvetica", "TimesRoman", "Courier"] as const;
+import { TEXT_FONT_IDS } from "./textFonts";
+
+export const TEXT_FONTS: readonly string[] = TEXT_FONT_IDS;
 
 export type AlignMode = "left" | "center" | "right" | "top" | "middle" | "bottom";
 

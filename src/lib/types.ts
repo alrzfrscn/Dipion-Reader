@@ -1,4 +1,4 @@
-import type { Annotation, DimensionUnit, MarkerTip, PenStyle, TextAlign } from "./annotationTypes";
+import type { Annotation, DimensionUnit, MarkerTip, PenStyle, TextAlign, TextDir, TextScript } from "./annotationTypes";
 
 export type ThemeName = "light" | "dark" | "sepia";
 
@@ -150,6 +150,14 @@ export interface ToolProps {
   underline: boolean;
   strikeOut: boolean;
   textAlign: TextAlign;
+  /** Paragraph direction for new text annotations. */
+  dir: TextDir;
+  /** Shrink new text to the box instead of growing the box in the editor. */
+  autoFit: boolean;
+  /** Text box frame style defaults for new annotations. */
+  frameType?: 0 | 1 | 2 | 3;
+  frameColor?: string;
+  script?: TextScript;
   /** Unit printed by the Dimension tool. */
   dimensionUnit: DimensionUnit;
   pressureSensitive: boolean;
