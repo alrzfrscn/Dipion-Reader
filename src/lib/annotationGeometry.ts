@@ -1,5 +1,6 @@
 import type { Annotation, BBox, InkPoint, Pt, TextAnnotation } from "./annotationTypes";
 import { markerNibSize } from "./ink";
+import { formatLength } from "./measure";
 import { computeTextLayout, TEXT_PADDING_MM } from "./textLayout";
 
 const RAD = Math.PI / 180;
@@ -484,11 +485,8 @@ export function flipAnnotation<T extends Annotation>(annotation: T, axis: "h" | 
 }
 
 export function formatDimension(valueMm: number, unit: "mm" | "cm" | "m" | "in" | "ft"): string {
-  if (unit === "cm") return `${(valueMm / 10).toFixed(2)} cm`;
-  if (unit === "m") return `${(valueMm / 1000).toFixed(3)} m`;
-  if (unit === "in") return `${(valueMm / 25.4).toFixed(3)} in`;
-  if (unit === "ft") return `${(valueMm / 304.8).toFixed(3)} ft`;
-  return `${valueMm.toFixed(1)} mm`;
+  // Same formatter as the live measurement readout so committed labels match it.
+  return formatLength(valueMm, 1, unit);
 }
 
 export interface ScratchOutOptions {

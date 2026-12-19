@@ -1,5 +1,17 @@
 import type { Pt } from "../../lib/annotationTypes";
-import { angleAt, distanceStats, formatArea, formatLength, polygonArea, polylineLength } from "../../lib/measure";
+import { PX_PER_MM } from "../../lib/paper";
+import {
+  angleArcPath,
+  angleAt,
+  angleBisectorPoint,
+  distanceStats,
+  formatArea,
+  formatLength,
+  perpendicularLabelPoint,
+  polygonArea,
+  polygonCentroid,
+  polylineLength,
+} from "../../lib/measure";
 import type { MeasureMode, MeasureUnit } from "../../lib/measure";
 
 export interface MeasureState {
@@ -8,7 +20,13 @@ export interface MeasureState {
   finished: boolean;
 }
 
-/** Live numbers for the pill above the page. */export function measureSummary(mode: MeasureMode, state: MeasureState, scale: number, unit: MeasureUnit): string | null {
+/** Live numbers for the viewport readout bar. */
+export function measureSummary(
+  mode: MeasureMode,
+  state: MeasureState,
+  scale: number,
+  unit: MeasureUnit,
+): string | null {
   const points = state.cursor ? [...state.points, state.cursor] : state.points;
   if (mode === "distance") {
     const [a, b] = points;
@@ -22,12 +40,13 @@ export interface MeasureState {
   }
   if (mode === "perimeter") {
     if (points.length < 2) return null;
-    return `${points.length} points · ${formatLength(polylineLength(points), scale, unit)}`;
+    const closed = state.finished && state.points.length >= 3 ? [...points, points[0]] : points;
+    return `${state.points.length} pts · ${formatLength(polylineLength(closed), scale, unit)}`;
   }
   if (mode === "area") {
     const closed = points.length >= 3 ? points : state.points;
     if (closed.length < 3) return null;
-    return `${formatArea(polygonArea(closed), scale, unit)} · perimeter ${formatLength(
+    return `${formatArea(polygonArea(closed), scale, unit)} · P ${formatLength(
       polylineLength([...closed, closed[0]]),
       scale,
       unit,
@@ -38,49 +57,251 @@ export interface MeasureState {
   return `${angleAt(first, vertex, second).toFixed(1)}°`;
 }
 
+const FONT_PX = 11;
+
+function Pill({ at, text, pxMm, strong = false }: { at: Pt; text: string; pxMm: number; strong?: boolean }) {
+  const heightPx = 20;
+  // Generous estimate so Inter tabular figures never clip at any zoom.
+  const widthPx = Math.max(28, text.length * 7 + 18);
+  const width = widthPx * pxMm;
+  const height = heightPx * pxMm;
+  return (
+    <g pointerEvents="none">
+      <rect
+        x={at[0] - width / 2}
+        y={at[1] - height / 2}
+        width={width}
+        height={height}
+        rx={height / 2}
+        fill="rgba(255,255,255,0.92)"
+        stroke="var(--accent)"
+        strokeOpacity={strong ? 0.5 : 0.3}
+        strokeWidth={pxMm}
+      />
+      <text
+        x={at[0]}
+        y={at[1]}
+        textAnchor="middle"
+        dominantBaseline="central"
+        fontSize={FONT_PX * pxMm}
+        fill="var(--accent)"
+        style={{
+          fontFamily: "var(--font-sans, 'Inter Variable', Inter, sans-serif)",
+          fontWeight: strong ? 700 : 600,
+          fontVariantNumeric: "tabular-nums",
+        }}
+      >
+        {text}
+      </text>
+    </g>
+  );
+}
+
 /** Transient measurement preview; nothing here is persisted until Commit. */
-export function MeasureOverlay({ mode, state }: { mode: MeasureMode; state: MeasureState }) {
+export function MeasureOverlay({
+  mode,
+  state,
+  scale,
+  unit,
+  zoom,
+}: {
+  mode: MeasureMode;
+  state: MeasureState;
+  scale: number;
+  unit: MeasureUnit;
+  zoom: number;
+}) {
+  const pxMm = 1 / (PX_PER_MM * Math.max(0.1, zoom));
+  const strokeW = 1.5 * pxMm;
+  const arcW = 1.25 * pxMm;
+  const dash = `${4 * pxMm} ${3 * pxMm}`;
+  const accent = "var(--accent)";
+  const paper = "var(--paper)";
   const points = state.cursor ? [...state.points, state.cursor] : state.points;
   const solid = state.finished;
-  const stroke = "var(--accent)";
+  const closeToStart =
+    (mode === "perimeter" || mode === "area") &&
+    !state.finished &&
+    state.cursor !== null &&
+    state.points.length >= 3 &&
+    Math.hypot(state.cursor[0] - state.points[0][0], state.cursor[1] - state.points[0][1]) <= 14 * pxMm;
+
+  const ring = (point: Pt, index: number, emphasized = false) => (
+    <circle
+      key={index}
+      cx={point[0]}
+      cy={point[1]}
+      r={(emphasized ? 4.5 : 3.5) * pxMm}
+      fill={paper}
+      stroke={accent}
+      strokeWidth={strokeW}
+    />
+  );
+
+  const segmentPills = (segments: [Pt, Pt][], minPx: number, offsetPx: number) =>
+    segments.map(([a, b], index) => {
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (length / pxMm < minPx) return null;
+      return (
+        <Pill
+          key={`segment-${index}`}
+          at={perpendicularLabelPoint(a, b, offsetPx * pxMm)}
+          text={formatLength(length, scale, unit)}
+          pxMm={pxMm}
+        />
+      );
+    });
 
   if (mode === "distance") {
     const [a, b] = points;
+    const screenLength = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / pxMm : 0;
+    const showPill = a && b && screenLength >= 24;
+    const labelAt = showPill ? perpendicularLabelPoint(a, b, 15 * pxMm) : null;
     return (
-      <g fill="none" stroke={stroke} strokeWidth={0.45}>
-        {a && b && <line x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} strokeDasharray={solid ? undefined : "1.6 1"} />}
-        {points.map((point, index) => (
-          <circle key={index} cx={point[0]} cy={point[1]} r={0.9} fill="var(--paper)" />
-        ))}
+      <g data-measure-overlay className="measure-overlay" pointerEvents="none">
+        {a && b && (
+          <line
+            x1={a[0]}
+            y1={a[1]}
+            x2={b[0]}
+            y2={b[1]}
+            stroke={accent}
+            strokeWidth={strokeW}
+            strokeLinecap="round"
+            strokeDasharray={solid ? undefined : dash}
+          />
+        )}
+        {points.map((point, index) => ring(point, index))}
+        {labelAt && <Pill at={labelAt} text={formatLength(distanceStats(a, b).distance, scale, unit)} pxMm={pxMm} />}
       </g>
     );
   }
 
   if (mode === "perimeter") {
+    const closed = solid && state.points.length >= 3;
+    const outline = closed ? [...state.points, state.points[0]] : state.points;
+    const cursor = state.cursor;
+    const last = state.points[state.points.length - 1];
+    const segments: [Pt, Pt][] = [];
+    for (let index = 1; index < points.length; index += 1) {
+      segments.push([points[index - 1], points[index]]);
+    }
+    if (closed) segments.push([state.points[state.points.length - 1], state.points[0]]);
+    const total = closed ? polylineLength([...state.points, state.points[0]]) : polylineLength(points);
+    let totalAt: Pt | null = null;
+    if (points.length >= 2) {
+      const a = points[points.length - 2];
+      const b = points[points.length - 1];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const length = Math.hypot(dx, dy) || 1;
+      let nx = -dy / length;
+      let ny = dx / length;
+      if (ny > 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      // Anchor near the last point so the total never hides the last segment pill.
+      totalAt = [b[0] + nx * 26 * pxMm, b[1] + ny * 26 * pxMm];
+    }
     return (
-      <g fill="none" stroke={stroke} strokeWidth={0.45}>
-        <polyline points={points.map((point) => point.join(",")).join(" ")} strokeDasharray={solid ? undefined : "1.6 1"} />
-        {points.map((point, index) => (
-          <circle key={index} cx={point[0]} cy={point[1]} r={index === 0 ? 1 : 0.8} fill="var(--paper)" />
-        ))}
+      <g data-measure-overlay className="measure-overlay" pointerEvents="none">
+        {outline.length >= 2 && (
+          <polyline
+            points={outline.map((point) => point.join(",")).join(" ")}
+            fill="none"
+            stroke={accent}
+            strokeWidth={strokeW}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {cursor && last && !solid && (
+          <line
+            x1={last[0]}
+            y1={last[1]}
+            x2={cursor[0]}
+            y2={cursor[1]}
+            stroke={accent}
+            strokeWidth={strokeW}
+            strokeLinecap="round"
+            strokeDasharray={dash}
+          />
+        )}
+        {segmentPills(segments, 52, 10)}
+        {state.points.map((point, index) => {
+          const close = closeToStart && index === 0;
+          return (
+            <g key={index}>
+              {close && (
+                <circle
+                  cx={point[0]}
+                  cy={point[1]}
+                  r={8 * pxMm}
+                  fill="none"
+                  stroke={accent}
+                  strokeOpacity={0.35}
+                  strokeWidth={strokeW}
+                />
+              )}
+              {ring(point, index, index === 0)}
+            </g>
+          );
+        })}
+        {totalAt && <Pill at={totalAt} text={`P ${formatLength(total, scale, unit)}`} pxMm={pxMm} strong />}
       </g>
     );
   }
 
   if (mode === "area") {
     const closed = points.length >= 3 ? points : state.points;
+    const polygon = closed.length >= 3 ? closed : [];
+    const segments: [Pt, Pt][] = [];
+    if (polygon.length >= 3) {
+      for (let index = 0; index < polygon.length; index += 1) {
+        segments.push([polygon[index], polygon[(index + 1) % polygon.length]]);
+      }
+    }
     return (
-      <g fill="none" stroke={stroke} strokeWidth={0.45}>
-        {closed.length >= 2 && (
+      <g data-measure-overlay className="measure-overlay" pointerEvents="none">
+        {polygon.length >= 3 && (
           <polygon
-            points={closed.map((point) => point.join(",")).join(" ")}
+            points={polygon.map((point) => point.join(",")).join(" ")}
             fill="var(--accent-soft)"
-            strokeDasharray={solid ? undefined : "1.6 1"}
+            stroke={accent}
+            strokeWidth={strokeW}
+            strokeLinejoin="round"
+            strokeDasharray={solid ? undefined : dash}
           />
         )}
-        {state.points.map((point, index) => (
-          <circle key={index} cx={point[0]} cy={point[1]} r={index === 0 ? 1 : 0.8} fill="var(--paper)" />
-        ))}
+        {polygon.length >= 3 && segmentPills(segments, 60, 10)}
+        {state.points.map((point, index) => {
+          const close = closeToStart && index === 0;
+          return (
+            <g key={index}>
+              {close && (
+                <circle
+                  cx={point[0]}
+                  cy={point[1]}
+                  r={8 * pxMm}
+                  fill="none"
+                  stroke={accent}
+                  strokeOpacity={0.35}
+                  strokeWidth={strokeW}
+                />
+              )}
+              {ring(point, index, index === 0)}
+            </g>
+          );
+        })}
+        {polygon.length >= 3 && (
+          <Pill
+            at={polygonCentroid(polygon)}
+            text={formatArea(polygonArea(polygon), scale, unit)}
+            pxMm={pxMm}
+            strong
+          />
+        )}
       </g>
     );
   }
@@ -88,26 +309,42 @@ export function MeasureOverlay({ mode, state }: { mode: MeasureMode; state: Meas
   const vertex = state.points[0];
   const first = state.points[1];
   const second = state.points[2] ?? state.cursor;
-  const radius = 10;
-  let arc = "";
-  if (vertex && first && second) {
-    const a1 = Math.atan2(first[1] - vertex[1], first[0] - vertex[0]);
-    const a2 = Math.atan2(second[1] - vertex[1], second[0] - vertex[0]);
-    const p1: Pt = [vertex[0] + Math.cos(a1) * radius, vertex[1] + Math.sin(a1) * radius];
-    const p2: Pt = [vertex[0] + Math.cos(a2) * radius, vertex[1] + Math.sin(a2) * radius];
-    const sweep = ((a2 - a1 + Math.PI * 2) % (Math.PI * 2)) > Math.PI ? 0 : 1;
-    arc = `M ${p1[0]} ${p1[1]} A ${radius} ${radius} 0 0 ${sweep} ${p2[0]} ${p2[1]}`;
-  }
+  const showArms = Boolean(vertex && first && second);
+  const firstArm = vertex && first ? Math.hypot(first[0] - vertex[0], first[1] - vertex[1]) : 0;
+  const secondArm = vertex && second ? Math.hypot(second[0] - vertex[0], second[1] - vertex[1]) : 0;
+  const shorterArm = Math.min(firstArm, secondArm);
+  const arcRadius = Math.min(34 * pxMm, shorterArm * 0.45);
+  const arc = showArms && arcRadius > 0 ? angleArcPath(first, vertex, second, arcRadius) : "";
+  const degrees = showArms ? angleAt(first, vertex, second) : 0;
+  const labelAt = showArms ? angleBisectorPoint(first, vertex, second, arcRadius + 14 * pxMm) : null;
   return (
-    <g fill="none" stroke={stroke} strokeWidth={0.45}>
-      {vertex && first && <line x1={vertex[0]} y1={vertex[1]} x2={first[0]} y2={first[1]} />}
-      {vertex && second && (
-        <line x1={vertex[0]} y1={vertex[1]} x2={second[0]} y2={second[1]} strokeDasharray={solid ? undefined : "1.6 1"} />
+    <g data-measure-overlay className="measure-overlay" pointerEvents="none">
+      {vertex && first && (
+        <line
+          x1={vertex[0]}
+          y1={vertex[1]}
+          x2={first[0]}
+          y2={first[1]}
+          stroke={accent}
+          strokeWidth={strokeW}
+          strokeLinecap="round"
+        />
       )}
-      {arc && <path d={arc} strokeWidth={0.35} />}
-      {state.points.map((point, index) => (
-        <circle key={index} cx={point[0]} cy={point[1]} r={index === 0 ? 1.1 : 0.8} fill="var(--paper)" />
-      ))}
+      {vertex && second && (
+        <line
+          x1={vertex[0]}
+          y1={vertex[1]}
+          x2={second[0]}
+          y2={second[1]}
+          stroke={accent}
+          strokeWidth={strokeW}
+          strokeLinecap="round"
+          strokeDasharray={solid ? undefined : dash}
+        />
+      )}
+      {arc && <path d={arc} fill="none" stroke={accent} strokeWidth={arcW} strokeLinecap="round" />}
+      {state.points.map((point, index) => ring(point, index, index === 0))}
+      {labelAt && <Pill at={labelAt} text={`${degrees.toFixed(1)}°`} pxMm={pxMm} />}
     </g>
   );
 }

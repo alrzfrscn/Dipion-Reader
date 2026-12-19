@@ -45,7 +45,6 @@ import type { AnnotationPatch } from "../../lib/annotationTypes";
 import {
   annotationBounds,
   detectScratchOut,
-  formatDimension,
   hitTest,
   pinTextBoxGrowth,
   pointInPolygon,
@@ -59,7 +58,7 @@ import {
   type HandleId,
   type ResizeHandle,
 } from "../../lib/annotationGeometry";
-import { angleAt, PRESET_SCALES, useScaleStore } from "../../lib/measure";
+import { buildMeasureAnnotations, formatLength, PRESET_SCALES, useScaleStore } from "../../lib/measure";
 import { arrowGeometry, type ArrowGlyphGeometry } from "../../lib/arrowGeometry";
 import {
   createInkPointFilter,
@@ -329,7 +328,7 @@ function DimensionView({ shape }: { shape: ShapeAnnotation }) {
   const offset = Math.max(1.6, shape.lineWidthMm * 4.5);
   const a: Pt = [start[0] + nx * offset, start[1] + ny * offset];
   const b: Pt = [end[0] + nx * offset, end[1] + ny * offset];
-  const label = formatDimension(length * shape.dimensionScale, shape.dimensionUnit);
+  const label = formatLength(length, shape.dimensionScale, shape.dimensionUnit);
   const mid: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const stroke = shape.strokeColor;
   const dash = DASH[shape.lineStyle];
@@ -478,6 +477,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   const draftInk = useRef<{ points: InkPoint[]; tool: "pen" | "marker" } | null>(null);
   const inkFrame = useRef(0);
   const [measure, setMeasure] = useState<MeasureState>({ points: [], cursor: null, finished: false });
+  const [measureOwner] = useState(() => makeId("measure"));
   const [textEdit, setTextEdit] = useState<TextEditState | null>(null);
   const [formulaEdit, setFormulaEdit] = useState<FormulaEditState | null>(null);
   const formulaEditRef = useRef<FormulaEditState | null>(null);
@@ -677,7 +677,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   useEffect(() => {
     setMeasure({ points: [], cursor: null, finished: false });
-  }, [measureMode]);
+  }, [measureMode, tabId, pageIndex]);
 
   // Inspector edits land in the store; mirror them into the open editor draft
   // so a text being edited updates live without closing the textarea.
@@ -895,24 +895,6 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     };
     addSilently(stamp);
   };
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (activeTool === "measure") {
-        if (event.key === "Escape") {
-          setMeasure({ points: [], cursor: null, finished: false });
-          return;
-        }
-        if (event.key === "Enter" && (measureMode === "perimeter" || measureMode === "area") && measure.points.length >= 2) {
-          event.preventDefault();
-          setMeasure((current) => ({ ...current, cursor: null, finished: true }));
-          return;
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [activeTool, measure, measureMode]);
 
   const selectAt = (point: Pt, additive: boolean): Annotation | null => {
     const list = page.annotations;
@@ -1563,59 +1545,95 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     }
   };
 
+  const clearMeasure = () => setMeasure({ points: [], cursor: null, finished: false });
+
   const commitMeasure = () => {
-    const points = measure.points;
-    const store = useAnnotationStore.getState();
-    if (measureMode === "distance" && points.length >= 2) {
-      const shape = shapeProps("dimension", points[0], points[1]);
-      shape.strokeColor = "#0a84ff";
-      shape.fillColor = null;
-      shape.fillTransparent = true;
-      shape.lineWidthMm = 0.35;
-      shape.dimensionUnit = measureUnit;
-      shape.dimensionScale = scale.denominator;
-      store.add(shape);
-    } else if ((measureMode === "area" || measureMode === "perimeter") && points.length >= 3) {
-      const shape = shapeProps("polygon", points[0], points[points.length - 1]);
-      shape.points = points;
-      shape.strokeColor = "#0a84ff";
-      shape.lineWidthMm = 0.35;
-      shape.fillColor = measureMode === "area" ? "#9fd0ff" : null;
-      shape.fillTransparent = measureMode !== "area";
-      shape.opacity = measureMode === "area" ? 0.75 : 1;
-      store.add(shape);
-    } else if (measureMode === "angle" && points.length >= 3) {
-      const degrees = angleAt(points[1], points[0], points[2]);
-      const text: TextAnnotation = {
-        id: makeId("a"),
-        type: "text",
-        xMm: points[0][0] + 3,
-        yMm: points[0][1] + 3,
-        widthMm: 20,
-        heightMm: 7,
-        text: `${degrees.toFixed(1)}°`,
-        fontFamily: "Helvetica",
-        fontSizePt: 9,
-        textColor: "#0a84ff",
-        bold: true,
-        italic: false,
-        underline: false,
-        strikeOut: false,
-        align: "left",
-        script: "normal",
-        boxFillColor: "#ffffff",
-        boxFillTransparent: true,
-        frameType: 0,
-        frameColor: "#0a84ff",
-        lineWidthMm: 0.3,
-        autoFit: false,
-        rotation: 0,
-        opacity: 1,
-      };
-      store.add(text);
-    }
-    setMeasure({ points: [], cursor: null, finished: false });
+    const accent =
+      typeof document !== "undefined"
+        ? getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#0a84ff"
+        : "#0a84ff";
+    const annotations = buildMeasureAnnotations(measureMode, measure.points, {
+      scale: scale.denominator,
+      unit: measureUnit,
+      color: accent,
+      newId: makeId,
+    });
+    if (annotations.length > 0) useAnnotationStore.getState().addMany(annotations);
+    clearMeasure();
   };
+
+  const measureText =
+    activeTool === "measure" ? measureSummary(measureMode, measure, scale.denominator, measureUnit) : null;
+  const canCommitMeasure =
+    (measureMode === "distance" && measure.points.length >= 2) ||
+    ((measureMode === "area" || measureMode === "perimeter") && measure.points.length >= 3) ||
+    (measureMode === "angle" && measure.points.length >= 3);
+
+  // Capture phase so Escape clears the draft before global shortcuts dismiss the UI.
+  useEffect(() => {
+    if (activeTool !== "measure") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        clearMeasure();
+        return;
+      }
+      if (event.key !== "Enter") return;
+      if (measureMode === "distance") {
+        if (measure.points.length >= 2) {
+          event.preventDefault();
+          event.stopPropagation();
+          commitMeasure();
+        }
+        return;
+      }
+      if (measureMode === "angle") {
+        if (measure.finished && measure.points.length >= 3) {
+          event.preventDefault();
+          event.stopPropagation();
+          commitMeasure();
+        }
+        return;
+      }
+      if (!measure.finished) {
+        const minimum = measureMode === "perimeter" ? 2 : 3;
+        if (measure.points.length >= minimum) {
+          event.preventDefault();
+          event.stopPropagation();
+          setMeasure((current) => ({ ...current, cursor: null, finished: true }));
+        }
+        return;
+      }
+      if (canCommitMeasure) {
+        event.preventDefault();
+        event.stopPropagation();
+        commitMeasure();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [activeTool, measure, measureMode, canCommitMeasure, measureUnit, scale.denominator]);
+
+  useEffect(() => {
+    if (activeTool !== "measure" || measure.points.length === 0) {
+      useUIStore.getState().clearMeasureReadout(measureOwner);
+      return;
+    }
+    useUIStore.getState().setMeasureReadout({
+      owner: measureOwner,
+      summary: measureText,
+      canCommit: canCommitMeasure,
+      commit: commitMeasure,
+      clear: clearMeasure,
+    });
+  }, [activeTool, measure, measureMode, measureText, canCommitMeasure, measureOwner, measureUnit, scale.denominator]);
+
+  useEffect(() => () => useUIStore.getState().clearMeasureReadout(measureOwner), [measureOwner]);
 
   const commitText = (text: string, nextHeightMm?: number) => {
     const edit = textEdit;
@@ -1752,11 +1770,6 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
           ? "crosshair-precision"
           : "default";
 
-  const measureText = activeTool === "measure" ? measureSummary(measureMode, measure, scale.denominator, measureUnit) : null;
-  const canCommitMeasure =
-    (measureMode === "distance" && measure.points.length >= 2) ||
-    ((measureMode === "area" || measureMode === "perimeter") && measure.points.length >= 3) ||
-    (measureMode === "angle" && measure.points.length >= 3);
   const editingId = textEdit && !textEdit.isNew ? textEdit.draft.id : null;
 
   const formulaAt = (xMm: number, yMm: number): FormulaAnnotation =>
@@ -2097,29 +2110,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
               </g>
             );
           })()}
-        {activeTool === "measure" && <MeasureOverlay mode={measureMode} state={measure} />}
+        {activeTool === "measure" && (
+          <MeasureOverlay mode={measureMode} state={measure} scale={scale.denominator} unit={measureUnit} zoom={zoom} />
+        )}
       </svg>
-
-      {activeTool === "measure" && measureText && (
-        <div
-          className="pointer-events-none absolute bottom-3 left-1/2 z-20"
-          style={{ transform: `translateX(-50%) scale(${1 / zoom})`, transformOrigin: "bottom center" }}
-        >
-          <div className="glass-strong pointer-events-auto flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-[11px] shadow-lg" onPointerDown={(event) => event.stopPropagation()}>
-            <span className="whitespace-nowrap font-medium tabular-nums">{measureText}</span>
-            <button type="button" className="chip h-6 px-2" disabled={!canCommitMeasure} onClick={commitMeasure}>
-              Commit
-            </button>
-            <button
-              type="button"
-              className="chip h-6 px-2"
-              onClick={() => setMeasure({ points: [], cursor: null, finished: false })}
-            >
-              Clear
-            </button>
-          </div>
-        </div>
-      )}
 
       {snap && (
         <SnapshotBar

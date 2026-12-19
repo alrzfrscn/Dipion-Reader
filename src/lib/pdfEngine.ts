@@ -29,7 +29,7 @@ import {
 } from "pdf-lib";
 import type { DocumentPage, PaperTemplate, DocumentTab, PdfBookmark } from "./types";
 import type { Annotation, FormulaAnnotation, Pt, TextAnnotation } from "./annotationTypes";
-import { formatDimension } from "./annotationGeometry";
+import { formatLength } from "./measure";
 import { arrowGeometry, type ArrowGlyphGeometry } from "./arrowGeometry";
 import { inkPath, markerOpacity, markerPath, penStyleOptions, polylinePath } from "./ink";
 import { layoutText, measureTextWidthMm, needsTextRaster, TEXT_PADDING_MM, PT_TO_MM } from "./textLayout";
@@ -1695,7 +1695,7 @@ async function drawShape(
     page.drawSvgPath(`M ${geometry.start[0]} ${geometry.start[1]} L ${geometry.end[0]} ${geometry.end[1]}`, options);
     if (geometry.tail) drawGlyph(geometry.tail);
     if (geometry.head) drawGlyph(geometry.head);
-    const label = formatDimension(length * annotation.dimensionScale, annotation.dimensionUnit);
+    const label = formatLength(length, annotation.dimensionScale, annotation.dimensionUnit);
     const midpoint: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     const textWidth = label.length * 3.4 * 0.55;
     page.drawText(label, {
