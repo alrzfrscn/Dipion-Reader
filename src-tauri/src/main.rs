@@ -398,7 +398,15 @@ fn scan_sidecar(path: &Path) -> bool {
         || contains(&tail, b"PDFMaster")
         || contains(&head, b"PDF Master")
         || contains(&tail, b"PDF Master")
+        || contains(&tail, b"PDFMasterBase")
     {
+        let _ = file.seek(SeekFrom::Start(0));
+        return contains_marker(std::io::BufReader::new(file), 1024 * 1024).unwrap_or(false);
+    }
+    // A compressed /Type /XRef stream hides the catalog offset from the classic
+    // xref lookup above, so a large file can carry the marker past both windows
+    // with no hint. Stream it once rather than locking ink into the page.
+    if contains(&tail, b"/XRef") || contains(&head, b"/XRef") {
         let _ = file.seek(SeekFrom::Start(0));
         return contains_marker(std::io::BufReader::new(file), 1024 * 1024).unwrap_or(false);
     }
@@ -1398,6 +1406,29 @@ mod tests {
             "xref\n0 2\n0000000000 65535 f \n{catalog_at:010} 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
         );
         data[xref_at..xref_at + xref.len()].copy_from_slice(xref.as_bytes());
+        std::fs::write(&path, &data).unwrap();
+
+        assert!(scan_sidecar(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_a_sidecar_in_a_large_compressed_xref_stream() {
+        let dir = temp_dir("sidecar-xref-stream");
+        let path = dir.join("large.pdf");
+        let size = 5 * 1024 * 1024;
+        let mut data = vec![b' '; size];
+        // Catalog in the dead zone: past the 256 KB head and before the 4 MB
+        // tail window. The compressed xref stream near the tail must trigger a
+        // full-file scan even without a PDFMaster hint.
+        let catalog_at = 512 * 1024usize;
+        let catalog = b"6000 0 obj\n<< /Type /Catalog /PDFMasterAnnotations (pm1:x) >>\nendobj\n";
+        data[catalog_at..catalog_at + catalog.len()].copy_from_slice(catalog);
+        let xref_at = size - 4096;
+        let mut xref = b"7000 0 obj\n<< /Type /XRef /Filter /FlateDecode /Length 4 /W [1 2 1] /Root 6000 0 R /Size 7001 >>\nstream\n".to_vec();
+        xref.extend_from_slice(&[0x78, 0x9c, 0x03, 0x00]);
+        xref.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{xref_at}\n%%EOF\n").as_bytes());
+        data[xref_at..xref_at + xref.len()].copy_from_slice(&xref);
         std::fs::write(&path, &data).unwrap();
 
         assert!(scan_sidecar(&path));

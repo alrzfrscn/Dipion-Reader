@@ -14,6 +14,7 @@ const PT_PER_MM: f64 = 72.0 / 25.4;
 const TAIL_SCAN: u64 = 2 * 1024 * 1024;
 const MAX_TAIL_BODY: u64 = 64 * 1024 * 1024;
 const MAX_OVERLAY_PAGE: usize = 64 * 1024 * 1024;
+const MAX_STATE_SCAN: usize = 16 * 1024 * 1024;
 const SIDECAR_KEY: &[u8] = b"PDFMasterAnnotations";
 const BASE_KEY: &[u8] = b"/PDFMasterBase";
 const SIDECAR_PREFIX: &str = "pm1:";
@@ -91,7 +92,7 @@ pub fn read_tail(path: &Path) -> Option<Tail> {
     // startxref — a section over 1 MB would hide it from the first window.
     let mut base_len = trailer_number(&chunk, BASE_KEY);
     if base_len.is_none() {
-        let tail_len = (startxref_abs - xref_at).min(64 * 1024) as usize;
+        let tail_len = (startxref_abs - xref_at).min(1024 * 1024) as usize;
         if let Some(tail_chunk) = read_at(path, startxref_abs - tail_len as u64, tail_len) {
             base_len = trailer_number(&tail_chunk, BASE_KEY);
         }
@@ -315,11 +316,19 @@ fn attach_ink(
     let height = mm_to_points(update.height_mm)?;
     let scale_x = crop[2] / width;
     let scale_y = crop[3] / height;
+    // Original pages can leave q/Q unbalanced; unwind every pushed state
+    // (including our prefix q) before drawing the ink.
+    let pushes = incremental
+        .get_prev_documents()
+        .get_page_content_with_limit(page_id, MAX_STATE_SCAN)
+        .map(|content| graphics_state_depth(&content))
+        .unwrap_or(0);
     let prefix = incremental
         .new_document
         .add_object(Stream::new(dictionary! {}, b"q\n".to_vec()));
     let body = format!(
-        "Q\nq {} 0 0 {} {} {} cm /PMInk Do Q\n",
+        "{}q {} 0 0 {} {} {} cm /PMInk Do Q\n",
+        "Q\n".repeat(pushes + 1),
         number(scale_x),
         number(scale_y),
         number(crop[0]),
@@ -540,6 +549,71 @@ fn page_content_objects(doc: &Document, page_id: ObjectId) -> Vec<Object> {
     out
 }
 
+/// Net open graphics-state saves left by a page's content stream.
+fn graphics_state_depth(content: &[u8]) -> usize {
+    let mut depth = 0i64;
+    let mut at = 0usize;
+    let is_space = |byte: u8| byte.is_ascii_whitespace();
+    let is_delim = |byte: u8| matches!(byte, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    while at < content.len() {
+        let byte = content[at];
+        if is_space(byte) {
+            at += 1;
+            continue;
+        }
+        if byte == b'%' {
+            while at < content.len() && content[at] != b'\n' && content[at] != b'\r' {
+                at += 1;
+            }
+            continue;
+        }
+        if byte == b'(' {
+            let mut nesting = 1usize;
+            at += 1;
+            while at < content.len() && nesting > 0 {
+                match content[at] {
+                    b'\\' => at += 2,
+                    b'(' => {
+                        nesting += 1;
+                        at += 1;
+                    }
+                    b')' => {
+                        nesting -= 1;
+                        at += 1;
+                    }
+                    _ => at += 1,
+                }
+            }
+            continue;
+        }
+        if byte == b'<' {
+            at += if content.get(at + 1) == Some(&b'<') { 2 } else { 1 };
+            while at < content.len() && content[at] != b'>' {
+                at += 1;
+            }
+            at += 1;
+            continue;
+        }
+        if byte == b'/' || is_delim(byte) {
+            at += 1;
+            while at < content.len() && !is_space(content[at]) && !is_delim(content[at]) {
+                at += 1;
+            }
+            continue;
+        }
+        let start = at;
+        while at < content.len() && !is_space(content[at]) && !is_delim(content[at]) {
+            at += 1;
+        }
+        match &content[start..at] {
+            b"q" => depth += 1,
+            b"Q" => depth -= 1,
+            _ => {}
+        }
+    }
+    depth.max(0) as usize
+}
+
 fn normalize_rotation(value: i64) -> Result<i64, String> {
     let rotation = ((value % 360) + 360) % 360;
     if matches!(rotation, 0 | 90 | 180 | 270) {
@@ -648,14 +722,28 @@ fn trailer_number(bytes: &[u8], key: &[u8]) -> Option<u64> {
 }
 
 /// The sidecar string can be a PDF literal `(...)` or hex `<...>` string.
+/// Steps backward past bogus trailing markers, matching the JS reader.
 fn extract_sidecar(bytes: &[u8]) -> Option<String> {
-    let at = bytes.windows(SIDECAR_KEY.len()).rposition(|window| window == SIDECAR_KEY)?;
-    let value = skip_space(bytes, at + SIDECAR_KEY.len());
-    match *bytes.get(value)? {
-        b'(' => parse_literal(bytes, value + 1),
-        b'<' => parse_hex(bytes, value + 1),
-        _ => None,
+    let mut limit = bytes.len();
+    while limit >= SIDECAR_KEY.len() {
+        let at = bytes[..limit].windows(SIDECAR_KEY.len()).rposition(|window| window == SIDECAR_KEY)?;
+        let value = skip_space(bytes, at + SIDECAR_KEY.len());
+        let parsed = match bytes.get(value) {
+            Some(b'(') => parse_literal(bytes, value + 1),
+            Some(b'<') => parse_hex(bytes, value + 1),
+            _ => None,
+        };
+        if let Some(parsed) = parsed {
+            if parsed.starts_with(SIDECAR_PREFIX) {
+                return Some(parsed);
+            }
+        }
+        if at == 0 {
+            break;
+        }
+        limit = at;
     }
+    None
 }
 
 fn parse_literal(bytes: &[u8], mut at: usize) -> Option<String> {
@@ -980,6 +1068,107 @@ mod tests {
         assert_eq!(parse_literal(b"a\\142c)", 0).as_deref(), Some("abc"));
         assert_eq!(parse_hex(b"41 42>", 0).as_deref(), Some("AB"));
         assert_eq!(sidecar_base_len("pm1:abc"), None);
+    }
+
+    #[test]
+    fn extracts_sidecar_past_bogus_trailing_markers() {
+        let mut bytes = b"<< /PDFMasterAnnotations (pm1:real) >>".to_vec();
+        bytes.extend_from_slice(
+            b" /PDFMasterAnnotations (bogus) /PDFMasterAnnotations 42 /PDFMasterAnnotations <706d323a66616b65>",
+        );
+        assert_eq!(extract_sidecar(&bytes).as_deref(), Some("pm1:real"));
+    }
+
+    #[test]
+    fn erasing_every_annotation_round_trips_through_read_tail() {
+        let dir = temp("erase-all");
+        let base = base_pdf(true, true);
+        let base_len = base.len() as u64;
+        let with_ink = manifest(base_len, sidecar(base_len), vec![update(0, Some(0))]);
+        let (out, _) = save(&dir, &base, &with_ink, &overlay_pdf());
+        assert!(read_tail(&out).is_some());
+
+        let erased = manifest(base_len, sidecar(base_len), vec![]);
+        let out_clean = dir.join("clean.pdf");
+        save_to_temp(&dir.join("base.pdf"), base_len, &erased, &[], &out_clean).unwrap();
+        let bytes = std::fs::read(&out_clean).unwrap();
+        assert_eq!(&bytes[..base.len()], base.as_slice());
+        let tail = read_tail(&out_clean).expect("clean tail detected");
+        assert_eq!(tail.base_len, base_len);
+        assert_eq!(tail.sidecar, erased.sidecar);
+        let opened = Document::load_mem(&bytes).unwrap();
+        assert_eq!(opened.get_pages().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unwinds_unbalanced_page_graphics_state_before_drawing_ink() {
+        let dir = temp("unbalanced");
+        let mut doc = Document::new();
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+        });
+        let content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            b"q 2 0 0 2 10 20 cm BT /F1 12 Tf (q Q) Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+            "Contents" => content_id,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        });
+        let mut pages = dictionary! { "Type" => "Pages", "Count" => 1 };
+        pages.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+        doc.set_object(pages_id, pages);
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut base = Vec::new();
+        doc.save_to(&mut base).unwrap();
+
+        let mut manifest = manifest(base.len() as u64, sidecar(base.len() as u64), vec![update(0, Some(0))]);
+        manifest.base_page_count = 1;
+        let (_, bytes) = save(&dir, &base, &manifest, &overlay_pdf());
+        let opened = Document::load_mem(&bytes).unwrap();
+        let pages: Vec<_> = opened.get_pages().values().copied().collect();
+        let page = opened.get_dictionary(pages[0]).unwrap();
+        let contents = page.get(b"Contents").unwrap().as_array().unwrap();
+        assert_eq!(contents.len(), 3);
+        let prefix = opened
+            .get_object(contents[0].as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .decompressed_content()
+            .unwrap();
+        assert_eq!(prefix, b"q\n");
+        let suffix = opened
+            .get_object(contents[2].as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .decompressed_content()
+            .unwrap();
+        let suffix = String::from_utf8(suffix).unwrap();
+        assert!(suffix.starts_with("Q\nQ\n"), "suffix starts with {suffix:?}");
+        assert!(suffix.contains("/PMInk Do Q"), "suffix is {suffix:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_tail_tolerates_trailing_junk_after_eof() {
+        let dir = temp("trailing-junk");
+        let base = base_pdf(true, true);
+        let manifest = manifest(base.len() as u64, sidecar(base.len() as u64), vec![]);
+        let (out, mut bytes) = save(&dir, &base, &manifest, &[]);
+        bytes.extend_from_slice(b"\n   \n trailing junk after the last EOF\n");
+        std::fs::write(&out, bytes).unwrap();
+        let tail = read_tail(&out).expect("tail detected past trailing junk");
+        assert_eq!(tail.base_len, base.len() as u64);
+        assert_eq!(tail.sidecar, manifest.sidecar);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

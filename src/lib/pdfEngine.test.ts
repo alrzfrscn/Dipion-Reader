@@ -1358,6 +1358,351 @@ describe("PDF engine", () => {
     expect(contentsOf(clean, 1)).toHaveLength(1);
   });
 
+  it("strips every baked stream from a mixed annotated PDF and reopens clean after erasing all", async () => {
+    const source = await PDFDocument.create();
+    const font = await source.embedFont(StandardFonts.Helvetica);
+    const sourcePage = source.addPage([595.28, 841.89]);
+    sourcePage.drawRectangle({ x: 20, y: 20, width: 120, height: 90 });
+    sourcePage.drawText("ORIGINAL CLEAN SOURCE", { x: 40, y: 760, size: 14, font });
+    const sourceBytes = await source.save();
+    const originalContent = await decodedContents(await PDFDocument.load(sourceBytes), 0);
+
+    const pen: PenAnnotation = {
+      id: "pen-mixed",
+      type: "pen",
+      points: [
+        [20, 40, 0.5],
+        [90, 120, 0.5],
+        [120, 80, 0.5],
+      ],
+      color: "#d61f26",
+      thicknessMm: 1.2,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const marker: MarkerAnnotation = {
+      id: "marker-mixed",
+      type: "marker",
+      points: [
+        [30, 200, 0.5],
+        [150, 210, 0.5],
+      ],
+      color: "#ffe14d",
+      thicknessMm: 8,
+      opacity: 0.6,
+      tipStyle: "horizontal",
+    };
+    const english: TextAnnotation = { ...text, id: "text-en", text: "Mixed English label" };
+    const persian: TextAnnotation = { ...text, id: "text-fa", text: "بیوشیمی کلیه" };
+    const math: FormulaAnnotation = { ...formula, id: "formula-mixed" };
+    const stampMixed: StampAnnotation = { ...stamp, id: "stamp-mixed" };
+    const annotations = [pen, marker, rectangle, english, persian, math, stampMixed];
+    const baked = await exportPdf({
+      title: "Mixed clean",
+      mode: "editable",
+      sourceBytes,
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations,
+        },
+      ],
+    });
+
+    const loaded = await loadAndStripSidecar(baked);
+    expect(loaded.sidecar?.version).toBe(2);
+    expect(loaded.sidecar?.bakedInkStream).toBe(true);
+    expect(loaded.sidecar?.pages[0].annotations.map((annotation) => annotation.id)).toEqual(annotations.map((a) => a.id));
+    expect(loaded.sidecar?.pages[0].annotations.find((a) => a.id === "text-fa")).toMatchObject({ text: "بیوشیمی کلیه" });
+
+    const cleanPdf = await PDFDocument.load(loaded.bytes);
+    const cleanContent = await decodedContents(cleanPdf, 0);
+    expect(cleanContent).not.toContain("/PDFMasterInk");
+    expect(cleanContent.replace(/\r\n/g, "\n").trim()).toBe(originalContent.replace(/\r\n/g, "\n").trim());
+
+    // Reopen from the sidecar, erase everything, save and reopen once more.
+    const merged = mergeSidecarPages(
+      [
+        {
+          id: "mixed-page",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [],
+          cropBox: { xMm: 2, yMm: 3, widthMm: 200, heightMm: 280 },
+          pdf: { url: "blob:test", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+      loaded.sidecar,
+    );
+    expect(merged[0].annotations).toHaveLength(annotations.length);
+    const erased = await exportPdf({
+      title: "Mixed erased",
+      mode: "editable",
+      sourceBytes: loaded.bytes,
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations: [],
+        },
+      ],
+    });
+    const erasedLoaded = await loadAndStripSidecar(erased);
+    expect(erasedLoaded.sidecar?.pages[0].annotations).toEqual([]);
+    const erasedPdf = await PDFDocument.load(erasedLoaded.bytes);
+    const erasedContent = await decodedContents(erasedPdf, 0);
+    expect(erasedContent).not.toContain("/PDFMasterInk");
+    expect(erasedContent.replace(/\r\n/g, "\n").trim()).toBe(originalContent.replace(/\r\n/g, "\n").trim());
+  });
+
+  it("round-trips rotated pages, indirect Contents arrays and a blank 0-stream page", async () => {
+    const source = await PDFDocument.create();
+    const font = await source.embedFont(StandardFonts.Helvetica);
+    const addPage = (label: string, rotation: 90 | 180 | 270) => {
+      const page = source.addPage([595.28, 841.89]);
+      page.setRotation(degrees(rotation));
+      const fontName = page.node.newFontDictionary("Rotated", font.ref);
+      page.pushOperators(
+        PDFOperator.of(PDFOperatorNames.BeginText),
+        PDFOperator.of(PDFOperatorNames.SetFontAndSize, [fontName, PDFNumber.of(16)]),
+        PDFOperator.of(PDFOperatorNames.SetTextMatrix, [
+          PDFNumber.of(1),
+          PDFNumber.of(0),
+          PDFNumber.of(0),
+          PDFNumber.of(1),
+          PDFNumber.of(36),
+          PDFNumber.of(700),
+        ]),
+        PDFOperator.of(PDFOperatorNames.ShowText, [PDFString.of(label)]),
+        PDFOperator.of(PDFOperatorNames.EndText),
+      );
+      // Store the page content as an indirect array, like many real PDFs.
+      const contents = page.node.Contents();
+      const array = PDFArray.withContext(source.context);
+      if (contents instanceof PDFArray) {
+        for (let at = 0; at < contents.size(); at += 1) array.push(contents.get(at));
+      } else if (contents) {
+        array.push(contents);
+      }
+      page.node.set(PDFName.of("Contents"), source.context.register(array));
+    };
+    addPage("ROTATED 90 CONTENT", 90);
+    addPage("ROTATED 180 CONTENT", 180);
+    addPage("ROTATED 270 CONTENT", 270);
+    source.addPage([595.28, 841.89]);
+    const sourceBytes = await source.save();
+
+    const pen: PenAnnotation = {
+      id: "pen-rot",
+      type: "pen",
+      points: [
+        [10, 10, 0.5],
+        [60, 10, 0.5],
+        [30, 40, 0.5],
+      ],
+      color: "#101114",
+      thicknessMm: 2,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const labels = ["ROTATED 90 CONTENT", "ROTATED 180 CONTENT", "ROTATED 270 CONTENT", ""];
+    const baked = await exportPdf({
+      title: "Rotated",
+      mode: "editable",
+      sourceBytes,
+      pages: labels.map((_, index) => ({
+        templateId: "paper-000",
+        landscape: false,
+        rotation: 0 as const,
+        widthMm: 210,
+        heightMm: 297,
+        pdfPageIndex: index + 1,
+        annotations: [pen],
+      })),
+    });
+    const loaded = await loadAndStripSidecar(baked);
+    expect(loaded.sidecar?.pages.map((page) => page.sourceKind)).toEqual(["pdf", "pdf", "pdf", "pdf"]);
+    expect(loaded.sidecar?.pages.map((page) => page.cleanStreamCount)).toEqual([1, 1, 1, 0]);
+    const cleanPdf = await PDFDocument.load(loaded.bytes);
+    expect(cleanPdf.getPageCount()).toBe(4);
+    expect(cleanPdf.getPages().map((page) => page.getRotation().angle)).toEqual([90, 180, 270, 0]);
+    for (let index = 0; index < 3; index += 1) {
+      const content = await decodedContents(cleanPdf, index);
+      expect(content).toContain(labels[index]);
+      expect(content).not.toContain("/PDFMasterInk");
+    }
+    expect(contentsOf(cleanPdf, 3)).toHaveLength(0);
+  });
+
+  it("does not accumulate or strand ink across three save, reopen and erase cycles", async () => {
+    const source = await PDFDocument.create();
+    const page = source.addPage([595.28, 841.89]);
+    page.drawRectangle({ x: 20, y: 20, width: 120, height: 90 });
+    const sourceBytes = await source.save();
+    const originalContent = await decodedContents(await PDFDocument.load(sourceBytes), 0);
+
+    const pen: PenAnnotation = {
+      id: "pen-cycle",
+      type: "pen",
+      points: [
+        [20, 40, 0.5],
+        [90, 120, 0.5],
+      ],
+      color: "#d61f26",
+      thicknessMm: 1.2,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const marker: MarkerAnnotation = {
+      id: "marker-cycle",
+      type: "marker",
+      points: [
+        [30, 200, 0.5],
+        [150, 210, 0.5],
+      ],
+      color: "#ffe14d",
+      thicknessMm: 8,
+      opacity: 0.6,
+      tipStyle: "horizontal",
+    };
+    let cleanBytes = sourceBytes;
+    let annotations = [pen, rectangle] as typeof pen[] | (ShapeAnnotation | PenAnnotation)[];
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      const baked = await exportPdf({
+        title: `Cycle ${cycle + 1}`,
+        mode: "editable",
+        sourceBytes: cleanBytes,
+        pages: [
+          {
+            templateId: "paper-000",
+            landscape: false,
+            rotation: 0,
+            widthMm: 210,
+            heightMm: 297,
+            pdfPageIndex: 1,
+            annotations,
+          },
+        ],
+      });
+      const bakedPdf = await PDFDocument.load(baked);
+      const bakedContent = await decodedContents(bakedPdf, 0);
+      if (annotations.length > 0) {
+        expect(bakedContent.match(/\/PDFMasterInk BMC/g)).toHaveLength(1);
+      } else {
+        expect(bakedContent).not.toContain("/PDFMasterInk");
+      }
+      const loaded = await loadAndStripSidecar(baked);
+      expect(loaded.sidecar?.pages[0].cleanStreamCount).toBe(1);
+      const reopened = mergeSidecarPages(
+        [
+          {
+            id: "cycle-page",
+            templateId: "paper-000",
+            rotation: 0,
+            annotations: [],
+            pdf: { url: "blob:test", pageNumber: 1, widthMm: 210, heightMm: 297 },
+          },
+        ],
+        loaded.sidecar,
+      );
+      if (cycle === 0) reopened[0].annotations = [pen, rectangle, marker];
+      if (cycle === 1) reopened[0].annotations = [rectangle, marker];
+      if (cycle === 2) reopened[0].annotations = [];
+      annotations = reopened[0].annotations.filter(
+        (annotation): annotation is PenAnnotation | ShapeAnnotation => annotation.type === "pen" || annotation.type === "shape",
+      );
+      cleanBytes = loaded.bytes;
+      const cleanPdf = await PDFDocument.load(cleanBytes);
+      const cleanContent = await decodedContents(cleanPdf, 0);
+      expect(cleanContent).not.toContain("/PDFMasterInk");
+      expect(cleanContent.replace(/\r\n/g, "\n").trim()).toBe(originalContent.replace(/\r\n/g, "\n").trim());
+      expect(contentsOf(cleanPdf, 0)).toHaveLength(1);
+    }
+  });
+
+  it("throws instead of exporting a marked source PDF that cannot be stripped", async () => {
+    const broken = new TextEncoder().encode("%PDF-1.4\n/PDFMasterAnnotations (pm1:broken)\n");
+    const tab: DocumentTab = {
+      id: "doc-broken-source",
+      title: "Broken source",
+      templateId: "paper-000",
+      landscape: false,
+      pageCount: 1,
+      pages: [
+        {
+          id: "p1",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [rectangle],
+          pdf: { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+      pdf: { url: "blob:x", name: "broken.pdf", pageCount: 1, bookmarks: [], bytes: broken },
+    };
+    await expect(exportInputFromTab(tab, "editable")).rejects.toThrow(
+      "Could not clean saved annotations from the source PDF",
+    );
+  });
+
+  it("keeps a legacy version 1 sidecar and its original content intact", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 120, height: 90 });
+    source.catalog.set(
+      PDFName.of("PDFMasterAnnotations"),
+      PDFString.of(
+        encodeSidecar({
+          version: 1,
+          title: "Legacy",
+          savedAt: new Date().toISOString(),
+          pages: [
+            {
+              templateId: "paper-000",
+              landscape: false,
+              rotation: 0,
+              widthMm: 210,
+              heightMm: 297,
+              pdfPageIndex: 1,
+              annotations: [rectangle],
+            },
+          ],
+        }),
+      ),
+    );
+    const bytes = await source.save({ useObjectStreams: false });
+    const loaded = await loadAndStripSidecarCore(bytes);
+    expect(loaded.sidecar).toMatchObject({ version: 1, title: "Legacy" });
+    expect(loaded.bytes).toBe(bytes);
+    const pdf = await PDFDocument.load(loaded.bytes);
+    const content = await decodedContents(pdf, 0);
+    expect(content).toContain("0 0 0 rg");
+    expect(content).not.toContain("/PDFMasterInk");
+    const [page] = mergeSidecarPages(
+      [
+        {
+          id: "legacy-page",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [],
+          pdf: { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+      loaded.sidecar,
+    );
+    expect(page.annotations.map((annotation) => annotation.id)).toEqual(["shape-1"]);
+  });
+
   it("rebuilds the page tree in tab order, count and size", async () => {
     const pt = 72 / 25.4;
     const base = await exportPdf({

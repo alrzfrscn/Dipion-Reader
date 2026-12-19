@@ -27,7 +27,7 @@ import {
   nativeStartupFile,
 } from "./lib/nativeFiles";
 import { openDocumentFile, openNativeFile, pickAndOpenDocuments } from "./lib/openFiles";
-import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
+import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, saveTabDocument, setAutosaveFlush } from "./lib/save";
 import { flushDiskAutoSave, useDiskAutoSave } from "./lib/autoSave";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
@@ -110,6 +110,7 @@ export default function App() {
   const setPage = useDocStore((state) => state.setPage);
   const dirtyCount = useDocStore((state) => state.tabs.filter((tab) => tab.dirty).length);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [savingClose, setSavingClose] = useState(false);
   const ready = useRef(false);
   const saveFailed = useRef(false);
   useDiskAutoSave();
@@ -257,8 +258,8 @@ export default function App() {
     let cancelled = false;
     void nativeCloseRequestedListener(() => {
       void (async () => {
-        await flushAutosave();
         await flushDiskAutoSave();
+        await flushAutosave();
         if (useDocStore.getState().tabs.some((tab) => tab.dirty)) {
           setCloseConfirmOpen(true);
           return;
@@ -657,6 +658,32 @@ export default function App() {
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" className="chip" onClick={() => setCloseConfirmOpen(false)}>
                 Cancel
+              </button>
+              <button
+                type="button"
+                className="chip"
+                disabled={savingClose}
+                onClick={() => {
+                  void (async () => {
+                    setSavingClose(true);
+                    try {
+                      const ids = useDocStore
+                        .getState()
+                        .tabs.filter((tab) => tab.dirty)
+                        .map((tab) => tab.id);
+                      for (const id of ids) {
+                        if (!(await saveTabDocument(id, "editable"))) return;
+                      }
+                      setCloseConfirmOpen(false);
+                      await flushAutosave();
+                      await forceCloseWindow();
+                    } finally {
+                      setSavingClose(false);
+                    }
+                  })();
+                }}
+              >
+                {savingClose ? "Saving…" : "Save & Close"}
               </button>
               <button
                 type="button"
