@@ -156,7 +156,18 @@ function drawNode(ctx: CanvasLike, node: SceneNode): void {
 
   switch (node.type) {
     case 'shape': {
-      if (kind === 'ellipse' || kind === 'circle') {
+      if (kind === 'sticky') {
+        ctx.fillStyle = typeof node.attrs.fill === 'string' ? node.attrs.fill : '#fef08a';
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.strokeStyle = typeof node.attrs.stroke === 'string' ? node.attrs.stroke : '#eab308';
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        const label = asString(node.attrs.text, 'Note');
+        ctx.fillStyle = '#713f12';
+        ctx.font = asString(node.attrs.font, '16px sans-serif');
+        ctx.textBaseline = 'top';
+        ctx.textAlign = 'left';
+        ctx.fillText(label, b.x + 10, b.y + 10);
+      } else if (kind === 'ellipse' || kind === 'circle') {
         ctx.beginPath();
         ctx.ellipse(b.x + b.w / 2, b.y + b.h / 2, Math.abs(b.w / 2), Math.abs(b.h / 2), 0, 0, Math.PI * 2);
         if (node.attrs.fill) ctx.fill();

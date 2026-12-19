@@ -22,6 +22,7 @@ export type WhiteboardToolId =
   | 'arrow'
   | 'line'
   | 'text'
+  | 'sticky'
   | 'equation';
 
 export interface HistoryEntry {

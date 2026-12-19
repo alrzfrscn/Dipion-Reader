@@ -40,6 +40,7 @@ const TOOL_BUTTONS: Array<{ id: WhiteboardToolId; label: string }> = [
   { id: 'arrow', label: 'Arrow' },
   { id: 'line', label: 'Line' },
   { id: 'text', label: 'Text' },
+  { id: 'sticky', label: 'Sticky' },
 ];
 
 function clampZoom(z: number): number {
@@ -67,6 +68,18 @@ function makeShapeNode(kind: 'rect' | 'ellipse' | 'arrow' | 'line', id: string, 
         : kind === 'arrow'
           ? { kind: 'arrow', stroke: '#dc2626', lineWidth: 2 }
           : { kind: 'line', stroke: '#334155', lineWidth: 2 },
+  };
+}
+
+function makeStickyNode(id: string, at: { x: number; y: number }): SceneNode {
+  return {
+    id,
+    type: 'shape',
+    parent: null,
+    children: [],
+    transform: { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 },
+    bounds: { x: at.x, y: at.y, w: 180, h: 140 },
+    attrs: { kind: 'sticky', fill: '#fef08a', stroke: '#eab308', lineWidth: 1, text: 'Note' },
   };
 }
 
@@ -200,7 +213,7 @@ export function InteractiveCanvas({
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const key = e.key.toLowerCase();
-      const byKey: Record<string, WhiteboardToolId> = { v: 'select', h: 'pan', p: 'pen', m: 'highlighter', e: 'eraser', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', t: 'text' };
+      const byKey: Record<string, WhiteboardToolId> = { v: 'select', h: 'pan', p: 'pen', m: 'highlighter', e: 'eraser', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', t: 'text', s: 'sticky' };
       const tool = byKey[key];
       if (tool) {
         e.preventDefault();
@@ -277,6 +290,11 @@ export function InteractiveCanvas({
 
     if (tool === 'text') {
       dispatch({ type: 'addShape', node: makeTextNode(nextId('text'), world) });
+      return;
+    }
+
+    if (tool === 'sticky') {
+      dispatch({ type: 'addShape', node: makeStickyNode(nextId('sticky'), world) });
       return;
     }
 
