@@ -31,13 +31,14 @@ import {
   nativeStartupFile,
 } from "./lib/nativeFiles";
 import { openDocumentFile, openNativeFile, pickAndOpenDocuments } from "./lib/openFiles";
-import { flushAutosave, printActiveDocument, saveActiveDocument, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
+import { flushAutosave, printActiveDocument, saveActiveDocument, saveAuthoringWorkspace, saveMarkdownDocument, setAutosaveFlush } from "./lib/save";
 import { flushDiskAutoSave, useDiskAutoSave } from "./lib/autoSave";
 import { bindingFromEvent, normalizeBinding, useShortcutStore } from "./lib/shortcuts";
 import { loadWorkspace, downloadWorkspaceBackup, saveWorkspace } from "./lib/storage";
 import { TOOL_BY_ID } from "./lib/tools";
 import type { ToolId } from "./lib/types";
 import { isMarkdownTab } from "./lib/types";
+import { authoringKindOf } from "./authoring-core/tabs/types";
 import { useAnnotationStore } from "./stores/useAnnotationStore";
 import { keepsNativeMenu } from "./stores/useContextMenuStore";
 import { initialTabs, useDocStore } from "./stores/useDocStore";
@@ -113,10 +114,16 @@ export default function App() {
   const setFit = useDocStore((state) => state.setFit);
   const setPage = useDocStore((state) => state.setPage);
   const dirtyCount = useDocStore((state) => state.tabs.filter((tab) => tab.dirty).length);
+  const tabs = useDocStore((state) => state.tabs);
+  const activeId = useDocStore((state) => state.activeId);
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
+  const authoringKind = authoringKindOf(activeTab);
+  const authoringActive = authoringKind !== null;
+  // Window-level PDF handlers (wheel zoom, paste images, annotation keys) must
+  // stay out of the authoring editors, which own their own input.
+  const pdfWorkspaceRef = useRef(!authoringActive);
+  pdfWorkspaceRef.current = !authoringActive;
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
-  const [view, setView] = useState<"pdf" | "whiteboard" | "sheet" | "flow" | "slides">("pdf");
-  const viewRef = useRef(view);
-  viewRef.current = view;
   const ready = useRef(false);
   const saveFailed = useRef(false);
   useDiskAutoSave();
@@ -310,7 +317,7 @@ export default function App() {
   // Ctrl/âŒک+wheel is document zoom everywhere, never WebView2 chrome scaling.
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
-      if (viewRef.current !== "pdf") return;
+      if (!pdfWorkspaceRef.current) return;
       if (event.ctrlKey || event.metaKey) event.preventDefault();
     };
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -320,7 +327,7 @@ export default function App() {
   // Images arrive through the clipboard as files, not annotations.
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
-      if (viewRef.current !== "pdf") return;
+      if (!pdfWorkspaceRef.current) return;
       if (isTyping(event.target)) return;
       const items = [...(event.clipboardData?.items ?? [])];
       const item = items.find((entry) => entry.type.startsWith("image/"));
@@ -339,7 +346,7 @@ export default function App() {
   // Capture the keys, stop the default zoom, and let the app's shortcuts run.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (viewRef.current !== "pdf") return;
+      if (!pdfWorkspaceRef.current) return;
       if (!event.ctrlKey && !event.metaKey) return;
       const zoomKey = ["+", "=", "-", "_", "0"].includes(event.key) ||
         ["Equal", "Minus", "NumpadAdd", "NumpadSubtract", "Digit0", "Numpad0"].includes(event.code);
@@ -359,7 +366,6 @@ export default function App() {
         }
         return;
       }
-      if (viewRef.current !== "pdf") return;
       // An editor or menu that already handled this key must not also trigger a
       // global action. Ctrl/âŒک zoom is exempt: the capture listener above only
       // stops the WebView's own zoom and expects the app to act on it.
@@ -389,7 +395,9 @@ export default function App() {
       const annotations = useAnnotationStore.getState();
       if (action && DOCUMENT_ACTIONS.has(action) && useDocStore.getState().tabs.length === 0) return;
       const activeState = useDocStore.getState();
-      const markdownActive = isMarkdownTab(activeState.tabs.find((item) => item.id === activeState.activeId));
+      const currentTab = activeState.tabs.find((item) => item.id === activeState.activeId) ?? activeState.tabs[0];
+      const markdownActive = isMarkdownTab(currentTab);
+      const authoringActiveNow = authoringKindOf(currentTab) !== null;
       // A modal owns the keyboard; only the palette shortcut may still toggle it.
       if (modalOpen) {
         if (action === "palette") {
@@ -397,6 +405,42 @@ export default function App() {
           ui.setPaletteOpen(!ui.paletteOpen);
         }
         return;
+      }
+
+      // Authoring editors own their document keys; the shell keeps only the
+      // workspace-level actions (save the workspace, undo/redo, open, palette).
+      if (authoringActiveNow) {
+        switch (action) {
+          case "palette":
+            event.preventDefault();
+            ui.setPaletteOpen(!ui.paletteOpen);
+            return;
+          case "settings":
+            event.preventDefault();
+            ui.setSettingsOpen(true);
+            return;
+          case "open":
+            event.preventDefault();
+            void pickAndOpenDocuments();
+            return;
+          case "save":
+            event.preventDefault();
+            void saveAuthoringWorkspace();
+            return;
+          case "undo":
+            event.preventDefault();
+            useDocStore.getState().undo();
+            return;
+          case "redo":
+            event.preventDefault();
+            useDocStore.getState().redo();
+            return;
+          case "print":
+            event.preventDefault();
+            return;
+          default:
+            return;
+        }
       }
 
       switch (action) {
@@ -590,45 +634,7 @@ export default function App() {
           })();
         }}
       />
-      {!presentation && (
-        <div
-          className="flex items-center gap-1.5 border-b px-2 py-1 overflow-x-auto"
-          style={{ borderColor: "var(--border)", background: "var(--panel, #fff)" }}
-          data-testid="app-view-switcher"
-        >
-          {([
-            ["pdf", "PDF Master"],
-            ["flow", "Word / Flow"],
-            ["sheet", "Excel / Sheet"],
-            ["slides", "Slides"],
-            ["whiteboard", "Whiteboard"],
-          ] as const).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className="chip h-7 px-2.5 text-[11px] whitespace-nowrap"
-              aria-pressed={view === id}
-              style={view === id ? { background: "var(--accent, #2563eb)", color: "#fff" } : undefined}
-              onClick={() => setView(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-      {view !== "pdf" && !presentation ? (
-        <main className="flex min-h-0 flex-1 overflow-auto p-4" style={{ background: "var(--bg, #f8fafc)" }}>
-          {view === "whiteboard" && (
-            <div className="flex w-full flex-col gap-4">
-              <WhiteboardShell />
-              <InteractiveCanvas />
-            </div>
-          )}
-          {view === "sheet" && <div className="w-full"><SheetGrid /></div>}
-          {view === "flow" && <div className="w-full max-w-5xl mx-auto"><FlowEditor /></div>}
-          {view === "slides" && <div className="w-full"><SlideEditor /></div>}
-        </main>
-      ) : presentation ? (
+      {presentation && !authoringActive ? (
         <div className="relative h-full w-full overflow-hidden">
           <PaperViewport />
           <PresentationBar />
@@ -670,16 +676,47 @@ export default function App() {
               </button>
             </div>
           )}
-          <div className="relative flex min-h-0 flex-1">
-            <Sidebar />
-            <FavoriteToolsBar />
-            <main className="relative h-full min-w-0 flex-1 overflow-hidden">
-              <PaperViewport />
-              <ToolBar />
-              <Inspector />
+          {authoringActive && activeTab ? (
+            <main
+              className="relative flex min-h-0 flex-1 flex-col overflow-auto p-4"
+              style={{ background: "var(--bg, #f8fafc)" }}
+              data-testid="authoring-workspace"
+              data-kind={authoringKind}
+            >
+              {authoringKind === "board" && (
+                <div key={activeTab.id} className="flex w-full flex-col gap-4" data-testid="whiteboard-editor">
+                  <WhiteboardShell />
+                  <InteractiveCanvas />
+                </div>
+              )}
+              {authoringKind === "doc" && (
+                <div key={activeTab.id} className="mx-auto w-full max-w-5xl" data-testid="flow-workspace">
+                  <FlowEditor />
+                </div>
+              )}
+              {authoringKind === "sheet" && (
+                <div key={activeTab.id} className="w-full" data-testid="sheet-workspace">
+                  <SheetGrid />
+                </div>
+              )}
+              {authoringKind === "deck" && (
+                <div key={activeTab.id} className="w-full" data-testid="slides-workspace">
+                  <SlideEditor />
+                </div>
+              )}
             </main>
-            <SearchBar />
-          </div>
+          ) : (
+            <div className="relative flex min-h-0 flex-1">
+              <Sidebar />
+              <FavoriteToolsBar />
+              <main className="relative h-full min-w-0 flex-1 overflow-hidden">
+                <PaperViewport />
+                <ToolBar />
+                <Inspector />
+              </main>
+              <SearchBar />
+            </div>
+          )}
           <CommandPalette />
           <StampLibrary />
           <NewDocumentModal />

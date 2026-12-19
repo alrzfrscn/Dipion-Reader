@@ -19,11 +19,12 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { exportMarkdownAsPdf, printActiveDocument, printCurrentPage, saveActiveDocument, saveMarkdownDocument, saveTabDocument } from "../lib/save";
+import { exportMarkdownAsPdf, printActiveDocument, printCurrentPage, saveActiveDocument, saveAuthoringWorkspace, saveMarkdownDocument, saveTabDocument } from "../lib/save";
 import { dirtyOthersCount, needsDirtyConfirm } from "../lib/tabClose";
 import { pickAndOpenDocuments } from "../lib/openFiles";
 import { isMarkdownTab, type DocumentTab, type MarkdownDocument, type MarkdownMode } from "../lib/types";
-import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
+import { authoringKindOf, type AuthoringKind } from "../authoring-core/tabs/types";
+import { useContextMenuStore, keepsNativeMenu, type MenuEntry } from "../stores/useContextMenuStore";
 import { usePrefsStore } from "../lib/prefs";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
@@ -36,17 +37,20 @@ function FileAction({
   icon,
   onClick,
   disabled = false,
+  testId,
 }: {
   label: string;
   shortcut?: string;
   icon: ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  testId?: string;
 }) {
   return (
     <button
       type="button"
       className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--hover)] disabled:pointer-events-none disabled:opacity-40"
+      data-testid={testId}
       disabled={disabled}
       onClick={onClick}
     >
@@ -117,6 +121,20 @@ const MARKDOWN_MODES: { id: MarkdownMode; label: string }[] = [
   { id: "edit", label: "Edit" },
 ];
 
+const AUTHORING_BADGES: Record<AuthoringKind, string> = {
+  board: "wb",
+  doc: "doc",
+  sheet: "xls",
+  deck: "ppt",
+};
+
+const AUTHORING_LABELS: Record<AuthoringKind, string> = {
+  board: "Whiteboard",
+  doc: "Document",
+  sheet: "Workbook",
+  deck: "Presentation",
+};
+
 function MarkdownPill({ tab }: { tab: DocumentTab & { markdown: MarkdownDocument } }) {
   return (
     <div className="flex items-center gap-1.5">
@@ -164,6 +182,8 @@ export function TopBar() {
   const hasTab = tabs.length > 0;
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
   const markdownTab = isMarkdownTab(activeTab);
+  const authoringKind = authoringKindOf(activeTab);
+  const authoringTab = authoringKind !== null;
 
   // An open canvas text/formula editor commits to its own tab on blur, so blur
   // it before the switch instead of letting the edit land on the new tab.
@@ -173,6 +193,7 @@ export function TopBar() {
   };
 
   const [filesOpen, setFilesOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [combineOpen, setCombineOpen] = useState(false);
   const [confirmCloseTabId, setConfirmCloseTabId] = useState<string | null>(null);
   const [confirmCloseOthersKeepId, setConfirmCloseOthersKeepId] = useState<string | null>(null);
@@ -180,17 +201,45 @@ export function TopBar() {
   const [renameDraft, setRenameDraft] = useState("");
   const renameCancelledRef = useRef(false);
   const filesRef = useRef<HTMLDivElement>(null);
+  const newMenuRef = useRef<HTMLDivElement>(null);
   const tabStripRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!filesOpen) return;
+    if (!filesOpen && !newMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (filesRef.current?.contains(event.target as Node)) return;
+      const target = event.target as Node;
+      if (filesRef.current?.contains(target)) return;
+      if (newMenuRef.current?.contains(target)) return;
       setFilesOpen(false);
+      setNewMenuOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [filesOpen]);
+  }, [filesOpen, newMenuOpen]);
+
+  const createAuthoring = (kind: AuthoringKind) => {
+    setFilesOpen(false);
+    setNewMenuOpen(false);
+    useDocStore.getState().newAuthoringTab(kind);
+  };
+
+  const createMarkdown = () => {
+    setFilesOpen(false);
+    setNewMenuOpen(false);
+    useDocStore.getState().newMarkdownTab();
+  };
+
+  const createFromTemplate = () => {
+    setFilesOpen(false);
+    setNewMenuOpen(false);
+    setNewDocOpen(true);
+  };
+
+  const saveWorkspace = () => {
+    setFilesOpen(false);
+    setNewMenuOpen(false);
+    void saveAuthoringWorkspace();
+  };
 
   // A mouse wheel over the tab strip walks through tabs instead of the page.
   useEffect(() => {
@@ -242,7 +291,10 @@ export function TopBar() {
 
   const saveAndClose = async () => {
     if (!confirmTab) return;
-    const saved = await saveTabDocument(confirmTab.id, "editable");
+    // Authoring tabs are saved with the workspace, not as a standalone file.
+    const saved = authoringKindOf(confirmTab)
+      ? await saveAuthoringWorkspace()
+      : await saveTabDocument(confirmTab.id, "editable");
     if (saved) {
       setConfirmCloseTabId(null);
       closeWithUndo(confirmTab.id);
@@ -264,6 +316,7 @@ export function TopBar() {
     event.preventDefault();
     event.stopPropagation();
     const doc = useDocStore.getState();
+    const tabAuthoring = authoringKindOf(tab) !== null;
     useContextMenuStore.getState().openAt(event.clientX, event.clientY, tab.title, [
       {
         label: "Rename Tab...",
@@ -274,23 +327,37 @@ export function TopBar() {
           setRenameDraft(tab.title);
         },
       },
-      {
-        label: "Save",
-        icon: Save,
-        shortcut: "Ctrl+S",
-        onSelect: () => {
-          activateTab(tab.id);
-          void (isMarkdownTab(tab) ? saveMarkdownDocument() : saveActiveDocument("editable"));
-        },
-      },
-      {
-        label: "Save As...",
-        icon: Save,
-        onSelect: () => {
-          activateTab(tab.id);
-          void (isMarkdownTab(tab) ? saveMarkdownDocument(true) : saveActiveDocument("editable", true));
-        },
-      },
+      ...(tabAuthoring
+        ? [
+            {
+              label: "Save Workspace",
+              icon: Save,
+              shortcut: "Ctrl+S",
+              onSelect: () => {
+                activateTab(tab.id);
+                void saveAuthoringWorkspace();
+              },
+            } satisfies MenuEntry,
+          ]
+        : [
+            {
+              label: "Save",
+              icon: Save,
+              shortcut: "Ctrl+S",
+              onSelect: () => {
+                activateTab(tab.id);
+                void (isMarkdownTab(tab) ? saveMarkdownDocument() : saveActiveDocument("editable"));
+              },
+            } satisfies MenuEntry,
+            {
+              label: "Save As...",
+              icon: Save,
+              onSelect: () => {
+                activateTab(tab.id);
+                void (isMarkdownTab(tab) ? saveMarkdownDocument(true) : saveActiveDocument("editable", true));
+              },
+            } satisfies MenuEntry,
+          ]),
       { label: "Duplicate Tab", icon: CopyPlus, onSelect: () => doc.duplicateTab(tab.id) },
       "divider",
       { label: "Close Tab", icon: X, onSelect: () => requestCloseTab(tab) },
@@ -327,7 +394,27 @@ export function TopBar() {
                   void pickAndOpenDocuments();
                 }}
               />
-              {markdownTab ? (
+              {authoringTab ? (
+                <>
+                  <FileAction
+                    label="Save Workspace"
+                    shortcut="Ctrl+S"
+                    icon={<Save size={13} />}
+                    onClick={saveWorkspace}
+                  />
+                  <div className="divider my-1" />
+                  <FileAction
+                    label="New Markdown Note..."
+                    icon={<FilePlus size={13} />}
+                    onClick={createMarkdown}
+                  />
+                  <FileAction
+                    label="New Document from Template..."
+                    icon={<FilePlus size={13} />}
+                    onClick={createFromTemplate}
+                  />
+                </>
+              ) : markdownTab ? (
                 <>
                   <FileAction
                     label="Create Paper Document..."
@@ -471,6 +558,50 @@ export function TopBar() {
           )}
         </div>
 
+        <div ref={newMenuRef} className="relative">
+          <button
+            type="button"
+            className="chip h-8 gap-1.5 px-2.5"
+            aria-label="New"
+            aria-haspopup="menu"
+            aria-expanded={newMenuOpen}
+            data-testid="new-menu-button"
+            onClick={() => setNewMenuOpen((open) => !open)}
+          >
+            <FilePlus size={14} strokeWidth={1.75} /> New
+          </button>
+          {newMenuOpen && (
+            <div
+              className="menu-surface anim-in absolute left-0 top-[calc(100%+6px)] z-[100] w-[232px] rounded-xl p-1.5"
+              role="menu"
+              aria-label="New"
+            >
+              {(["board", "doc", "sheet", "deck"] as const).map((kind) => (
+                <FileAction
+                  key={kind}
+                  label={`New ${AUTHORING_LABELS[kind]}`}
+                  icon={<Plus size={13} />}
+                  testId={`new-${kind}`}
+                  onClick={() => createAuthoring(kind)}
+                />
+              ))}
+              <div className="divider my-1" />
+              <FileAction
+                label="New Markdown Note..."
+                icon={<FilePlus size={13} />}
+                testId="new-markdown"
+                onClick={createMarkdown}
+              />
+              <FileAction
+                label="New Document from Template..."
+                icon={<FilePlus size={13} />}
+                testId="new-template"
+                onClick={createFromTemplate}
+              />
+            </div>
+          )}
+        </div>
+
         <div className="mx-0.5 h-7 w-px shrink-0 bg-[var(--border)]" />
 
         <div ref={tabStripRef} className="scroll-thin flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -523,6 +654,17 @@ export function TopBar() {
                     {isMarkdownTab(tab) && (
                       <span className="mr-1 rounded bg-[var(--active)] px-1 py-px text-[9px] uppercase text-muted">md</span>
                     )}
+                    {(() => {
+                      const kind = authoringKindOf(tab);
+                      return kind ? (
+                        <span
+                          className="mr-1 rounded bg-[var(--active)] px-1 py-px text-[9px] uppercase text-muted"
+                          data-testid={`tab-kind-${kind}`}
+                        >
+                          {AUTHORING_BADGES[kind]}
+                        </span>
+                      ) : null;
+                    })()}
                     {tab.title}
                   </button>
                 )}
@@ -548,7 +690,7 @@ export function TopBar() {
           </button>
         </div>
 
-        {hasTab &&
+        {hasTab && !authoringTab &&
           (markdownTab ? (
             <div className="hidden sm:block">
               <MarkdownPill tab={activeTab} />
@@ -558,7 +700,7 @@ export function TopBar() {
               <PagePill />
             </div>
           ))}
-        {hasTab && (
+        {hasTab && !authoringTab && (
           <div className="hidden md:block">
             <ZoomPill />
           </div>
@@ -589,13 +731,23 @@ export function TopBar() {
         <button
           type="button"
           className="icon-btn relative hidden sm:grid"
-          aria-label={`${markdownTab ? "Save Markdown" : "Save editable PDF"}${autoSave ? " · Auto Save is on" : ""}`}
-          title={`${markdownTab ? "Save Markdown (Ctrl+S)" : "Save as PDF with editable annotations (Ctrl+S)"}${autoSave ? " · Auto Save is on" : ""}`}
+          aria-label={`${authoringTab ? "Save Workspace" : markdownTab ? "Save Markdown" : "Save editable PDF"}${autoSave && !authoringTab ? " · Auto Save is on" : ""}`}
+          title={
+            authoringTab
+              ? "Save workspace (Ctrl+S)"
+              : `${markdownTab ? "Save Markdown (Ctrl+S)" : "Save as PDF with editable annotations (Ctrl+S)"}${autoSave ? " · Auto Save is on" : ""}`
+          }
           disabled={!hasTab || saving}
-          onClick={() => void (markdownTab ? saveMarkdownDocument() : saveActiveDocument("editable"))}
+          onClick={() =>
+            void (authoringTab
+              ? saveAuthoringWorkspace()
+              : markdownTab
+                ? saveMarkdownDocument()
+                : saveActiveDocument("editable"))
+          }
         >
           <Save size={16} strokeWidth={1.75} />
-          {autoSave && (
+          {autoSave && !authoringTab && (
             <span
               aria-hidden="true"
               className="pointer-events-none absolute bottom-[1px] right-[1px] grid h-[14px] w-[14px] place-items-center rounded-full"
@@ -613,16 +765,18 @@ export function TopBar() {
             </span>
           )}
         </button>
-        <button
-          type="button"
-          className="icon-btn hidden sm:grid"
-          aria-label="Presentation mode"
-          title="Presentation mode"
-          disabled={!hasTab}
-          onClick={() => setPresentation(true)}
-        >
-          <Play size={15} strokeWidth={1.75} />
-        </button>
+        {!authoringTab && (
+          <button
+            type="button"
+            className="icon-btn hidden sm:grid"
+            aria-label="Presentation mode"
+            title="Presentation mode"
+            disabled={!hasTab}
+            onClick={() => setPresentation(true)}
+          >
+            <Play size={15} strokeWidth={1.75} />
+          </button>
+        )}
         <button
           type="button"
           className="icon-btn hidden sm:grid"

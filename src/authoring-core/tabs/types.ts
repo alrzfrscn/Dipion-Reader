@@ -67,6 +67,12 @@ export function isAuthoringTab(
   return Boolean(tab && isAuthoringKind(tab.kind) && tab.authoring?.udm);
 }
 
+/** The authoring kind of a tab, or null for a legacy PDF/Markdown tab. */
+export function authoringKindOf(tab: DocumentTab | null | undefined): AuthoringKind | null {
+  const kind = tabKindOf(tab);
+  return isAuthoringKind(kind) ? kind : null;
+}
+
 function makeTabId(): string {
   const g = globalThis as { crypto?: { randomUUID?: () => string } };
   const suffix = g.crypto?.randomUUID

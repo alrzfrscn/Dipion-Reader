@@ -1,6 +1,7 @@
 import { downloadPdf, exportInputFromTab, exportPdf, type PersistenceMode } from "./pdfEngine";
 import { exportMarkdownToPdf, renderMarkdown } from "./markdown";
 import { isMarkdownTab, type DocumentTab } from "./types";
+import { authoringKindOf } from "../authoring-core/tabs/types";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { isNativeShell, nativePickSaveFile, nativeWriteFile } from "./nativeFiles";
@@ -93,6 +94,8 @@ export function clearSaveHandle(tabId: string): void {
 
 /** True when the tab already has a writable destination, so a silent save never asks. */
 export function canAutoSaveTab(tab: DocumentTab): boolean {
+  // Authoring tabs live in the workspace store, never in a PDF/Markdown file.
+  if (authoringKindOf(tab)) return false;
   if (isNativeShell()) return Boolean(tab.filePath);
   return saveHandles.has(handleKey(tab.id, isMarkdownTab(tab) ? "markdown" : "editable"));
 }
@@ -345,10 +348,30 @@ export async function saveTabDocument(
   if (useUIStore.getState().saving) return false;
   const tab = useDocStore.getState().tabs.find((item) => item.id === tabId);
   if (!tab) return false;
+  // Authoring tabs persist through the workspace store; never export them as PDF.
+  if (authoringKindOf(tab)) return false;
   if (silent && (!canAutoSaveTab(tab) || isSilentSavePaused(tab.id))) return false;
   const saved = isMarkdownTab(tab) ? await saveMarkdownTab(tab, ask, silent) : await savePdfTab(tab, mode, ask, silent);
   if (saved && !silent) clearSilentPause(tab.id);
   return saved;
+}
+
+/**
+ * Authoring tabs are saved with the workspace in IndexedDB. Save flushes the
+ * pending write, clears the tab's dirty mark and confirms with a toast.
+ */
+export async function saveAuthoringWorkspace(): Promise<boolean> {
+  await flushAutosave();
+  if (useUIStore.getState().autosaveError) {
+    useUIStore.getState().setToast("Workspace could not be saved");
+    return false;
+  }
+  const state = useDocStore.getState();
+  const tab = state.tabs.find((item) => item.id === state.activeId) ?? state.tabs[0];
+  if (!tab || !authoringKindOf(tab)) return false;
+  state.markSaved(tab.id);
+  useUIStore.getState().setToast("Saved in workspace");
+  return true;
 }
 
 /** One place for both Save buttons and Ctrl+S. */
