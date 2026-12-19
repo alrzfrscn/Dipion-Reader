@@ -1,4 +1,5 @@
 import type { Annotation, DimensionUnit, MarkerTip, PenStyle, TextAlign } from "./annotationTypes";
+import type { AuthoringPayload, TabKind } from "../authoring-core/tabs/types";
 
 export type ThemeName = "light" | "dark" | "sepia";
 
@@ -212,6 +213,10 @@ export interface DocumentTab {
   fileId?: string;
   /** Changes since the last successful save; cleared by `markSaved`. */
   dirty?: boolean;
+  /** Document kind (ADR-0004). Absent on legacy PDF/Markdown tabs. */
+  kind?: TabKind;
+  /** Present on `board`/`doc`/`sheet`/`deck` tabs: the UDM is the source of truth. */
+  authoring?: AuthoringPayload;
 }
 
 export function isMarkdownTab(
