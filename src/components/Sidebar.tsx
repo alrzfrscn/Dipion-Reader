@@ -159,6 +159,15 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
           },
           "divider",
           { label: "Export Page as PNG...", icon: Download, onSelect: () => void exportPagePng(tab, index) },
+          {
+            label: "Send to Whiteboard",
+            icon: LayoutGrid,
+            disabled: !page.pdf,
+            onSelect: () => {
+              const boardId = useDocStore.getState().sendPageToWhiteboard(tab.id, index);
+              if (!boardId) useUIStore.getState().setToast("This page can’t be sent to a whiteboard");
+            },
+          },
           "divider",
           {
             label: "Delete Page",

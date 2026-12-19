@@ -7,11 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/components/canvas/PaperViewport', () => ({
   PaperViewport: () => <div data-testid="pdf-workspace" />,
 }));
-vi.mock('../../src/authoring-core/whiteboard/WhiteboardShell', () => ({
-  WhiteboardShell: () => <div data-testid="whiteboard-shell" />,
-}));
-vi.mock('../../src/authoring-core/whiteboard/InteractiveCanvas', () => ({
-  InteractiveCanvas: () => <canvas data-testid="whiteboard-canvas" />,
+vi.mock('../../src/authoring-core/whiteboard/WhiteboardEditor', () => ({
+  WhiteboardEditor: () => <div data-testid="whiteboard-canvas" />,
 }));
 vi.mock('../../src/authoring-core/flow/FlowEditor', () => ({
   FlowEditor: () => <div data-testid="flow-editor" />,

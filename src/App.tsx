@@ -1,7 +1,6 @@
 ﻿import { useEffect, useRef, useState } from "react";
 import { CommandPalette } from "./components/CommandPalette";
-import { WhiteboardShell } from "./authoring-core/whiteboard/WhiteboardShell";
-import { InteractiveCanvas } from "./authoring-core/whiteboard/InteractiveCanvas";
+import { WhiteboardEditor } from "./authoring-core/whiteboard/WhiteboardEditor";
 import { SheetGrid } from "./authoring-core/sheet/SheetGrid";
 import { FlowEditor } from "./authoring-core/flow/FlowEditor";
 import { SlideEditor } from "./authoring-core/slides/SlideEditor";
@@ -685,8 +684,7 @@ export default function App() {
             >
               {authoringKind === "board" && (
                 <div key={activeTab.id} className="flex w-full flex-col gap-4" data-testid="whiteboard-editor">
-                  <WhiteboardShell />
-                  <InteractiveCanvas />
+                  <WhiteboardEditor />
                 </div>
               )}
               {authoringKind === "doc" && (

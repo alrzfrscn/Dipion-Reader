@@ -44,17 +44,29 @@ function fnv1a(text: string): string {
   return hash.toString(16).padStart(8, '0');
 }
 
-/** Stable node id for a given source: the same page always maps to one id. */
-export function pdfPageNodeId(source: Pick<PdfPageNodeSource, 'tabId' | 'pageId' | 'pdfUrl' | 'pageNumber'>): string {
-  const key = `${source.tabId ?? ''}|${source.pageId ?? ''}|${source.pdfUrl}|${source.pageNumber}`;
-  return `pdf-page-${fnv1a(key)}`;
+/** Stable source key for a PDF page reference. */
+export function pdfPageSourceKey(source: Pick<PdfPageNodeSource, 'tabId' | 'pageId' | 'pdfUrl' | 'pageNumber'>): string {
+  return `${source.tabId ?? ''}|${source.pageId ?? ''}|${source.pdfUrl}|${source.pageNumber}`;
 }
 
-export function createPdfPageNode(source: PdfPageNodeSource, at: { x: number; y: number }): PdfPageNode {
+/** Deterministic node id base for a source (used in tests/lookup). */
+export function pdfPageNodeId(source: Pick<PdfPageNodeSource, 'tabId' | 'pageId' | 'pdfUrl' | 'pageNumber'>): string {
+  return `pdf-page-${fnv1a(pdfPageSourceKey(source))}`;
+}
+
+export function createPdfPageNode(
+  source: PdfPageNodeSource,
+  at: { x: number; y: number },
+  opts?: { id?: string },
+): PdfPageNode {
   const width = mmToWorld(source.widthMm);
   const height = mmToWorld(source.heightMm);
+  const unique =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
   return {
-    id: pdfPageNodeId(source),
+    id: opts?.id ?? `${pdfPageNodeId(source)}-${unique}`,
     type: 'image',
     parent: null,
     children: [],

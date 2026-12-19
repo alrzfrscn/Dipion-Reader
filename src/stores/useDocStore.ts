@@ -6,19 +6,15 @@ import { clamp } from "../lib/paper";
 import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
-import {
-  createAuthoringTab,
-  isAuthoringTab,
-  newUlid,
-  type AuthoringKind,
-  type AuthoringPayload,
-} from "../authoring-core/tabs/types";
+import { createAuthoringTab, isAuthoringTab, newUlid, type AuthoringKind, type AuthoringPayload } from "../authoring-core/tabs/types";
 import {
   pushAuthoringHistory,
   redoAuthoringHistory,
   undoAuthoringHistory,
   type AuthoringHistoryEntry,
 } from "../authoring-core/tabs/history";
+import { createPdfPageNode, mmToWorld } from "../authoring-core/whiteboard/pdfPageNode";
+import { pageSizeMm } from "../lib/pageUtils";
 import type { UdmDocument } from "../authoring-core/core-model/types";
 import {
   decodeSidecar,
@@ -202,6 +198,8 @@ interface DocState {
   newTab: (templateId: string, title: string, landscape?: boolean) => void;
   /** Creates an authoring tab (`board`/`doc`/`sheet`/`deck`), activates it and returns its id. */
   newAuthoringTab: (kind: AuthoringKind, title?: string) => string;
+  /** Copies a PDF page onto a board tab as a pdf-page scene node. */
+  sendPageToWhiteboard: (tabId: string, pageIndex: number, boardTabId?: string) => string | null;
   /** Replaces an authoring tab's UDM and (by default) records one undo step. */
   updateAuthoringUdm: (tabId: string, next: UdmDocument, opts?: { history?: boolean }) => void;
   duplicateTab: (id?: string) => void;
@@ -469,6 +467,68 @@ export const useDocStore = create<DocState>((set, get) => ({
       viewByTab: rememberView(state),
     }));
     return tab.id;
+  },
+  sendPageToWhiteboard: (tabId, pageIndex, boardTabId) => {
+    const state = get();
+    const sourceTab = tabOf(state, tabId);
+    if (!sourceTab) return null;
+    const page = sourceTab.pages[pageIndex];
+    if (!page?.pdf) return null;
+    const size = pageSizeMm(sourceTab, page);
+    const origin = { x: -(mmToWorld(size.widthMm) / 2), y: -(mmToWorld(size.heightMm) / 2) };
+    const node = createPdfPageNode(
+      {
+        tabId: sourceTab.id,
+        pageId: page.id,
+        pdfUrl: page.pdf.url,
+        pageNumber: page.pdf.pageNumber,
+        widthMm: size.widthMm,
+        heightMm: size.heightMm,
+      },
+      origin,
+    );
+
+    // Append to an existing board tab when requested and valid.
+    if (boardTabId) {
+      const target = tabOf(state, boardTabId);
+      if (isAuthoringTab(target) && target.kind === 'board') {
+        const existing = target.authoring.udm;
+        // Offset duplicates so repeated sends don't stack exactly.
+        const offset = Object.values(existing.nodes).filter((n) => n.type === 'image').length * 40;
+        const placed = { ...node, transform: { ...node.transform, x: node.transform.x + offset, y: node.transform.y + offset }, bounds: { ...node.bounds, x: node.bounds.x + offset, y: node.bounds.y + offset } };
+        const root = existing.nodes[existing.rootId];
+        if (!root) return null;
+        const nextUdm = {
+          ...existing,
+          nodes: {
+            ...existing.nodes,
+            [existing.rootId]: { ...root, children: [...(root.children ?? []), placed.id] },
+            [placed.id]: { ...placed, parent: existing.rootId },
+          },
+        };
+        get().updateAuthoringUdm(target.id, nextUdm);
+        set({ activeId: target.id, viewByTab: rememberView(get()) });
+        return target.id;
+      }
+    }
+
+    const board = createAuthoringTab('board', `Board — ${sourceTab.title}`);
+    const udm = board.authoring!.udm;
+    const root = udm.nodes[udm.rootId];
+    if (root) {
+      udm.nodes[udm.rootId] = { ...root, children: [...(root.children ?? []), node.id] };
+      udm.nodes[node.id] = { ...node, parent: udm.rootId };
+    }
+    board.authoring = { ...board.authoring!, udm };
+    set((s) => ({
+      tabs: [...s.tabs, board],
+      activeId: board.id,
+      fitMode: null,
+      zoom: 1,
+      page: 1,
+      viewByTab: rememberView(s),
+    }));
+    return board.id;
   },
   updateAuthoringUdm: (tabId, next, opts) => {
     const state = get();

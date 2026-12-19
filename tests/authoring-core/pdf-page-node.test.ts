@@ -38,13 +38,16 @@ describe('pdf page node geometry', () => {
     expect(node.children).toEqual([]);
   });
 
-  it('uses a stable id per source and distinguishes pages', () => {
-    const a = createPdfPageNode(a4, { x: 0, y: 0 });
-    const b = createPdfPageNode({ ...a4 }, { x: 400, y: 300 });
+  it('uses a stable source-based id prefix and distinguishes pages', () => {
+    const a = createPdfPageNode(a4, { x: 0, y: 0 }, { id: 'fixed-a' });
+    const b = createPdfPageNode({ ...a4 }, { x: 400, y: 300 }, { id: 'fixed-a' });
     expect(a.id).toBe(b.id);
-    expect(a.id).toBe(pdfPageNodeId(a4));
+    expect(pdfPageNodeId(a4)).toBe(pdfPageNodeId({ ...a4 }));
     const otherPage = createPdfPageNode({ ...a4, pageNumber: 2 }, { x: 0, y: 0 });
     const otherTab = createPdfPageNode({ ...a4, tabId: 'doc-b' }, { x: 0, y: 0 });
+    expect(pdfPageNodeId({ ...a4, pageNumber: 2 })).not.toBe(pdfPageNodeId(a4));
+    expect(pdfPageNodeId({ ...a4, tabId: 'doc-b' })).not.toBe(pdfPageNodeId(a4));
+    // default ids are unique per placement
     expect(otherPage.id).not.toBe(a.id);
     expect(otherTab.id).not.toBe(a.id);
   });
