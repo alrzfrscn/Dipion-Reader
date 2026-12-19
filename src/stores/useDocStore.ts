@@ -7,6 +7,20 @@ import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
 import {
+  createAuthoringTab,
+  isAuthoringTab,
+  newUlid,
+  type AuthoringKind,
+  type AuthoringPayload,
+} from "../authoring-core/tabs/types";
+import {
+  pushAuthoringHistory,
+  redoAuthoringHistory,
+  undoAuthoringHistory,
+  type AuthoringHistoryEntry,
+} from "../authoring-core/tabs/history";
+import type { UdmDocument } from "../authoring-core/core-model/types";
+import {
   decodeSidecar,
   hasSidecarMarker,
   inspectPdf,
@@ -115,7 +129,21 @@ export interface HistoryEntry {
   /** Markdown tabs undo by content snapshot; a tab uses one pair or the other. */
   mdPast?: string[];
   mdFuture?: string[];
+  /** Authoring tabs undo by UDM snapshot (ADR-0006). */
+  udmPast?: UdmDocument[];
+  udmFuture?: UdmDocument[];
 }
+
+function udmHistoryOf(entry: HistoryEntry | undefined): AuthoringHistoryEntry {
+  return { past: entry?.udmPast ?? [], future: entry?.udmFuture ?? [] };
+}
+
+const DEFAULT_AUTHORING_TITLES: Record<AuthoringKind, string> = {
+  board: "Whiteboard",
+  doc: "Document",
+  sheet: "Workbook",
+  deck: "Presentation",
+};
 
 /** The same shape as the entry being undone, taken from the tab as it is now. */
 function currentSnapshot(tab: DocumentTab, like: HistorySnapshot): HistorySnapshot {
@@ -172,6 +200,10 @@ interface DocState {
   /** Merges a tab's live scroll/pan/zoom into its saved view; unknown tabs are ignored. */
   saveTabView: (tabId: string, patch: Partial<TabViewState>) => void;
   newTab: (templateId: string, title: string, landscape?: boolean) => void;
+  /** Creates an authoring tab (`board`/`doc`/`sheet`/`deck`), activates it and returns its id. */
+  newAuthoringTab: (kind: AuthoringKind, title?: string) => string;
+  /** Replaces an authoring tab's UDM and (by default) records one undo step. */
+  updateAuthoringUdm: (tabId: string, next: UdmDocument, opts?: { history?: boolean }) => void;
   duplicateTab: (id?: string) => void;
   renameTab: (id: string, title: string) => void;
   closeTab: (id: string) => void;
@@ -426,9 +458,75 @@ export const useDocStore = create<DocState>((set, get) => ({
       viewByTab: rememberView(state),
     }));
   },
+  newAuthoringTab: (kind, title) => {
+    const tab = createAuthoringTab(kind, title?.trim() || DEFAULT_AUTHORING_TITLES[kind]);
+    set((state) => ({
+      tabs: [...state.tabs, tab],
+      activeId: tab.id,
+      fitMode: null,
+      zoom: 1,
+      page: 1,
+      viewByTab: rememberView(state),
+    }));
+    return tab.id;
+  },
+  updateAuthoringUdm: (tabId, next, opts) => {
+    const state = get();
+    const tab = tabOf(state, tabId);
+    if (!isAuthoringTab(tab) || !next || typeof next !== "object") return;
+    if (tab.authoring.udm === next) return;
+    const entry = state.history[tab.id];
+    const pushed =
+      opts?.history === false ? undefined : pushAuthoringHistory(udmHistoryOf(entry), tab.authoring.udm);
+    set({
+      tabs: state.tabs.map((item) =>
+        item.id === tab.id && isAuthoringTab(item)
+          ? { ...item, authoring: { ...item.authoring, udm: next }, dirty: true }
+          : item,
+      ),
+      ...(pushed
+        ? {
+            history: {
+              ...state.history,
+              [tab.id]: {
+                past: entry?.past ?? [],
+                future: entry?.future ?? [],
+                udmPast: pushed.past,
+                udmFuture: pushed.future,
+              },
+            },
+          }
+        : {}),
+    });
+  },
   duplicateTab: (id) => {
     const source = tabOf(get(), id);
     if (!source) return;
+    if (isAuthoringTab(source)) {
+      const { filePath: _discardedPath, fileId: _discardedId, ...rest } = source;
+      const authoring: AuthoringPayload = {
+        ...structuredClone(source.authoring),
+        udm: { ...structuredClone(source.authoring.udm), documentId: newUlid() },
+      };
+      const tab: DocumentTab = {
+        ...rest,
+        id: makeId("doc"),
+        title: `${source.title} copy`,
+        pages: [],
+        pageCount: 0,
+        dirty: true,
+        authoring,
+      };
+      set((state) => ({
+        tabs: [...state.tabs, tab],
+        activeId: tab.id,
+        fitMode: null,
+        zoom: 1,
+        page: 1,
+        viewByTab: rememberView(state),
+      }));
+      return;
+    }
     const pageIds = new Map<string, string>();
     const groups = new Map<string, string>();
     const pages = source.pages.map((page) => {
@@ -494,7 +592,9 @@ export const useDocStore = create<DocState>((set, get) => ({
     // Closing the last tab leaves a calm empty workspace; it is recoverable for 15 s.
     if (tabs.length === 1) {
       const annotated =
-        closing.pages.some((page) => page.annotations.length > 0) || Boolean(closing.markdown?.content.trim());
+        closing.pages.some((page) => page.annotations.length > 0) ||
+        Boolean(closing.markdown?.content.trim()) ||
+        Boolean(closing.authoring);
       set({
         tabs: [],
         history: nextHistory,
@@ -578,7 +678,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     const state = get();
     const tab = tabOf(state);
     // A PDF page's size comes from the source document, not from a paper recipe.
-    if (!tab || tab.pdf || isMarkdownTab(tab)) return;
+    if (!tab || tab.pdf || isMarkdownTab(tab) || isAuthoringTab(tab)) return;
     state.pushHistory(tab.id);
     const nextTemplate = paperById.get(templateId);
     const pages = tab.pages.map((page) => {
@@ -606,7 +706,7 @@ export const useDocStore = create<DocState>((set, get) => ({
   setLandscape: (landscape) => {
     const tab = tabOf(get());
     // PDF pages keep the source orientation; flipping them would be a no-op undo entry.
-    if (!tab || tab.pdf || isMarkdownTab(tab)) return;
+    if (!tab || tab.pdf || isMarkdownTab(tab) || isAuthoringTab(tab)) return;
     get().pushHistory(tab.id);
     set((state) => ({
       tabs: state.tabs.map((item) => (item.id === tab.id ? { ...item, landscape, dirty: true } : item)),
@@ -635,7 +735,7 @@ export const useDocStore = create<DocState>((set, get) => ({
 
   addPage: (templateId, index) => {
     const tab = tabOf(get());
-    if (!tab) return;
+    if (!tab || isAuthoringTab(tab)) return;
     const at = index === undefined ? get().page : Math.max(0, Math.min(index, tab.pages.length));
     get().pushHistory(tab.id);
     const source = tab.pages[at - 1] ?? tab.pages[0];
@@ -1087,6 +1187,7 @@ export const useDocStore = create<DocState>((set, get) => ({
         // Every restored native tab is re-registered with a fresh handle; ids in
         // IndexedDB died with the previous process.
         const tab: DocumentTab = { ...stored, fileId: undefined };
+        if (isAuthoringTab(tab)) return { ...tab, pages: tab.pages ?? [], pageCount: 0 };
         if (isMarkdownTab(tab)) return { ...tab, pages: tab.pages ?? [], pageCount: 0 };
         const pages = tab.pages?.length ? tab.pages : [newPage(tab.templateId)];
         if (tab.pdf?.bytes) {
@@ -1179,8 +1280,8 @@ export const useDocStore = create<DocState>((set, get) => ({
       tabs: restored,
       activeId: activeTab?.id ?? "",
       page: 1,
-      fitMode: !activeTab || isMarkdownTab(activeTab) ? null : "page",
-      zoom: !activeTab || isMarkdownTab(activeTab) ? 1 : 0.8,
+      fitMode: !activeTab || isMarkdownTab(activeTab) || isAuthoringTab(activeTab) ? null : "page",
+      zoom: !activeTab || isMarkdownTab(activeTab) || isAuthoringTab(activeTab) ? 1 : 0.8,
       history: {},
       lastClosedTab: null,
       lastError: missing.length ? `Could not reopen: ${missing.join(", ")}` : null,
@@ -1192,6 +1293,22 @@ export const useDocStore = create<DocState>((set, get) => ({
     const state = get();
     const tab = tabOf(state, tabId);
     if (!tab) return;
+    if (isAuthoringTab(tab)) {
+      const entry = state.history[tab.id];
+      const pushed = pushAuthoringHistory(udmHistoryOf(entry), tab.authoring.udm);
+      set({
+        history: {
+          ...state.history,
+          [tab.id]: {
+            past: entry?.past ?? [],
+            future: entry?.future ?? [],
+            udmPast: pushed.past,
+            udmFuture: pushed.future,
+          },
+        },
+      });
+      return;
+    }
     if (isMarkdownTab(tab)) {
       const entry = state.history[tab.id] ?? { past: [], future: [] };
       const mdPast = [...(entry.mdPast ?? []), tab.markdown.content].slice(-HISTORY_LIMIT);
@@ -1207,7 +1324,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     const state = get();
     const tab = tabOf(state, tabId);
     const page = tab?.pages[pageIndex];
-    if (!tab || !page) return;
+    if (!tab || !page || isAuthoringTab(tab)) return;
     const entry = state.history[tab.id] ?? { past: [], future: [] };
     const snapshot: HistorySnapshot = {
       kind: "page",
@@ -1222,6 +1339,28 @@ export const useDocStore = create<DocState>((set, get) => ({
     const state = get();
     const tab = tabOf(state, tabId);
     if (!tab) return;
+    if (isAuthoringTab(tab)) {
+      const entry = state.history[tab.id];
+      const resolved = undoAuthoringHistory(udmHistoryOf(entry), tab.authoring.udm);
+      if (!entry || !resolved) return;
+      set({
+        tabs: state.tabs.map((item) =>
+          item.id === tab.id && isAuthoringTab(item)
+            ? { ...item, authoring: { ...item.authoring, udm: resolved.next }, dirty: true }
+            : item,
+        ),
+        history: {
+          ...state.history,
+          [tab.id]: {
+            past: entry.past,
+            future: entry.future,
+            udmPast: resolved.entry.past,
+            udmFuture: resolved.entry.future,
+          },
+        },
+      });
+      return;
+    }
     if (isMarkdownTab(tab)) {
       const entry = state.history[tab.id];
       const previous = entry?.mdPast?.[entry.mdPast.length - 1];
@@ -1262,6 +1401,28 @@ export const useDocStore = create<DocState>((set, get) => ({
     const state = get();
     const tab = tabOf(state, tabId);
     if (!tab) return;
+    if (isAuthoringTab(tab)) {
+      const entry = state.history[tab.id];
+      const resolved = redoAuthoringHistory(udmHistoryOf(entry), tab.authoring.udm);
+      if (!entry || !resolved) return;
+      set({
+        tabs: state.tabs.map((item) =>
+          item.id === tab.id && isAuthoringTab(item)
+            ? { ...item, authoring: { ...item.authoring, udm: resolved.next }, dirty: true }
+            : item,
+        ),
+        history: {
+          ...state.history,
+          [tab.id]: {
+            past: entry.past,
+            future: entry.future,
+            udmPast: resolved.entry.past,
+            udmFuture: resolved.entry.future,
+          },
+        },
+      });
+      return;
+    }
     if (isMarkdownTab(tab)) {
       const entry = state.history[tab.id];
       const next = entry?.mdFuture?.[0];
