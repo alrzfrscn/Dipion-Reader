@@ -1049,8 +1049,11 @@ export async function loadAndStripSidecarCore(
     // An incremental file's first `baseByteLength` bytes are the untouched PDF;
     // the tail carries the baked ink. Never let a reopen draw both copies.
     const baseLength = sidecar?.baseByteLength;
-    if (baseLength && baseLength > 0 && baseLength < bytes.length) {
-      return { sidecar, bytes: bytes.slice(0, baseLength) };
+    if (baseLength && baseLength > 0) {
+      if (baseLength < bytes.length && rawBytesEndWithEof(bytes.subarray(0, baseLength))) {
+        return { sidecar, bytes: bytes.slice(0, baseLength) };
+      }
+      throw new Error("PDF Master sidecar points at an invalid incremental base");
     }
     if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
     return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
@@ -1816,43 +1819,57 @@ function isInkStream(pdf: PDFDocument, entry: PDFObject): boolean {
  * stream is found a dedicated tagged stream is appended instead. An original
  * stream is never tagged — stripping would delete real page content.
  */
-function markInkStream(pdf: PDFDocument, page: PDFPage, before: number): void {
+function markInkStream(pdf: PDFDocument, page: PDFPage, before: PDFObject[]): void {
+  const existing = new Set(before);
+  const pushWrapper = pdf.context.getPushGraphicsStateContentStream();
+  const popWrapper = pdf.context.getPopGraphicsStateContentStream();
   const entries = contentStreamEntries(page);
-  const last = entries.length - 1;
-  const lastEntry = entries[last];
-  if (lastEntry && isInkStream(pdf, lastEntry)) return;
-  const stream = lastEntry ? pdf.context.lookup(lastEntry) : null;
-  const ours = stream instanceof PDFContentStream || entries.length > before;
-  const writeContents = (next: PDFObject[]) => {
+  const next = [...entries];
+  const writeContents = (values: PDFObject[]) => {
     const array = PDFArray.withContext(pdf.context);
-    for (const streamRef of next) array.push(streamRef);
+    for (const streamRef of values) array.push(streamRef);
     page.node.set(PDFName.of("Contents"), array);
   };
-  if (ours && stream instanceof PDFContentStream) {
-    // shortcut: reads pdf-lib's private `operators`; upgrade if that field is renamed.
-    const operators = (stream as unknown as { operators: PDFOperator[] }).operators;
-    operators.unshift(PDFOperator.of(PDFOperatorNames.BeginMarkedContent, [PDFName.of(INK_TAG)]));
-    stream.push(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
-    return;
-  }
-  if (ours && stream instanceof PDFRawStream) {
-    // Defensive: pdf-lib draws through PDFContentStream today, but a raw
-    // session stream can be wrapped by rewriting into a new tagged stream.
-    const body = contentStreamBytes(pdf, lastEntry);
-    if (body && !containsAscii(body, INK_MARKER)) {
-      const head = new TextEncoder().encode(`${INK_MARKER} BMC\n`);
-      const tail = new TextEncoder().encode("\nEMC");
-      const wrapped = new Uint8Array(head.length + body.length + tail.length);
-      wrapped.set(head, 0);
-      wrapped.set(body, head.length);
-      wrapped.set(tail, head.length + body.length);
-      const next = [...entries];
-      next[last] = pdf.context.register(PDFRawStream.of(pdf.context.obj({}), wrapped));
-      writeContents(next);
-      return;
+  let tagged = false;
+  let changed = false;
+  for (let index = 0; index < next.length; index += 1) {
+    const entry = next[index];
+    // Only streams created during this export may be tagged; originals and
+    // pdf-lib's q/Q wrappers are never ours to delete.
+    if (existing.has(entry) || entry === pushWrapper || entry === popWrapper) continue;
+    if (isInkStream(pdf, entry)) {
+      tagged = true;
+      continue;
     }
-    if (body) return;
+    const stream = pdf.context.lookup(entry);
+    if (stream instanceof PDFContentStream) {
+      // shortcut: reads pdf-lib's private `operators`; upgrade if that field is renamed.
+      const operators = (stream as unknown as { operators: PDFOperator[] }).operators;
+      operators.unshift(PDFOperator.of(PDFOperatorNames.BeginMarkedContent, [PDFName.of(INK_TAG)]));
+      stream.push(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
+      tagged = true;
+      changed = true;
+      continue;
+    }
+    if (stream instanceof PDFRawStream) {
+      const body = contentStreamBytes(pdf, entry);
+      if (body && !containsAscii(body, INK_MARKER)) {
+        const head = new TextEncoder().encode(`${INK_MARKER} BMC\n`);
+        const tail = new TextEncoder().encode("\nEMC");
+        const wrapped = new Uint8Array(head.length + body.length + tail.length);
+        wrapped.set(head, 0);
+        wrapped.set(body, head.length);
+        wrapped.set(tail, head.length + body.length);
+        next[index] = pdf.context.register(PDFRawStream.of(pdf.context.obj({}), wrapped));
+        tagged = true;
+        changed = true;
+        continue;
+      }
+      if (body && containsAscii(body, INK_MARKER)) tagged = true;
+    }
   }
+  if (changed) writeContents(next);
+  if (tagged) return;
   // No session stream to tag (draws produced nothing): append a dedicated
   // tagged stream so the page still carries a strippable ink marker last.
   const marker = new TextEncoder().encode(`${INK_MARKER} BMC\nEMC`);
@@ -1963,19 +1980,13 @@ function stripBakedInkInPlace(pdf: PDFDocument, sidecar: SerializedDocument | nu
   pdf.getPages().forEach((page, index) => {
     const saved = sidecar.pages[index];
     if (!saved || saved.sourceKind !== "pdf") return;
-    // A page with nothing baked was never touched by the exporter; do not
-    // decompress its (possibly huge) original content streams.
-    if (!saved.annotations.length && !saved.addedRotation && !saved.appliedCropBox) return;
     let keep = contentStreamEntries(page);
-    // Ink streams are appended last. Walk from the end and stop at the first
-    // original stream, so original vector content is never decompressed.
-    let inkAt = keep.length;
-    while (inkAt > 0 && isInkStream(pdf, keep[inkAt - 1])) inkAt -= 1;
-    if (inkAt < keep.length) {
-      const withoutInk = keep.slice(0, inkAt);
-      // Never blank a page that had original content: if every stream carried
-      // the marker, something is wrong with the file, so leave it alone.
-      if (withoutInk.length > 0 || (saved.cleanStreamCount ?? 0) === 0) {
+    // Remove every marked stream on the page, wherever it sits; an original
+    // stream never carries the tag. If that would leave a page that claims
+    // original content with nothing, the file is corrupt: keep it untouched.
+    const withoutInk = keep.filter((entry) => !isInkStream(pdf, entry));
+    if (withoutInk.length !== keep.length) {
+      if (!(withoutInk.length === 0 && (saved.cleanStreamCount ?? 0) > 0)) {
         keep = withoutInk;
         changed = true;
         setContents(page, keep);
@@ -1985,7 +1996,7 @@ function stripBakedInkInPlace(pdf: PDFDocument, sidecar: SerializedDocument | nu
     // pdf-lib wraps a copied page in `q`/`Q` streams before appending ink.
     // Remove that wrapper as well, or every save/reopen cycle nests another pair.
     // Run this after the ink removal so the last remaining stream is the Q.
-    while (keep.length >= 3) {
+    while (keep.length >= 2) {
       const first = trimmedContent(keep[0]);
       const last = trimmedContent(keep[keep.length - 1]);
       if (first !== "q" || last !== "Q") break;
@@ -2159,6 +2170,7 @@ async function applyExportPage(
   }
 
   const cleanStreamCount = fromPdf ? contentStreamCount(page) : undefined;
+  const beforeInk = fromPdf ? contentStreamEntries(page) : [];
   const wrapInSourceSpace = Boolean(matrix && pageInput.annotations.length > 0 && !isIdentityMatrix(matrix));
   if (wrapInSourceSpace && matrix) {
     page.pushOperators(PDFOperator.of(PDFOperatorNames.PushGraphicsState));
@@ -2196,7 +2208,7 @@ async function applyExportPage(
   if (wrapInSourceSpace) page.pushOperators(PDFOperator.of(PDFOperatorNames.PopGraphicsState));
   // Editable pages bake their ink for other viewers, inside a stream a reopen strips.
   if (!flatten && fromPdf && pageInput.annotations.length > 0) {
-    markInkStream(pdf, page, cleanStreamCount ?? 0);
+    markInkStream(pdf, page, beforeInk);
   }
   return {
     sourceKind: fromPdf ? "pdf" : "paper",
@@ -2419,9 +2431,20 @@ export async function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode
     if (tab.pdf.baseLength && sourceBytes.length > tab.pdf.baseLength) {
       sourceBytes = sourceBytes.slice(0, tab.pdf.baseLength);
     }
-    sourceBytes = (await loadAndStripSidecar(sourceBytes).catch(() => null))?.bytes ?? sourceBytes;
     // Freshly read for this export only, so the worker may take ownership.
     transferSource = true;
+  }
+  if (sourceBytes && hasSidecarMarker(sourceBytes)) {
+    try {
+      sourceBytes = (await loadAndStripSidecar(sourceBytes)).bytes;
+    } catch (error) {
+      throw new Error(
+        `Could not clean saved annotations from the source PDF: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  if (!sourceBytes && tab.pdf?.native && tab.pages.some((page) => page.pdf?.pageNumber !== undefined)) {
+    throw new Error("The source PDF file is missing or unavailable. Restore it before saving or exporting.");
   }
   return {
     title: tab.title,

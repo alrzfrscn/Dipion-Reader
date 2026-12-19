@@ -207,7 +207,8 @@ async function attachPdfBytes(db: IDBDatabase, tabs: DocumentTab[]): Promise<Doc
   const blobs = new Map<string, Uint8Array>();
   await Promise.all(
     tabs.map(async (tab) => {
-      if (!tab.pdf || tab.pdf.bytes) return;
+      // A native streaming tab must not resurrect old full-file bytes from IndexedDB.
+      if (!tab.pdf || tab.pdf.bytes || tab.pdf.native) return;
       const value = await requestValue<Uint8Array>(blobStore, tab.id);
       if (value instanceof Uint8Array) blobs.set(tab.id, value);
     }),
@@ -219,6 +220,7 @@ async function attachPdfBytes(db: IDBDatabase, tabs: DocumentTab[]): Promise<Doc
     return {
       ...tab,
       pdf: {
+        ...tab.pdf,
         url: tab.pdf?.url ?? "",
         name: tab.pdf?.name ?? tab.title,
         pageCount: tab.pdf?.pageCount ?? tab.pages.length,

@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocumentPage, DocumentTab } from "../lib/types";
+import type { PenAnnotation } from "../lib/annotationTypes";
+import { exportInputFromTab } from "../lib/pdfEngine";
 import { useDocStore } from "./useDocStore";
+import { useUIStore } from "./useUIStore";
 
 function page(id: string, templateId = "paper-000"): DocumentPage {
   return { id, templateId, rotation: 0, annotations: [] };
@@ -194,6 +197,38 @@ describe("duplicating a tab", () => {
     expect(copy?.filePath).toBeUndefined();
     expect(source.filePath).toBe("C:\\docs\\original.pdf");
   });
+
+  it("drops native save targets so a duplicate cannot incrementally overwrite the original", () => {
+    const source: DocumentTab = {
+      ...tabWith([page("p1")]),
+      filePath: "C:\\docs\\original.pdf",
+      fileId: "file-7",
+      pdf: {
+        url: "pmpdf://file-7",
+        name: "original.pdf",
+        pageCount: 1,
+        bookmarks: [],
+        native: true,
+        baseLength: 2048,
+        nativePath: "C:\\docs\\original.pdf",
+      },
+    };
+    useDocStore.setState({ tabs: [source], activeId: source.id, page: 1, history: {}, lastClosedTab: null });
+
+    useDocStore.getState().duplicateTab(source.id);
+
+    const state = useDocStore.getState();
+    const copy = state.tabs.find((tab) => tab.id === state.activeId);
+    const original = state.tabs.find((tab) => tab.id === source.id);
+    expect(copy?.filePath).toBeUndefined();
+    expect(copy?.fileId).toBe("file-7");
+    expect(copy?.pdf?.native).toBe(true);
+    expect(copy?.pdf?.nativePath).toBeUndefined();
+    expect(copy?.pdf?.baseLength).toBeUndefined();
+    expect(copy?.dirty).toBe(true);
+    expect(original?.pdf?.nativePath).toBe("C:\\docs\\original.pdf");
+    expect(original?.pdf?.baseLength).toBe(2048);
+  });
 });
 
 describe("workspace restore", () => {
@@ -248,6 +283,98 @@ describe("workspace restore", () => {
     expect(state.lastClosedTab).toBeNull();
     expect(state.activeId).toBe(restored.id);
     expect(state.page).toBe(1);
+  });
+
+  it("keeps annotations when a restored native PDF was moved or deleted", async () => {
+    const pen: PenAnnotation = {
+      id: "pen-1",
+      type: "pen",
+      points: [[10, 10, 0.5]],
+      color: "#101114",
+      thicknessMm: 1,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const stored: DocumentTab = {
+      ...tabWith([
+        {
+          ...page("p1"),
+          annotations: [pen],
+          pdf: { url: "pmpdf://old", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ]),
+      filePath: "C:\\docs\\moved.pdf",
+      pdf: {
+        url: "pmpdf://old",
+        name: "moved.pdf",
+        pageCount: 1,
+        bookmarks: [],
+        native: true,
+        nativePath: "C:\\docs\\moved.pdf",
+      },
+    };
+    useDocStore.setState({ tabs: [stored], activeId: stored.id, page: 1, history: {}, lastClosedTab: null });
+
+    await useDocStore.getState().restore([stored], stored.id);
+
+    const state = useDocStore.getState();
+    const restored = state.tabs[0];
+    expect(state.lastError).toBe("Could not reopen: Bookmarks");
+    expect(restored.pages[0].annotations.map((annotation) => annotation.id)).toEqual(["pen-1"]);
+    expect(restored.pages[0].pdf?.url).toBe("");
+    expect(restored.pdf?.url).toBe("");
+    expect(restored.fileId).toBeUndefined();
+    await expect(exportInputFromTab(restored, "editable")).rejects.toThrow(
+      "The source PDF file is missing or unavailable. Restore it before saving or exporting.",
+    );
+  });
+
+  it("warns and never treats dirty bytes as an incremental base when stripping fails on restore", async () => {
+    const broken = new TextEncoder().encode("%PDF-1.4\n/PDFMasterAnnotations (pm1:broken)\n");
+    const invoke = vi.fn(async (command: string) => {
+      if (command === "restore_native_file") {
+        return {
+          id: "file-side",
+          path: "C:\\docs\\side.pdf",
+          name: "side.pdf",
+          size: 4096,
+          hasSidecar: true,
+        };
+      }
+      if (command === "read_file_raw") return broken.slice().buffer;
+      throw new Error(`unexpected ${command}`);
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    useUIStore.setState({ toast: null, saving: false });
+    const stored: DocumentTab = {
+      ...tabWith([page("p1")]),
+      filePath: "C:\\docs\\side.pdf",
+      pdf: {
+        url: "pmpdf://old",
+        name: "side.pdf",
+        pageCount: 1,
+        bookmarks: [],
+        native: true,
+        nativePath: "C:\\docs\\side.pdf",
+      },
+    };
+    useDocStore.setState({ tabs: [stored], activeId: stored.id, page: 1, history: {}, lastClosedTab: null });
+    try {
+      await useDocStore.getState().restore([stored], stored.id);
+
+      const restored = useDocStore.getState().tabs[0];
+      expect(useUIStore.getState().toast).toBe(
+        "This PDF Master file could not be cleaned on open; annotations may appear baked in.",
+      );
+      expect(restored.fileId).toBe("file-side");
+      expect(restored.pdf?.native).toBe(true);
+      expect(restored.pdf?.nativePath).toBe("C:\\docs\\side.pdf");
+      expect(restored.pdf?.baseLength).toBeUndefined();
+      expect(restored.pdf?.bytes).toEqual(broken);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

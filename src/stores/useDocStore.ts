@@ -450,6 +450,12 @@ export const useDocStore = create<DocState>((set, get) => ({
           })),
         }
       : null;
+    if (pdf) {
+      // A duplicate is a new document: keep the old file id only as a read-only
+      // source base, never as an incremental save target.
+      delete pdf.nativePath;
+      delete pdf.baseLength;
+    }
     // A duplicate is a new document: Ctrl+S on it must never overwrite the original file.
     const { filePath: _discardedPath, ...sourceWithoutPath } = source;
     const tab: DocumentTab = {
@@ -1061,7 +1067,15 @@ export const useDocStore = create<DocState>((set, get) => ({
   },
   setFilePath: (tabId, filePath) => {
     set((state) => ({
-      tabs: state.tabs.map((tab) => (tab.id === tabId ? { ...tab, filePath } : tab)),
+      tabs: state.tabs.map((tab) =>
+        tab.id === tabId
+          ? {
+              ...tab,
+              filePath,
+              ...(tab.pdf?.native ? { pdf: { ...tab.pdf, nativePath: filePath } } : {}),
+            }
+          : tab,
+      ),
     }));
   },
   clearTabBaseLength: (tabId) => {
@@ -1134,7 +1148,7 @@ export const useDocStore = create<DocState>((set, get) => ({
           };
         }
         try {
-          if (meta.inlineSidecar) {
+          if (meta.inlineSidecar && decodeSidecar(meta.inlineSidecar)) {
             const url = nativePdfUrl(meta.id);
             return {
               ...tab,
@@ -1147,7 +1161,14 @@ export const useDocStore = create<DocState>((set, get) => ({
           }
           if (meta.hasSidecar) {
             let bytes = await nativeReadFile(meta.id);
-            bytes = (await stripSidecarResilient(bytes))?.bytes ?? bytes;
+            const loaded = await stripSidecarResilient(bytes);
+            if (loaded) {
+              bytes = loaded.bytes;
+            } else {
+              useUIStore
+                .getState()
+                .setToast("This PDF Master file could not be cleaned on open; annotations may appear baked in.");
+            }
             const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
             return {
               ...tab,

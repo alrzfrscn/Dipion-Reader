@@ -36,7 +36,11 @@ export function useDiskAutoSave(): void {
     let pendingSaveUnsub: (() => void) | null = null;
 
     const flushTab = async (id: string): Promise<void> => {
-      if (strokeActive || useUIStore.getState().saving) return;
+      if (strokeActive) return; // pm:stroke-end reschedules.
+      if (useUIStore.getState().saving) {
+        schedule();
+        return;
+      }
       const tab = useDocStore.getState().tabs.find((item) => item.id === id);
       if (!tab || !tab.dirty) {
         pendingDirty.delete(id);
@@ -47,11 +51,15 @@ export function useDiskAutoSave(): void {
         return;
       }
       const saved = await saveTabDocument(id, "editable", false, { silent: true });
-      if (saved) {
-        const current = useDocStore.getState().tabs.find((item) => item.id === id);
-        if (!current?.dirty) pendingDirty.delete(id);
-      } else if (isSilentSavePaused(id)) {
+      const current = useDocStore.getState().tabs.find((item) => item.id === id);
+      if (!current?.dirty) {
         pendingDirty.delete(id);
+      } else if (isSilentSavePaused(id) || !canAutoSaveTab(current)) {
+        pendingDirty.delete(id);
+      } else if (saved || useUIStore.getState().saving) {
+        // An edit landed while the silent save was running (or another save
+        // blocked it): retry once the current save is done.
+        schedule();
       }
     };
 
