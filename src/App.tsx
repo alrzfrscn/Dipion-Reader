@@ -379,11 +379,11 @@ export default function App() {
       if (action && DOCUMENT_ACTIONS.has(action) && useDocStore.getState().tabs.length === 0) return;
       const activeState = useDocStore.getState();
       const markdownActive = isMarkdownTab(activeState.tabs.find((item) => item.id === activeState.activeId));
-      // A modal owns the keyboard; only the palette shortcut may still toggle it.
+      // A modal owns the keyboard; only an already-open palette can toggle itself.
       if (modalOpen) {
-        if (action === "palette") {
+        if (action === "palette" && ui.paletteOpen) {
           event.preventDefault();
-          ui.setPaletteOpen(!ui.paletteOpen);
+          ui.setPaletteOpen(false);
         }
         return;
       }
@@ -533,7 +533,10 @@ export default function App() {
         return;
       }
       if (action && TOOL_BY_ID.has(action as ToolId)) {
-        if (!markdownActive && !modalOpen) setTool(action as ToolId);
+        if (!markdownActive && !modalOpen) {
+          setTool(action as ToolId);
+          if (action === "formula") window.dispatchEvent(new Event("pm:open-formula"));
+        }
         return;
       }
 

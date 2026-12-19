@@ -131,6 +131,8 @@ export interface FormulaAnnotation extends AnnotationBase {
   heightMm: number;
   color: string;
   fontSizePt: number;
+  /** Absent on formulas saved before display-mode support; treated as true. */
+  displayMode?: boolean;
   fillColor: string;
   fillTransparent: boolean;
   rotation: number;
@@ -195,6 +197,7 @@ export interface AnnotationPatch {
   autoFit?: boolean;
   rotation?: number;
   latex?: string;
+  displayMode?: boolean;
   xMm?: number;
   yMm?: number;
   widthMm?: number;

@@ -154,7 +154,7 @@ export function ColorRow({
       <div className="field-label">
         <span>{label}</span>
         <span className="flex items-center gap-1.5">
-          <span className="field-value">{value ?? "None"}</span>
+          <span className="field-value">{value ?? (allowNone ? "Transparent" : "None")}</span>
           {allowNone && (
             <button
               type="button"

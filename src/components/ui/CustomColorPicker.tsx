@@ -120,7 +120,8 @@ export function CustomColorPicker({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      event.stopPropagation();
+      event.preventDefault();
+      event.stopImmediatePropagation();
       setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -211,7 +212,7 @@ export function CustomColorPicker({
         <div
           ref={popoverRef}
           data-pm-color-picker="true"
-          className="menu-surface anim-in fixed z-[100] w-[244px] rounded-2xl p-2.5"
+          className="menu-surface anim-in fixed z-[210] w-[244px] rounded-2xl p-2.5"
           style={{ left: position?.left ?? -9999, top: position?.top ?? -9999 }}
           onPointerDown={(event) => event.stopPropagation()}
         >

@@ -43,7 +43,7 @@ export async function readImageFile(file: File): Promise<RasterImage> {
 }
 
 const PT_TO_MM_RASTER = 25.4 / 72;
-const MAX_RASTER_SIDE = 4096;
+export const MAX_RASTER_SIDE = 4096;
 const TARGET_TEXT_DPI = 300;
 
 /**
@@ -203,6 +203,15 @@ async function drawSvgElement(
   clone.setAttribute("width", String(widthPx));
   clone.setAttribute("height", String(heightPx));
   clone.setAttribute("preserveAspectRatio", "none");
+  // An SVG data URL cannot load KaTeX's external web fonts, so snapshot copies
+  // swap the live KaTeX HTML for the native MathML rendering already carried
+  // by the same formula view.
+  for (const node of clone.querySelectorAll<HTMLElement>("[data-formula-mathml]")) {
+    const mathml = node.getAttribute("data-formula-mathml");
+    if (!mathml) continue;
+    node.innerHTML = mathml;
+    node.style.fontFamily = "'Cambria Math','STIX Two Math','Segoe UI Symbol',serif";
+  }
   const markup = inlineVars(new XMLSerializer().serializeToString(clone));
   const image = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`);
   context.drawImage(image, 0, 0, widthPx, heightPx);

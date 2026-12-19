@@ -57,12 +57,20 @@ export function Select<T extends string | number>({ value, options, onChange, ar
       setOpen(false);
     };
     const onResize = () => setOpen(false);
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close(true);
+    };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onResize);
     };
   }, [open]);

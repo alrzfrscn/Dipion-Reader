@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { presets } from "../lib/data";
 import { factoryStamps } from "../lib/stampCatalog";
-import { BASE_PROPS, presetPatch, presetsFor } from "../lib/presets";
+import { BASE_PROPS, FORMULA_DEFAULT_PROPS, presetPatch, presetsFor } from "../lib/presets";
 import { applyToolPatch } from "../lib/sync";
 import { isShapeTool, TOOLS } from "../lib/tools";
 import type { Preset, ShapeTool, ToolId, ToolProps } from "../lib/types";
@@ -13,6 +13,7 @@ function initialProps(): Record<ToolId, ToolProps> {
     const factory = presetsFor(tool.id, presets)[0];
     map[tool.id] = { ...BASE_PROPS, ...(factory ? presetPatch(factory) : {}) };
   }
+  map.formula = { ...map.formula, ...FORMULA_DEFAULT_PROPS };
   return map;
 }
 

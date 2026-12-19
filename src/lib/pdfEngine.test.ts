@@ -1123,6 +1123,46 @@ describe("PDF engine", () => {
     expect(sidecar?.pages[0].annotations[1]).toMatchObject({ type: "formula", latex: "E = mc^2" });
   });
 
+  it("round-trips rotated and filled formulas in sidecar and flattened exports", async () => {
+    const styled: FormulaAnnotation = {
+      ...formula,
+      id: "formula-rotated",
+      latex: "\\frac{a}{b}",
+      rotation: 45,
+      fillTransparent: false,
+      fillColor: "#fff3b0",
+      displayMode: false,
+      opacity: 0.8,
+    };
+    const page = { templateId: "paper-000", landscape: false, rotation: 0 as const, widthMm: 210, heightMm: 297 };
+    const editable = await exportPdf({
+      title: "Formula styled",
+      mode: "editable",
+      pages: [{ ...page, annotations: [styled] }],
+    });
+    const sidecar = await loadSidecar(editable);
+    const saved = sidecar?.pages[0].annotations[0];
+    expect(saved).toMatchObject({
+      id: "formula-rotated",
+      type: "formula",
+      latex: "\\frac{a}{b}",
+      rotation: 45,
+      fillTransparent: false,
+      fillColor: "#fff3b0",
+      displayMode: false,
+      opacity: 0.8,
+    });
+    expect((await PDFDocument.load(editable)).getPageCount()).toBe(1);
+
+    const flattened = await exportPdf({
+      title: "Formula styled flat",
+      mode: "flattened",
+      pages: [{ ...page, annotations: [styled] }],
+    });
+    expect(flattened.byteLength).toBeGreaterThan(100);
+    expect((await PDFDocument.load(flattened)).getPageCount()).toBe(1);
+  });
+
   it("exports non-WinAnsi text without aborting the save", async () => {
     const samples = ["بیوشیمی کلیه", "中文", "Привет"];
     const annotations = samples.map((value, index) => ({
