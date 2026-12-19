@@ -1,4 +1,6 @@
 import type { DocumentPage, DocumentTab, PdfBookmark, PdfPageSource, ThemeName, ToolId } from "./types";
+import type { AuthoringPayload, TabKind } from "../authoring-core/tabs/types";
+import type { UdmDocument } from "../authoring-core/core-model/types";
 import type { Annotation } from "./annotationTypes";
 import { sanitizeAnnotation } from "./annotationSanitize";
 import { useCustomStampStore, type CustomStamp } from "./customStamps";
@@ -130,6 +132,17 @@ export async function deleteWorkspaceBlob(tabId: string, keepIds?: string[]): Pr
   }
 }
 
+/**
+ * The IndexedDB per-tab record: no native handle, and PDF bytes moved to the
+ * blob store. Authoring payloads (kind + UDM) serialize as plain JSON.
+ */
+export function serializeTabRecord(tab: DocumentTab): DocumentTab {
+  if (tab.pdf?.bytes) {
+    return { ...tab, fileId: undefined, pdf: { ...tab.pdf, bytes: undefined } };
+  }
+  return { ...tab, fileId: undefined };
+}
+
 export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Promise<boolean> {
   const db = await openDb();
   if (!db) return false;
@@ -144,9 +157,9 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
     if (savedTabRefs.get(tab.id) === tab) continue;
     if (tab.pdf?.bytes) {
       blobs.set(tab.id, tab.pdf.bytes);
-      changed.push({ ...tab, fileId: undefined, pdf: { ...tab.pdf, bytes: undefined } });
+      changed.push(serializeTabRecord(tab));
     } else {
-      changed.push({ ...tab, fileId: undefined });
+      changed.push(serializeTabRecord(tab));
     }
   }
   const meta: WorkspaceMeta = { version: 2, savedAt: new Date().toISOString(), activeId, tabIds };
@@ -516,8 +529,51 @@ function sanitizeMarkdown(value: unknown): DocumentTab["markdown"] | null | unde
   };
 }
 
+const AUTHORING_KINDS = new Set<TabKind>(["board", "doc", "sheet", "deck"]);
+const AUTHORING_FORMATS = new Set<NonNullable<AuthoringPayload["format"]>>(["sci", "docx", "xlsx", "pptx"]);
+
+/** Validates the minimal UDM envelope; unknown node attrs pass through for forward compatibility. */
+function sanitizeAuthoring(value: unknown, kind: unknown): AuthoringPayload | null {
+  if (typeof kind !== "string" || !AUTHORING_KINDS.has(kind as TabKind)) return null;
+  if (!isRecord(value) || !isRecord(value.udm)) return null;
+  const udm = value.udm;
+  if (typeof udm.schemaVersion !== "string" || !udm.schemaVersion.startsWith("udm@")) return null;
+  if (typeof udm.documentId !== "string" || !udm.documentId) return null;
+  if (typeof udm.rootId !== "string" || !udm.rootId) return null;
+  if (!isRecord(udm.nodes) || !isRecord(udm.nodes[udm.rootId])) return null;
+  const payload: AuthoringPayload = { udm: value.udm as unknown as UdmDocument };
+  if (typeof value.format === "string" && AUTHORING_FORMATS.has(value.format as NonNullable<AuthoringPayload["format"]>)) {
+    payload.format = value.format as AuthoringPayload["format"];
+  }
+  if (isRecord(value.shadow) && typeof value.shadow.packageHash === "string" && Array.isArray(value.shadow.unknownParts)) {
+    payload.shadow = {
+      packageHash: value.shadow.packageHash,
+      unknownParts: value.shadow.unknownParts.filter((part): part is string => typeof part === "string"),
+    };
+  }
+  return payload;
+}
+
 function sanitizeTab(value: unknown): DocumentTab | null {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.title !== "string") return null;
+  if (typeof value.kind === "string" && AUTHORING_KINDS.has(value.kind as TabKind)) {
+    const authoring = sanitizeAuthoring(value.authoring, value.kind);
+    if (!authoring) return null;
+    const tab: DocumentTab = {
+      ...(value as unknown as DocumentTab),
+      pages: [],
+      pageCount: 0,
+      landscape: typeof value.landscape === "boolean" ? value.landscape : false,
+      kind: value.kind as TabKind,
+      authoring,
+    };
+    // A backup from elsewhere must not name a file Ctrl+S would silently overwrite.
+    delete tab.filePath;
+    delete tab.fileId;
+    delete tab.pdf;
+    delete tab.markdown;
+    return tab;
+  }
   const markdown = sanitizeMarkdown(value.markdown);
   if (markdown === null) return null;
   if (markdown) {
