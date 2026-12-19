@@ -232,7 +232,7 @@ function drawNode(ctx: CanvasLike, node: SceneNode): void {
     case 'image': {
       if (b.w <= 0 || b.h <= 0) break;
       const rasterKey = typeof node.attrs.rasterKey === 'string' ? node.attrs.rasterKey : null;
-      const bitmap = rasterKey ? bitmapRegistry.get(rasterKey) : undefined;
+      const bitmap = (rasterKey ? bitmapRegistry.get(rasterKey) : undefined) ?? bitmapRegistry.get(`node:${node.id}`);
       if (bitmap) {
         ctx.drawImage(bitmap, b.x, b.y, b.w, b.h);
         // A light border keeps the page edge visible on white boards.

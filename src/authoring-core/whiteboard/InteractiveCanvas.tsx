@@ -18,19 +18,27 @@ export interface InteractiveCanvasProps {
   initialState?: Partial<Pick<WhiteboardStoreState, 'scene' | 'camera' | 'selectedIds' | 'activeTool'>>;
   /** Show a minimal built-in toolbar (default: true). */
   showToolbar?: boolean;
+  /** Called when scene/selection changes (for persistence). */
+  onStateChange?: (state: WhiteboardStoreState) => void;
 }
 
 type DragMode =
   | { kind: 'none' }
   | { kind: 'pan'; pointerId: number; lastX: number; lastY: number }
-  | { kind: 'rect'; pointerId: number; startWorld: { x: number; y: number }; currentWorld: { x: number; y: number } }
-  | { kind: 'ink'; pointerId: number; points: InkPoint[] };
+  | { kind: 'shape'; tool: 'rect' | 'ellipse' | 'arrow' | 'line'; pointerId: number; startWorld: { x: number; y: number }; currentWorld: { x: number; y: number } }
+  | { kind: 'ink'; tool: 'pen' | 'highlighter'; pointerId: number; points: InkPoint[] };
 
 const TOOL_BUTTONS: Array<{ id: WhiteboardToolId; label: string }> = [
   { id: 'select', label: 'Select' },
   { id: 'pan', label: 'Pan' },
   { id: 'pen', label: 'Pen' },
+  { id: 'highlighter', label: 'Marker' },
+  { id: 'eraser', label: 'Eraser' },
   { id: 'rect', label: 'Rect' },
+  { id: 'ellipse', label: 'Ellipse' },
+  { id: 'arrow', label: 'Arrow' },
+  { id: 'line', label: 'Line' },
+  { id: 'text', label: 'Text' },
 ];
 
 function clampZoom(z: number): number {
@@ -38,28 +46,47 @@ function clampZoom(z: number): number {
   return Math.min(32, Math.max(0.1, z));
 }
 
-function makeRectNode(id: string, start: { x: number; y: number }, end: { x: number; y: number }): SceneNode {
+function makeShapeNode(kind: 'rect' | 'ellipse' | 'arrow' | 'line', id: string, start: { x: number; y: number }, end: { x: number; y: number }): SceneNode {
   const x = Math.min(start.x, end.x);
   const y = Math.min(start.y, end.y);
   const w = Math.max(1, Math.abs(end.x - start.x));
   const h = Math.max(1, Math.abs(end.y - start.y));
+  const isLine = kind === 'line' || kind === 'arrow';
   return {
     id,
     type: 'shape',
     parent: null,
     children: [],
     transform: { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 },
-    bounds: { x, y, w, h },
-    attrs: { kind: 'rect', stroke: '#2563eb', fill: 'rgba(37,99,235,0.08)', lineWidth: 2 },
+    bounds: isLine ? { x: start.x, y: start.y, w: end.x - start.x, h: end.y - start.y } : { x, y, w, h },
+    attrs: kind === 'rect'
+      ? { kind: 'rect', stroke: '#2563eb', fill: 'rgba(37,99,235,0.08)', lineWidth: 2 }
+      : kind === 'ellipse'
+        ? { kind: 'ellipse', stroke: '#0f766e', fill: 'rgba(15,118,110,0.08)', lineWidth: 2 }
+        : kind === 'arrow'
+          ? { kind: 'arrow', stroke: '#dc2626', lineWidth: 2 }
+          : { kind: 'line', stroke: '#334155', lineWidth: 2 },
   };
 }
 
-function makeInkStroke(id: string, points: InkPoint[]): InkStroke {
+function makeTextNode(id: string, at: { x: number; y: number }): SceneNode {
   return {
     id,
-    tool: 'pen',
-    color: '#111827',
-    width: 2,
+    type: 'text',
+    parent: null,
+    children: [],
+    transform: { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 },
+    bounds: { x: at.x, y: at.y, w: 180, h: 32 },
+    attrs: { text: 'Text', font: '18px sans-serif', fill: '#0f172a' },
+  };
+}
+
+function makeInkStroke(id: string, points: InkPoint[], tool: 'pen' | 'highlighter' = 'pen'): InkStroke {
+  return {
+    id,
+    tool,
+    color: tool === 'highlighter' ? '#f59e0b' : '#111827',
+    width: tool === 'highlighter' ? 10 : 2,
     points,
   };
 }
@@ -78,6 +105,7 @@ export function InteractiveCanvas({
   className,
   initialState,
   showToolbar = true,
+  onStateChange,
 }: InteractiveCanvasProps) {
   const [state, dispatch] = useReducer(
     whiteboardReducer,
@@ -91,6 +119,15 @@ export function InteractiveCanvas({
       return base;
     },
   );
+
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
+  const lastReportedSceneRef = useRef(state.scene);
+  useEffect(() => {
+    if (lastReportedSceneRef.current === state.scene) return;
+    lastReportedSceneRef.current = state.scene;
+    onStateChangeRef.current?.(state);
+  }, [state]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<DragMode>({ kind: 'none' });
@@ -145,6 +182,28 @@ export function InteractiveCanvas({
     }
   }, [state.scene, camera, previewRect, previewInk]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const byKey: Record<string, WhiteboardToolId> = { v: 'select', h: 'pan', p: 'pen', m: 'highlighter', e: 'eraser', r: 'rect', o: 'ellipse', a: 'arrow', l: 'line', t: 'text' };
+      const tool = byKey[key];
+      if (tool) {
+        e.preventDefault();
+        dispatch({ type: 'setTool', tool });
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        dispatch({ type: 'deleteSelection' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const setTool = useCallback((tool: WhiteboardToolId) => {
     dispatch({ type: 'setTool', tool } satisfies WhiteboardAction);
   }, []);
@@ -175,21 +234,38 @@ export function InteractiveCanvas({
       return;
     }
 
-    if (tool === 'rect') {
-      dragRef.current = { kind: 'rect', pointerId: e.pointerId, startWorld: world, currentWorld: world };
+    if (tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'line') {
+      dragRef.current = { kind: 'shape', tool, pointerId: e.pointerId, startWorld: world, currentWorld: world };
       capture();
-      setPreviewRect(makeRectNode('preview', world, world));
+      setPreviewRect(makeShapeNode(tool, 'preview', world, world));
       return;
     }
 
     if (tool === 'pen' || tool === 'highlighter') {
       const p: InkPoint = { x: world.x, y: world.y, t: Date.now(), pressure: e.pressure || 0.5 };
-      dragRef.current = { kind: 'ink', pointerId: e.pointerId, points: [p] };
+      dragRef.current = { kind: 'ink', tool, pointerId: e.pointerId, points: [p] };
       capture();
-      setPreviewInk(makeInkStroke('preview-ink', [p]));
+      setPreviewInk(makeInkStroke('preview-ink', [p], tool));
       return;
     }
-  }, [camera, state.activeTool]);
+
+    if (tool === 'text') {
+      dispatch({ type: 'addShape', node: makeTextNode(nextId('text'), world) });
+      return;
+    }
+
+    if (tool === 'eraser') {
+      // Simple hit erase: delete topmost node whose bounds contain the point.
+      const hit = [...Object.values(state.scene.nodes)]
+        .reverse()
+        .find((n) => n.id !== state.scene.rootId && world.x >= n.bounds.x && world.x <= n.bounds.x + n.bounds.w && world.y >= n.bounds.y && world.y <= n.bounds.y + n.bounds.h);
+      if (hit) {
+        dispatch({ type: 'select', ids: [hit.id] });
+        dispatch({ type: 'deleteSelection' });
+      }
+      return;
+    }
+  }, [camera, state.activeTool, state.scene, nextId]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current;
@@ -206,10 +282,10 @@ export function InteractiveCanvas({
       return;
     }
 
-    if (drag.kind === 'rect') {
+    if (drag.kind === 'shape') {
       const next = { ...drag, currentWorld: world };
       dragRef.current = next;
-      setPreviewRect(makeRectNode('preview', next.startWorld, next.currentWorld));
+      setPreviewRect(makeShapeNode(drag.tool, 'preview', next.startWorld, next.currentWorld));
       return;
     }
 
@@ -217,7 +293,7 @@ export function InteractiveCanvas({
       const p: InkPoint = { x: world.x, y: world.y, t: Date.now(), pressure: e.pressure || 0.5 };
       const points = [...drag.points, p];
       dragRef.current = { ...drag, points };
-      setPreviewInk(makeInkStroke('preview-ink', points));
+      setPreviewInk(makeInkStroke('preview-ink', points, drag.tool));
     }
   }, [camera]);
 
@@ -225,12 +301,12 @@ export function InteractiveCanvas({
     const drag = dragRef.current;
     if (drag.kind === 'none' || drag.pointerId !== e.pointerId) return;
 
-    if (drag.kind === 'rect') {
+    if (drag.kind === 'shape') {
       const screen = pointFromEvent(e);
       const world = screenToWorld(camera, screen);
-      const node = makeRectNode(nextId('rect'), drag.startWorld, world);
+      const node = makeShapeNode(drag.tool, nextId(drag.tool), drag.startWorld, world);
       // Only add if it has some size.
-      if (node.bounds.w > 1 || node.bounds.h > 1) {
+      if (Math.abs(node.bounds.w) > 1 || Math.abs(node.bounds.h) > 1) {
         dispatch({ type: 'addShape', node });
       }
       setPreviewRect(null);
@@ -239,7 +315,7 @@ export function InteractiveCanvas({
       const world = screenToWorld(camera, screen);
       const points = [...drag.points, { x: world.x, y: world.y, t: Date.now(), pressure: e.pressure || 0.5 } as InkPoint];
       if (points.length > 1) {
-        const stroke = makeInkStroke(nextId('ink'), points);
+        const stroke = makeInkStroke(nextId(drag.tool), points, drag.tool);
         dispatch({ type: 'addInkStroke', stroke, nodeId: stroke.id });
       }
       setPreviewInk(null);
