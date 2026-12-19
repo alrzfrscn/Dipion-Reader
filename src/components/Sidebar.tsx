@@ -211,7 +211,7 @@ function PageThumb({ tab, page, active, index, onClick }: { tab: DocumentTab; pa
               transformOrigin: "center",
             }}
           >
-            <PaperSheet template={pageTemplate(page)} landscape={tab.landscape} />
+            <PaperSheet template={pageTemplate(page)} landscape={tab.landscape} ink={page.paperInk ?? tab.paperInk} />
           </span>
         )}
         {page.annotations.length > 0 && (

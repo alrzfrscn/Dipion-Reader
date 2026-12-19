@@ -136,6 +136,8 @@ interface PageViewProps {
   widthMm: number;
   heightMm: number;
   landscape: boolean;
+  /** Ink tone override; falls back to the tab's tone when absent. */
+  paperInk?: string;
   pageCount: number;
   scale: number;
   panMode: boolean;
@@ -159,6 +161,7 @@ const PageView = memo(function PageView({
   widthMm,
   heightMm,
   landscape,
+  paperInk,
   pageCount,
   scale,
   panMode,
@@ -241,7 +244,7 @@ const PageView = memo(function PageView({
                 />
               </div>
             ) : (
-              <PaperSheet template={template} landscape={landscape} aux={auxLines} shadow={false} />
+              <PaperSheet template={template} landscape={landscape} ink={paperInk} aux={auxLines} shadow={false} />
             )}
             <GridOverlay styleName={gridStyle} widthMm={widthMm} heightMm={heightMm} prefix={`${tabId}-${page.id}`} />
             <SearchHighlights pageIndex={index} widthMm={widthMm} heightMm={heightMm} />
@@ -1273,6 +1276,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
           widthMm={size.widthMm}
           heightMm={size.heightMm}
           landscape={tab.landscape}
+          paperInk={item.paperInk ?? tab.paperInk}
           pageCount={tab.pages.length}
           scale={zoom}
           panMode={canPan}

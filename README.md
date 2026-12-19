@@ -47,7 +47,7 @@ Requires Node 20+ (developed on Node 26, Windows 11).
 ### Documents, pages and storage
 
 - Multi-document tabs, per-tab page lists, reorder/duplicate/rotate/delete pages, per-page rotation and crop.
-- 129 parametric paper recipes (Blank, Ruled, Squared, Millimetre, Grid) for A4 and Letter, drawn as SVG ink — not images.
+- 22 original parametric layouts (Blank, notes, ruled, squared, technical grids, Cornell, planner, music, storyboard) on A4, Letter and A5 in four ink tones, drawn live as vector geometry — not images.
 - Autosave to IndexedDB, manual `.pmbackup.json` backup (version 2) with tabs, pages, annotations **and** custom stamps, scales, shortcuts, preferences and theme.
 - Editable PDF export writes real vector ink, text and shapes plus a `PDFMasterAnnotations` sidecar; flattened export bakes everything into the page tree.
 - The page tree is rebuilt on export, so page order, duplicates, crops and rotation survive the round trip.
@@ -90,7 +90,7 @@ PDF Master keeps what was worth keeping — the tool model, presets, stamps, pap
 | Install footprint | 93.9 MB, 18 files + language modules | 2.14 MB of JavaScript across 13 chunks (636 kB gzip), plus a 1.3 MB PDF worker; 7.3 MB total with fonts and stamp artwork |
 | Tool presets | 617 presets in an 8.67 MB XML parsed at startup | Same 617 presets and 21 groups, bundled as JSON and split from app code |
 | Stamps | Stamp artwork hex-encoded as GIFs inside the XML | 98 transparent PNG stamps built from Lucide vector art in a lazy catalogue chunk, plus saved stamps |
-| Paper templates | 129 templates in `PAStyleTemplates.xml` | 129 parametric recipes as JSON, drawn as SVG |
+| Paper templates | 129 templates in `PAStyleTemplates.xml` | 22 original layouts × 3 sizes × 4 ink tones, drawn as live vector geometry |
 | Text | Text boxes rasterised on save | Real PDF text with the same layout model on screen and in export |
 | Formulas | LaTeX as ink | KaTeX rendered to PNG at export (same on-screen result) |
 | Measurement | Distance/perimeter/area/angle, scale manager | Same four modes, calibrated scale store, unit conversion |
@@ -105,7 +105,7 @@ PDF Master keeps what was worth keeping — the tool model, presets, stamps, pap
 
 - Tool families, property semantics (mm, opacity, dash, arrowheads), and the "highlighter never syncs" rule.
 - Default shortcuts (`Ctrl+O/S/P`, tool letters, `Shift` modifiers) and the rebindable keymap.
-- 129 paper recipes, 617 presets, 21 preset groups - migrated in Phase 2; the 98 studio stamps are original English artwork.
+- 22 original paper layouts, 617 presets, 21 preset groups — migrated in Phase 2; the 98 studio stamps are original English artwork.
 - Print, presentation, page operations, bookmarks, measurement scales and the launch contract.
 - The visual goal: a professional annotation desk, not a generic web form.
 
@@ -171,7 +171,7 @@ npx @tauri-apps/cli build           # MSI/NSIS installer + executable
 | Presentation | `?fullscreen=1` | `--fullscreen` |
 | Print on open | `?print=1` | `--print` |
 
-- Paper names resolve to the least busy matching recipe (`Blank` → `Ruled` → `Squared` → `Grid`); A4 has a Blank recipe, Letter resolves to a Letter ruled/squared recipe.
+- Paper names resolve to the least busy matching layout (`Blank` → `Ruled` → `Squared` → `Grid`); every size, Letter included, has a Blank recipe; `?new=A4+Squared+5+mm` matches a layout by exact name.
 - Flags accept `1/true/yes/on`; `0`/`no` keep them off. Empty values are ignored.
 - Both spellings (`--flag`, `/flag`, `flag=value`) are parsed by the same tested parser (`src/lib/bootArgs.ts`).
 
@@ -203,7 +203,7 @@ src/
     PresentationBar
     canvas/
       PaperViewport        pan/zoom/fit, page stage
-      PaperSheet           SVG paper recipe
+      PaperSheet           SVG paper surface drawn from millimetre primitives
       PdfBackground        rasterised source page
       AnnotationLayer      drawing, selection, snapshot, tools
       SelectionOverlay     handles and mini action bar (Save as stamp, …)
@@ -217,7 +217,7 @@ src/
     presets, data, tools, sync, images, raster, formula
     measure, customStamps, prefs, shortcuts, bootArgs
     storage               IndexedDB autosave, v1/v2 workspace backups
-  data/                    617 presets, 98 studio stamps, 129 paper recipes, 21 preset groups
+  data/                    617 presets, 98 studio stamps, 22 paper layout definitions, 21 preset groups
 src-tauri/                 Tauri v2 shell (config, capabilities, icons, Rust entry)
 scripts/                   launch-desktop.ps1, make_icons.py, conversion tooling
 public/                    manifest.webmanifest, icon.svg, stamp assets
@@ -250,8 +250,8 @@ Version 1 backups (tabs only) still import; missing stores are left untouched.
 | Check | Command | Result |
 |---|---|---|
 | Type-check | `npx tsc -b` | clean |
-| Unit tests | `npm test` | 23 files, 224 tests passing |
-| Production build | `npm run build` | clean, no warnings, 1.22 s |
+| Unit tests | `npm test` | 41 files, 444 tests passing |
+| Production build | `npm run build` | succeeds (chunk-size and dynamic-import warnings only) |
 | Tauri shell | `cargo check` (in `src-tauri`) | `Finished dev profile` |
 | Rust unit tests | `cargo test` (in `src-tauri`) | 4 tests passing |
 | Headless E2E | Chromium via Playwright | 28/28 checks, 0 console/page errors |
@@ -266,7 +266,7 @@ Unit coverage includes annotation geometry, text layout, ink paths, measurement 
 
 - **Formula export is raster.** KaTeX depends on fonts/styles that do not load inside the isolated SVG raster document; native MathML renders at the cost of a PNG. Text stays vector.
 - **Markdown PDF export is rasterised page by page**, so Persian shaping, tables and formulas keep their exact look but the exported text is not selectable. The `.md` source stays the editable document.
-- **Letter has no Blank recipe** in the migrated data; `?new=Letter` resolves to a ruled or squared Letter sheet.
+- **Paper grids are drawn from millimetre vectors**; at very small thumbnail sizes lines are rendered with non-scaling screen widths so they stay legible.
 - **Print uses the DOM print pipeline**, so hidden PDF canvas fragments that have not painted print blank; pages are rasterised at a 2× floor to keep them sharp.
 - **Snapshot capture is best-effort** for PDF pages that have not painted yet.
 - **Desktop windows are Chromium** (WebView2 for Tauri, Edge/Chrome for the launcher); Safari/Firefox are untested.
@@ -284,4 +284,4 @@ Unit coverage includes annotation geometry, text layout, ink paths, measurement 
 
 Phase reports from the build are kept in the local `agent-report/` folder; they are working notes and are not part of the repository. `src/data/migration_manifest.json` records provenance and checksums for the migrated assets and is not imported by the app.
 
-The 98 studio stamps in `src/data/stamps.json` are original English artwork generated by `scripts/generate-stamps.mjs` from Lucide glyphs and rasterised to 4× transparent PNGs under `public/assets/stamps/`. The bundled `Notes_*.pdf` samples are for private use only — replace them before a public distribution. `src/data/user_stamps.json` starts empty; stamps saved locally from snapshots live in browser storage and never touch the factory catalogue.
+The 98 studio stamps in `src/data/stamps.json` are original English artwork generated by `scripts/generate-stamps.mjs` from Lucide glyphs and rasterised to 4× transparent PNGs under `public/assets/stamps/`. `src/data/user_stamps.json` starts empty; stamps saved locally from snapshots live in browser storage and never touch the factory catalogue.

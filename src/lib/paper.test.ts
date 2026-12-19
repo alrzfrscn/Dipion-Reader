@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { paperTemplates } from "./data";
+﻿import { describe, expect, it } from "vitest";
+import { paperBases, paperInks, paperTemplateFor, paperTemplates } from "./data";
 import { PX_PER_MM, clampPan, getWorkspaceInsets, paperGeometry, workspaceSafeArea } from "./paper";
 
 const VIEWPORT = 1600;
@@ -129,95 +129,133 @@ describe("pan clamping", () => {
   });
 });
 
-describe("centred paper grids", () => {
-  interface ParsedLines {
-    horiz: { x0: number; y: number; x1: number }[];
-    vert: { x: number; y0: number; y1: number }[];
-    widthMm: number;
-    heightMm: number;
-  }
+describe("paper catalog and geometry", () => {
+  const portrait = (templateId: string, landscape = false, ink?: string) =>
+    paperGeometry(paperTemplates.find((candidate) => candidate.id === templateId)!, landscape, ink);
 
-  function parsedLines(templateIdOrObject: string | (typeof paperTemplates)[number], landscape = false): ParsedLines {
-    const template =
-      typeof templateIdOrObject === "string"
-        ? paperTemplates.find((candidate) => candidate.id === templateIdOrObject)!
-        : templateIdOrObject;
-    const geometry = paperGeometry(template, landscape);
-    const all = geometry.base + geometry.minor + geometry.major;
-    const horiz = [...all.matchAll(/M([\d.]+) ([\d.]+)H([\d.]+)/g)].map((match) => ({
-      x0: Number(match[1]),
-      y: Number(match[2]),
-      x1: Number(match[3]),
-    }));
-    const vert = [...all.matchAll(/M([\d.]+) ([\d.]+)V([\d.]+)/g)].map((match) => ({
-      x: Number(match[1]),
-      y0: Number(match[2]),
-      y1: Number(match[3]),
-    }));
-    return { horiz, vert, widthMm: geometry.widthMm, heightMm: geometry.heightMm };
-  }
-
-  function expectCentered(lines: ParsedLines) {
-    const { horiz, vert, widthMm, heightMm } = lines;
-    for (const line of horiz) {
-      for (const coord of [line.x0, line.y, line.x1]) {
-        expect(Number.isFinite(coord)).toBe(true);
-        expect(coord).toBeGreaterThanOrEqual(0);
-      }
-      expect(line.y).toBeLessThanOrEqual(heightMm);
-      expect(line.x0 + line.x1).toBeCloseTo(widthMm, 2);
-    }
-    for (const line of vert) {
-      for (const coord of [line.x, line.y0, line.y1]) {
-        expect(Number.isFinite(coord)).toBe(true);
-        expect(coord).toBeGreaterThanOrEqual(0);
-      }
-      expect(line.x).toBeLessThanOrEqual(widthMm);
-      expect(line.y0 + line.y1).toBeCloseTo(heightMm, 2);
-    }
-    if (vert.length > 0) {
-      const xs = vert.map((line) => line.x);
-      expect(Math.min(...xs) + Math.max(...xs)).toBeCloseTo(widthMm, 2);
-    }
-    if (horiz.length > 0) {
-      const ys = horiz.map((line) => line.y);
-      expect(Math.min(...ys) + Math.max(...ys)).toBeCloseTo(heightMm, 2);
-    }
-  }
-
-  it("centres A4 Millimeter 1 mm (paper-103) with equal opposite margins", () => {
-    const lines = parsedLines("paper-103");
-    expect(lines.horiz.length).toBeGreaterThan(10);
-    expect(lines.vert.length).toBeGreaterThan(10);
-    expectCentered(lines);
+  it("expands 22 layouts across A4, Letter and A5 while keeping legacy ids", () => {
+    expect(paperBases.length).toBe(22);
+    expect(paperTemplates.length).toBe(66);
+    expect(paperTemplates[0].id).toBe("paper-000");
+    expect(paperTemplates[0].name).toBe("A4 Blank");
+    expect(paperTemplates.find((t) => t.id === "paper-001")?.name).toBe("A4 Squared 5 mm");
+    expect(paperTemplates.find((t) => t.id === "paper-103")?.name).toBe("A4 Millimeter 1 mm");
+    expect(paperTemplateFor("blank", "Letter")).toMatchObject({ name: "Letter Blank", page: { size: "Letter" } });
+    expect(paperTemplateFor("cornell", "A5")?.name).toBe("A5 Cornell Notes");
+    expect(paperTemplateFor("blank", "Letter")?.units).toBe("imperial");
   });
 
-  it("centres A4 Squared, A4 Grid and Letter sheets, portrait and landscape", () => {
-    const squared = paperTemplates.find((t) => t.name.includes("A4") && t.name.includes("Squared"))!;
-    const grid = paperTemplates.find((t) => t.style === "grid" && t.page.widthMm === 210)!;
-    const letter = paperTemplates.find((t) => t.name.startsWith("Letter"))!;
-    const millimetre = paperTemplates.find((t) => t.id === "paper-103")!;
-    for (const template of [squared, grid, letter, millimetre]) {
-      expectCentered(parsedLines(template));
-      expectCentered(parsedLines(template, true));
-    }
+  it("keeps Blank empty and draws ink from the chosen tone", () => {
+    const blank = portrait("paper-000");
+    expect(blank.hasGrid).toBe(false);
+    expect(blank.lines).toHaveLength(0);
+    expect(blank.dots).toHaveLength(0);
+    expect(blank.rects).toHaveLength(0);
+
+    const blue = portrait("paper-001", false, "#5b9bd5");
+    expect(blue.color).toBe("#5b9bd5");
+    expect(blue.lines.length).toBeGreaterThan(10);
+    expect(portrait("paper-001", false, "not-a-color").color).toBe("#94a3b8");
   });
 
-  it("keeps every one of the 129 templates finite, in-bounds and centred", () => {
-    expect(paperTemplates.length).toBeGreaterThanOrEqual(129);
+  it("layers ruled, squared, dot and millimetre recipes as structured primitives", () => {
+    const ruled = portrait("paper-001");
+    expect(ruled.lines.length).toBeGreaterThan(10);
+    expect(ruled.dots).toHaveLength(0);
+    expect(ruled.rects).toHaveLength(0);
+
+    const mm = portrait("paper-103");
+    const layers = new Set(mm.lines.map((line) => line.layer));
+    expect(layers.has("base")).toBe(true);
+    expect(layers.has("minor")).toBe(true);
+    expect(layers.has("major")).toBe(true);
+    // 10 mm majors and 5 mm minors.
+    const majorY = mm.lines.filter((line) => line.layer === "major" && line.y1 === line.y2).map((line) => line.y1);
+    expect(majorY.length).toBeGreaterThan(2);
+    expect(majorY[1] - majorY[0]).toBeCloseTo(10, 1);
+    const minorY = mm.lines.filter((line) => line.layer === "minor" && line.y1 === line.y2).map((line) => line.y1);
+    expect(minorY[0] - majorY[0]).toBeCloseTo(5, 1);
+
+    const dots = portrait("paper-a4-dot-5");
+    expect(dots.lines).toHaveLength(0);
+    expect(dots.dots.length).toBeGreaterThan(100);
+    expect(dots.rects).toHaveLength(0);
+
+    const header = portrait("paper-a4-header-notes");
+    expect(header.rects.length).toBe(1);
+    expect(header.dots.length).toBeGreaterThan(50);
+
+    const cornell = portrait("paper-a4-cornell");
+    expect(cornell.lines.filter((line) => line.layer === "major").length).toBeGreaterThanOrEqual(3);
+    expect(cornell.lines.some((line) => line.layer === "base")).toBe(true);
+
+    const checklist = portrait("paper-a4-checklist");
+    expect(checklist.rects.length).toBeGreaterThan(10);
+
+    const storyboard = portrait("paper-a4-storyboard");
+    expect(storyboard.rects.length).toBe(6);
+  });
+
+  it("centres periodic grids on the sheet", () => {
     for (const template of paperTemplates) {
+      const periodic = template.kind.startsWith("squared-") || template.kind === "millimeter-1" || template.kind === "engineering-2";
+      const dotty = template.kind.startsWith("dot-");
+      const ruled = ["ruled-6", "ruled-7", "ruled-8-5"].includes(template.kind);
       for (const landscape of [false, true]) {
-        const lines = parsedLines(template, landscape);
-        expectCentered(lines);
-        for (const line of lines.horiz) {
-          expect(line.x0).toBeLessThanOrEqual(lines.widthMm);
-          expect(line.x1).toBeLessThanOrEqual(lines.widthMm);
+        const geometry = paperGeometry(template, landscape);
+        if (periodic) {
+          const horiz = geometry.lines.filter((line) => line.y1 === line.y2 && Math.abs(line.x2 - line.x1) > geometry.widthMm - 30);
+          const vert = geometry.lines.filter((line) => line.x1 === line.x2 && Math.abs(line.y2 - line.y1) > geometry.heightMm - 30);
+          expect(horiz.length).toBeGreaterThan(2);
+          expect(vert.length).toBeGreaterThan(2);
+          const ys = horiz.map((line) => line.y1);
+          const xs = vert.map((line) => line.x1);
+          expect(Math.min(...ys) + Math.max(...ys)).toBeCloseTo(geometry.heightMm, 1);
+          expect(Math.min(...xs) + Math.max(...xs)).toBeCloseTo(geometry.widthMm, 1);
+          for (const line of horiz) expect(line.x1 + line.x2).toBeCloseTo(geometry.widthMm, 2);
+          for (const line of vert) expect(line.y1 + line.y2).toBeCloseTo(geometry.heightMm, 2);
         }
-        for (const line of lines.vert) {
-          expect(line.y0).toBeLessThanOrEqual(lines.heightMm);
-          expect(line.y1).toBeLessThanOrEqual(lines.heightMm);
+        if (dotty) {
+          const xs = geometry.dots.map((dot) => dot.cx);
+          const ys = geometry.dots.map((dot) => dot.cy);
+          expect(Math.min(...xs) + Math.max(...xs)).toBeCloseTo(geometry.widthMm, 1);
+          expect(Math.min(...ys) + Math.max(...ys)).toBeCloseTo(geometry.heightMm, 1);
+        }
+        if (ruled) {
+          const ys = geometry.lines.filter((line) => Math.abs(line.x2 - line.x1) > geometry.widthMm - 30).map((line) => line.y1);
+          expect(ys.length).toBeGreaterThan(2);
+          expect(Math.min(...ys) + Math.max(...ys)).toBeCloseTo(geometry.heightMm, 1);
         }
       }
     }
+  });
+
+  it("keeps every primitive finite and inside all sizes, orientations and inks", () => {
+    const violations: string[] = [];
+    const inside = (value: number, max: number) => Number.isFinite(value) && value >= -0.001 && value <= max + 0.001;
+    for (const template of paperTemplates) {
+      for (const ink of paperInks) {
+        for (const landscape of [false, true]) {
+          const geometry = paperGeometry(template, landscape, ink.color);
+          const { widthMm: W, heightMm: H } = geometry;
+          const label = `${template.id}/${ink.id}/${landscape ? "L" : "P"}`;
+          if (geometry.color !== ink.color) violations.push(`${label}: color`);
+          for (const line of geometry.lines) {
+            if (![line.x1, line.x2].every((v) => inside(v, W)) || ![line.y1, line.y2].every((v) => inside(v, H))) {
+              violations.push(`${label}: line`);
+            }
+          }
+          for (const dot of geometry.dots) {
+            if (!inside(dot.cx, W) || !inside(dot.cy, H)) violations.push(`${label}: dot`);
+          }
+          for (const rect of geometry.rects) {
+            if (!inside(rect.x, W) || !inside(rect.y, H) || !inside(rect.x + rect.width, W) || !inside(rect.y + rect.height, H)) {
+              violations.push(`${label}: rect`);
+            }
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 });

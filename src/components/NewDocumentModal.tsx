@@ -1,75 +1,62 @@
-import { useEffect, useMemo, useState } from "react";
-import { FileText, Search, X } from "lucide-react";
-import { pdfTemplates, paperById, paperTemplates } from "../lib/data";
-import { pickAndOpenDocuments } from "../lib/openFiles";
-import type { PaperTemplate } from "../lib/types";
+import { useMemo, useState } from "react";
+import { RectangleHorizontal, RectangleVertical, Search, X } from "lucide-react";
+import { paperBases, paperById, paperCategories, paperInks, paperSizes, paperTemplateFor } from "../lib/data";
+import { DEFAULT_PAPER_INK, paperGeometry } from "../lib/paper";
+import { isMarkdownTab, type PaperBase, type PaperCategory, type PaperTemplate } from "../lib/types";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { Segmented } from "./ui/controls";
 
-function TemplateThumb({ template }: { template: PaperTemplate }) {
-  const { widthMm, heightMm, landscape } = template.page;
-  const w = landscape ? heightMm : widthMm;
-  const h = landscape ? widthMm : heightMm;
-  const ratio = w / h;
-  const maxW = 58;
-  const maxH = 82;
-  const boxW = ratio >= maxW / maxH ? maxW : maxH * ratio;
-  const boxH = ratio >= maxW / maxH ? maxW / ratio : maxH;
-  const x = (70 - boxW) / 2;
-  const y = (94 - boxH) / 2;
-  const grid = template.grid;
-  const stepMm = grid ? (grid.deltaYMm ?? grid.deltaMm ?? (grid.deltaXMm ? grid.deltaXMm : 5)) : 0;
-  const rows = grid ? (stepMm <= 2 ? 11 : stepMm <= 6 ? 7 : 4) : 0;
-  const cols = grid && (grid.deltaXMm || grid.kind === "grid") ? (stepMm <= 2 ? 8 : stepMm <= 6 ? 5 : 3) : 0;
-  const bounds = template.bounds;
+const THUMB_MAX_W = 70;
+const THUMB_MAX_H = 92;
+
+function TemplateThumb({ template, landscape, ink }: { template: PaperTemplate; landscape: boolean; ink: string }) {
+  const geometry = useMemo(() => paperGeometry(template, landscape, ink), [template, landscape, ink]);
+  const ratio = geometry.widthMm / geometry.heightMm;
+  const boxW = ratio >= THUMB_MAX_W / THUMB_MAX_H ? THUMB_MAX_W : THUMB_MAX_H * ratio;
+  const boxH = ratio >= THUMB_MAX_W / THUMB_MAX_H ? THUMB_MAX_W / ratio : THUMB_MAX_H;
+  const dotFloor = geometry.widthMm / 150;
+  // Very fine grids would merge into a solid tint at thumbnail scale.
+  const density = geometry.lines.length > 400 ? 0.38 : geometry.lines.length > 200 ? 0.58 : 1;
 
   return (
-    <svg viewBox="0 0 70 94" className="h-[86px] w-[64px]" aria-hidden="true">
-      <rect x={x} y={y} width={boxW} height={boxH} rx="1" fill="var(--paper)" stroke="var(--border)" />
-      {rows > 0 &&
-        Array.from({ length: rows - 1 }, (_, index) => (
+    <div
+      className="overflow-hidden rounded-[2px]"
+      style={{
+        width: boxW,
+        height: boxH,
+        background: "#ffffff",
+        boxShadow: "0 1px 2px rgba(16,24,40,0.16), 0 10px 22px -12px rgba(16,24,40,0.35)",
+      }}
+    >
+      <svg viewBox={`0 0 ${geometry.widthMm} ${geometry.heightMm}`} width={boxW} height={boxH} aria-hidden="true" style={{ display: "block" }}>
+        {geometry.lines.map((l, i) => (
           <line
-            key={`r${index}`}
-            x1={x + 2}
-            x2={x + boxW - 2}
-            y1={y + (boxH / rows) * (index + 1)}
-            y2={y + (boxH / rows) * (index + 1)}
-            stroke="#a9adb5"
-            strokeWidth="0.5"
-            opacity="0.65"
+            key={`l${i}`}
+            x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2}
+            stroke={geometry.color}
+            strokeWidth={l.layer === "major" ? 0.95 : l.layer === "minor" ? 0.7 : 0.5}
+            strokeDasharray={l.dash?.join(" ")}
+            vectorEffect="non-scaling-stroke"
+            opacity={(l.layer === "major" ? 0.9 : l.layer === "minor" ? 0.58 : 0.34) * density}
           />
         ))}
-      {cols > 0 &&
-        Array.from({ length: cols - 1 }, (_, index) => (
-          <line
-            key={`c${index}`}
-            y1={y + 2}
-            y2={y + boxH - 2}
-            x1={x + (boxW / cols) * (index + 1)}
-            x2={x + (boxW / cols) * (index + 1)}
-            stroke="#a9adb5"
-            strokeWidth="0.5"
-            opacity="0.65"
+        {geometry.rects.map((r, i) => (
+          <rect
+            key={`r${i}`}
+            x={r.x} y={r.y} width={r.width} height={r.height} rx={r.rx}
+            fill={r.fill ? geometry.color : "none"}
+            stroke={geometry.color}
+            strokeWidth={r.layer === "major" ? 0.95 : 0.7}
+            vectorEffect="non-scaling-stroke"
+            opacity={r.layer === "major" ? 0.9 : 0.6}
           />
         ))}
-      {bounds && (
-        <rect
-          x={x + (Math.min(bounds.left, bounds.right) / w) * boxW}
-          y={y + (Math.min(bounds.top, bounds.bottom) / h) * boxH}
-          width={boxW * (1 - (2 * Math.min(bounds.left, bounds.right)) / w)}
-          height={boxH * (1 - (2 * Math.min(bounds.top, bounds.bottom)) / h)}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="0.5"
-          strokeDasharray="2 1.5"
-          opacity="0.7"
-        />
-      )}
-      <text x="35" y="92" textAnchor="middle" fontSize="4.6" fill="var(--muted)">
-        {w} × {h} mm
-      </text>
-    </svg>
+        {geometry.dots.map((d, i) => (
+          <circle key={`d${i}`} cx={d.cx} cy={d.cy} r={Math.max(d.r, dotFloor)} fill={geometry.color} opacity={0.68} />
+        ))}
+      </svg>
+    </div>
   );
 }
 
@@ -88,46 +75,49 @@ function NewDocumentBody() {
   const newTab = useDocStore((state) => state.newTab);
 
   const tab = tabs.find((item) => item.id === activeId) ?? tabs[0];
-  const activePage = tab?.pages[activePageIndex - 1] ?? tab?.pages[0];
-  const [size, setSize] = useState("All");
-  const [style, setStyle] = useState("All");
+  const activePage = tab?.pages[activePageIndex - 1] ?? tab?.pages?.[0];
+  const initialTemplate = paperById.get(activePage?.templateId ?? tab?.templateId ?? "");
+  const initialInk = (activePage?.paperInk ?? tab?.paperInk ?? "").toLowerCase();
+  const initialInkId = paperInks.find((ink) => ink.color.toLowerCase() === initialInk)?.id ?? paperInks[0].id;
+
+  const [category, setCategory] = useState<"all" | PaperCategory>("all");
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState(activePage?.templateId ?? "paper-000");
+  const [baseId, setBaseId] = useState(initialTemplate?.baseId ?? paperBases[0].id);
+  const [sizeId, setSizeId] = useState(initialTemplate?.page.size ?? paperSizes[0].id);
+  const [landscape, setLandscape] = useState(tab?.landscape ?? false);
+  const [inkId, setInkId] = useState(initialInkId);
 
-  useEffect(() => {
-    const state = useDocStore.getState();
-    const current = state.tabs.find((item) => item.id === state.activeId);
-    setSelectedId(current?.pages[state.page - 1]?.templateId ?? current?.templateId ?? tab?.templateId ?? "paper-000");
-  }, [tab?.templateId]);
-
-  const styles = useMemo(() => {
-    const seen: string[] = [];
-    for (const recipe of paperTemplates) if (!seen.includes(recipe.styleLabel)) seen.push(recipe.styleLabel);
-    return seen;
-  }, []);
-  const sizes = useMemo(() => ["All", ...new Set(paperTemplates.map((recipe) => recipe.page.size))], []);
+  const ink = paperInks.find((item) => item.id === inkId) ?? paperInks[0];
+  const selectedBase = paperBases.find((base) => base.id === baseId) ?? paperBases[0];
+  const selectedTemplate = paperTemplateFor(selectedBase.id, sizeId) ?? paperTemplateFor(selectedBase.id, paperSizes[0].id);
+  const canApply = Boolean(tab && !tab.pdf && !isMarkdownTab(tab) && tab.pages.length > 0);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return paperTemplates.filter(
-      (recipe) =>
-        (size === "All" || recipe.page.size === size) &&
-        (style === "All" || recipe.styleLabel === style) &&
-        (!needle || recipe.name.toLowerCase().includes(needle)),
+    return paperBases.filter(
+      (base) =>
+        (category === "all" || base.category === category) &&
+        (!needle || `${base.name} ${base.subtitle} ${base.styleLabel}`.toLowerCase().includes(needle)),
     );
-  }, [query, size, style]);
-
-  const selected = paperById.get(selectedId) ?? paperTemplates[0];
+  }, [category, query]);
 
   const close = () => setNewDocOpen(false);
-  const place = (asNewTab: boolean) => {
-    const landscape = selected.page.landscape;
-    // The welcome workspace has no tab yet, so any template becomes a new one.
-    if (asNewTab || useDocStore.getState().tabs.length === 0) newTab(selected.id, selected.name, landscape);
-    else applyTemplate(selected.id, selected.name, landscape);
+  const place = (asNewTab: boolean, base: PaperBase = selectedBase) => {
+    const template = paperTemplateFor(base.id, sizeId);
+    if (!template) return;
+    const inkColor = ink.color || DEFAULT_PAPER_INK;
+    if (asNewTab || useDocStore.getState().tabs.length === 0) {
+      newTab(template.id, template.name, landscape, inkColor);
+    } else {
+      applyTemplate(template.id, template.name, landscape, inkColor);
+    }
     useDocStore.getState().setPage(1);
     close();
   };
+
+  const pageW = selectedTemplate ? (landscape ? selectedTemplate.page.heightMm : selectedTemplate.page.widthMm) : 0;
+  const pageH = selectedTemplate ? (landscape ? selectedTemplate.page.widthMm : selectedTemplate.page.heightMm) : 0;
+  const mm = (value: number) => Number(value.toFixed(1));
 
   return (
     <div
@@ -146,7 +136,7 @@ function NewDocumentBody() {
           <div>
             <h2 className="text-[15px] font-semibold tracking-[-0.01em]">New document</h2>
             <p className="mt-0.5 text-[11px] text-muted">
-              {paperTemplates.length} parametric vector paper styles.
+              {paperBases.length} layouts · {paperSizes.length} sizes · {paperInks.length} inks, drawn as vector geometry.
             </p>
           </div>
           <button type="button" className="icon-btn" aria-label="Close" onClick={close}>
@@ -155,122 +145,145 @@ function NewDocumentBody() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] px-4 py-2.5">
-          <Segmented
-            value={size}
-            options={sizes.map((value) => ({ value, label: value }))}
-            onChange={setSize}
-          />
           <div className="scroll-thin flex max-w-full items-center gap-1 overflow-x-auto">
-            <button type="button" className="chip" aria-pressed={style === "All"} onClick={() => setStyle("All")}>
-              All styles
+            <button type="button" className="chip" aria-pressed={category === "all"} onClick={() => setCategory("all")}>
+              All
             </button>
-            {styles.map((label) => (
+            {paperCategories.map((item) => (
               <button
-                key={label}
+                key={item.id}
                 type="button"
                 className="chip"
-                aria-pressed={style === label}
-                onClick={() => setStyle(label)}
+                aria-pressed={category === item.id}
+                onClick={() => setCategory(item.id)}
               >
-                {label}
+                {item.label}
               </button>
             ))}
           </div>
-          <label className="relative ml-auto block w-[170px]">
+          <label className="relative ml-auto block w-[180px]">
             <Search size={13} strokeWidth={1.75} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
             <input
               className="text-input pl-7"
-              placeholder="Find a recipe…"
+              placeholder="Find a template…"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              aria-label="Find a paper recipe"
+              aria-label="Find a template"
             />
           </label>
         </div>
 
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-3">
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(124px,1fr))] gap-2">
-            {visible.map((recipe) => (
-              <button
-                key={recipe.id}
-                type="button"
-                className="tile flex flex-col items-center gap-1 px-2 pb-2 pt-1.5 text-center"
-                aria-pressed={selectedId === recipe.id}
-                onClick={() => setSelectedId(recipe.id)}
-                onDoubleClick={() => {
-                  if (!tab?.pdf) place(false);
-                }}
-                title={`${recipe.name}${recipe.detail ? ` · ${recipe.detail}` : ""}`}
-              >
-                <TemplateThumb template={recipe} />
-                <span className="w-full truncate text-[11px] font-medium leading-tight">{recipe.name}</span>
-                <span className="w-full truncate text-[9.5px] text-muted">
-                  {recipe.detail ? `${recipe.styleLabel} · ${recipe.detail}` : `${recipe.styleLabel} · ${recipe.page.size}`}
-                </span>
-              </button>
-            ))}
+        <div className="grid gap-2.5 border-b border-[var(--border)] px-4 py-2.5 sm:grid-cols-[auto_auto_1fr] sm:items-center">
+          <div className="flex items-center gap-2">
+            <span className="field-label">Size</span>
+            <Segmented
+              value={sizeId}
+              options={paperSizes.map((size) => ({ value: size.id, label: size.label }))}
+              onChange={setSizeId}
+            />
           </div>
-          {visible.length === 0 && (
-            <p className="py-10 text-center text-[12px] text-muted">No recipe matches these filters.</p>
-          )}
-
-          <div className="mt-4 border-t border-[var(--border)] pt-3">
-            <h3 className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted">Note PDF templates</h3>
-            <div className="flex flex-wrap gap-2">
-              {pdfTemplates.map((pdf) => (
-                <button
-                  key={pdf.name}
-                  type="button"
-                  className="chip h-7"
-                  title={`${Math.round(pdf.bytes / 1024)} kB · sha256 ${pdf.sha256.slice(0, 12)}…`}
-                  onClick={() => {
-                    void useDocStore.getState().openPdfUrl(pdf.url, pdf.name);
-                    close();
-                  }}
-                >
-                  <FileText size={12} strokeWidth={1.75} /> {pdf.name}
-                </button>
-              ))}
+          <div className="flex items-center gap-2">
+            <span className="field-label">Orientation</span>
+            <div className="seg" role="group" aria-label="Orientation">
               <button
                 type="button"
-                className="chip h-7"
-                onClick={() => {
-                  void pickAndOpenDocuments();
-                  close();
-                }}
+                aria-pressed={!landscape}
+                title="Portrait"
+                aria-label="Portrait"
+                onClick={() => setLandscape(false)}
               >
-                <FileText size={12} strokeWidth={1.75} /> Open another PDF…
+                <RectangleVertical size={12} strokeWidth={1.75} aria-hidden="true" />
               </button>
+              <button
+                type="button"
+                aria-pressed={landscape}
+                title="Landscape"
+                aria-label="Landscape"
+                onClick={() => setLandscape(true)}
+              >
+                <RectangleHorizontal size={12} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 sm:justify-end">
+            <span className="field-label">Ink</span>
+            <div className="flex items-center gap-1.5" role="group" aria-label="Ink tone">
+              {paperInks.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="swatch"
+                  style={{ background: item.color }}
+                  aria-pressed={inkId === item.id}
+                  aria-label={`${item.label} ink`}
+                  title={item.label}
+                  onClick={() => setInkId(item.id)}
+                />
+              ))}
             </div>
           </div>
         </div>
 
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-2.5">
+            {visible.map((base) => (
+              <button
+                key={base.id}
+                type="button"
+                className="tile flex flex-col items-center gap-1 px-2 pb-2.5 pt-3 text-center"
+                aria-pressed={base.id === baseId}
+                onClick={() => setBaseId(base.id)}
+                onDoubleClick={() => {
+                  setBaseId(base.id);
+                  if (canApply) place(false, base);
+                  else place(true, base);
+                }}
+                title={`${base.name} · ${base.subtitle}`}
+              >
+                <div className="mb-1.5 flex h-[96px] w-full items-center justify-center">
+                  {selectedTemplate && (
+                    <TemplateThumb
+                      template={paperTemplateFor(base.id, sizeId) ?? selectedTemplate}
+                      landscape={landscape}
+                      ink={ink.color}
+                    />
+                  )}
+                </div>
+                <span className="w-full truncate text-[11.5px] font-medium leading-tight">{base.name}</span>
+                <span className="w-full truncate text-[9.5px] text-muted">{base.subtitle}</span>
+              </button>
+            ))}
+          </div>
+          {visible.length === 0 && (
+            <p className="py-10 text-center text-[12px] text-muted">No templates match these filters.</p>
+          )}
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3">
-          <div className="min-w-0 text-[11.5px]">
-            <span className="text-muted">Selected </span>
-            <span className="font-medium">{selected.name}</span>
-            <span className="text-muted"> · {selected.page.landscape ? "landscape" : "portrait"}</span>
+          <div className="min-w-0 truncate text-[11.5px] tabular-nums">
+            <span className="font-medium">{selectedBase.name}</span>
+            <span className="text-muted"> · {sizeId} {landscape ? "Landscape" : "Portrait"} · {mm(pageW)} × {mm(pageH)} mm</span>
           </div>
           <div className="flex gap-2">
             <button type="button" className="chip h-8 px-3" onClick={close}>
               Cancel
             </button>
-            <button
-              type="button"
-              className="h-8 rounded-[10px] border border-[var(--border)] bg-[var(--hover)] px-3 text-[12px] font-medium hover:bg-[var(--active)]"
-              onClick={() => place(true)}
-            >
-              Open in new tab
-            </button>
+            {canApply && (
+              <button
+                type="button"
+                className="h-8 rounded-[10px] border border-[var(--border)] bg-[var(--hover)] px-3 text-[12px] font-medium hover:bg-[var(--active)]"
+                onClick={() => place(false)}
+              >
+                Apply to tab
+              </button>
+            )}
             <button
               type="button"
               className="h-8 rounded-[10px] px-3.5 text-[12px] font-semibold"
-              style={{ background: "var(--accent)", color: "var(--accent-ink)", opacity: tab?.pdf ? 0.5 : 1 }}
-              disabled={Boolean(tab?.pdf)}
-              title={tab?.pdf ? "A PDF page keeps its source size" : undefined}
-              onClick={() => place(false)}
+              style={{ background: "var(--accent)", color: "var(--accent-ink)" }}
+              onClick={() => place(true)}
             >
-              Use template
+              {canApply ? "New tab" : "Create"}
             </button>
           </div>
         </div>

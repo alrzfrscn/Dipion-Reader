@@ -171,13 +171,13 @@ interface DocState {
   setActive: (id: string) => void;
   /** Merges a tab's live scroll/pan/zoom into its saved view; unknown tabs are ignored. */
   saveTabView: (tabId: string, patch: Partial<TabViewState>) => void;
-  newTab: (templateId: string, title: string, landscape?: boolean) => void;
+  newTab: (templateId: string, title: string, landscape?: boolean, paperInk?: string) => void;
   duplicateTab: (id?: string) => void;
   renameTab: (id: string, title: string) => void;
   closeTab: (id: string) => void;
   closeOtherTabs: (id?: string) => void;
   undoCloseTab: () => void;
-  applyTemplate: (templateId: string, title: string, landscape?: boolean) => void;
+  applyTemplate: (templateId: string, title: string, landscape?: boolean, paperInk?: string) => void;
   setLandscape: (landscape: boolean) => void;
   setZoom: (zoom: number) => void;
   zoomBy: (direction: 1 | -1) => void;
@@ -409,7 +409,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     }
     set({ viewByTab: { ...state.viewByTab, [tabId]: next } });
   },
-  newTab: (templateId, title, landscape = false) => {
+  newTab: (templateId, title, landscape = false, paperInk) => {
     const tab: DocumentTab = {
       id: makeId("doc"),
       title,
@@ -417,6 +417,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       landscape,
       pageCount: 1,
       pages: [newPage(templateId)],
+      ...(paperInk ? { paperInk } : {}),
     };
     set((state) => ({
       tabs: [...state.tabs, tab],
@@ -580,7 +581,7 @@ export const useDocStore = create<DocState>((set, get) => ({
     tabs.splice(Math.min(closed.index, tabs.length), 0, closed.tab);
     set({ tabs, activeId: closed.tab.id, page: 1, lastClosedTab: null });
   },
-  applyTemplate: (templateId, title, landscape = false) => {
+  applyTemplate: (templateId, title, landscape = false, paperInk) => {
     const state = get();
     const tab = tabOf(state);
     // A PDF page's size comes from the source document, not from a paper recipe.
@@ -589,8 +590,9 @@ export const useDocStore = create<DocState>((set, get) => ({
     const nextTemplate = paperById.get(templateId);
     const pages = tab.pages.map((page) => {
       if (page.pdf) return page;
+      const { paperInk: _pageInk, ...paperPage } = page;
       const previous = paperById.get(page.templateId);
-      if (!nextTemplate || !previous) return { ...page, templateId };
+      if (!nextTemplate || !previous) return { ...paperPage, templateId };
       const scale = Math.min(
         1,
         nextTemplate.page.widthMm / previous.page.widthMm,
@@ -598,12 +600,22 @@ export const useDocStore = create<DocState>((set, get) => ({
       );
       const annotations =
         scale < 1 ? page.annotations.map((annotation) => scaleAnnotation(annotation, [0, 0], scale, scale)) : page.annotations;
-      return { ...page, templateId, annotations };
+      return { ...paperPage, templateId, annotations };
     });
     set((current) => ({
       tabs: current.tabs.map((item) =>
         item.id === tab.id
-          ? withPageCount({ ...item, templateId, title: item.pdf ? item.title : title, landscape, dirty: true }, pages)
+          ? withPageCount(
+              {
+                ...item,
+                templateId,
+                title: item.pdf ? item.title : title,
+                landscape,
+                dirty: true,
+                ...(paperInk ? { paperInk } : {}),
+              },
+              pages,
+            )
           : item,
       ),
       fitMode: "page",
