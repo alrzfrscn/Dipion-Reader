@@ -198,6 +198,7 @@ async function drawSvgElement(
   heightPx: number,
 ): Promise<void> {
   const clone = element.cloneNode(true) as SVGSVGElement;
+  for (const node of clone.querySelectorAll("[data-measure-overlay]")) node.remove();
   clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   clone.setAttribute("viewBox", `${region.x} ${region.y} ${region.width} ${region.height}`);
   clone.setAttribute("width", String(widthPx));

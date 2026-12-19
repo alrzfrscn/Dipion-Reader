@@ -24,6 +24,15 @@ export interface DocumentOpening {
   stage: string;
 }
 
+/** Transient measurement state published by the page layer for the viewport bar. */
+export interface MeasureReadout {
+  owner: string;
+  summary: string | null;
+  canCommit: boolean;
+  commit: () => void;
+  clear: () => void;
+}
+
 let nextOpeningId = 1;
 
 interface UIState {
@@ -41,6 +50,9 @@ interface UIState {
   presentation: boolean;
   settingsOpen: boolean;
   measureMode: MeasureModeUi;
+  measureReadout: MeasureReadout | null;
+  setMeasureReadout: (readout: MeasureReadout) => void;
+  clearMeasureReadout: (owner: string) => void;
   toast: string | null;
   /** Optional action rendered as an Undo button inside the toast. */
   toastAction: (() => void) | null;
@@ -105,6 +117,10 @@ export const useUIStore = create<UIState>((set) => ({
   presentation: false,
   settingsOpen: false,
   measureMode: "distance",
+  measureReadout: null,
+  setMeasureReadout: (measureReadout) => set({ measureReadout }),
+  clearMeasureReadout: (owner) =>
+    set((state) => (state.measureReadout?.owner === owner ? { measureReadout: null } : state)),
   toast: null,
   toastAction: null,
   saving: false,

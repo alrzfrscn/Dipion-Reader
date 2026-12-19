@@ -302,6 +302,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
   const pageIndex = useDocStore((state) => state.page);
   const activeTool = useToolStore((state) => state.activeTool);
   const measureMode = useUIStore((state) => state.measureMode);
+  const measureReadout = useUIStore((state) => state.measureReadout);
   const auxLines = useUIStore((state) => state.auxLines);
   const viewMode = useUIStore((state) => state.viewMode);
   const separateCoverPage = useUIStore((state) => state.separateCoverPage);
@@ -1424,7 +1425,7 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
         </div>
       )}
 
-      {(activeTool === "measure" || activeTool === "snapshot") && (
+      {(activeTool === "snapshot" || (activeTool === "measure" && !measureReadout)) && (
         <div className="pointer-events-none absolute left-1/2 top-4 z-20 max-w-[80%] -translate-x-1/2">
           <div className="glass rounded-full px-3 py-1.5 text-[11px] font-medium text-muted">
             {activeTool === "snapshot"
@@ -1433,7 +1434,39 @@ function PaperViewportBody({ tab }: { tab: DocumentTab }) {
                 ? "Click the vertex, then one point on each arm."
                 : measureMode === "distance"
                   ? "Drag a line, then Enter or Commit."
-                  : "Click each corner; Enter closes the shape."}
+                  : "Click corners · Enter closes, Enter again commits"}
+          </div>
+        </div>
+      )}
+
+      {activeTool === "measure" && (
+        <div className="measure-bar pointer-events-none absolute bottom-5 left-1/2 z-40 -translate-x-1/2">
+          <div
+            className="glass-strong pointer-events-auto flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] shadow-lg"
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <span className="px-1 text-[10.5px] font-medium text-muted">
+              {measureMode === "distance" ? "Distance" : measureMode === "perimeter" ? "Perimeter" : measureMode === "area" ? "Area" : "Angle"}
+            </span>
+            {measureReadout?.summary && (
+              <span className="whitespace-nowrap font-medium tabular-nums">{measureReadout.summary}</span>
+            )}
+            <button
+              type="button"
+              className="chip chip-commit h-6 px-2"
+              disabled={!measureReadout?.canCommit}
+              onClick={() => measureReadout?.commit()}
+            >
+              Commit
+            </button>
+            <button
+              type="button"
+              className="chip h-6 px-2"
+              disabled={!measureReadout}
+              onClick={() => measureReadout?.clear()}
+            >
+              Clear
+            </button>
           </div>
         </div>
       )}
