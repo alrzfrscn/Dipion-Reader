@@ -4,7 +4,17 @@ import { isAuthoringTab } from '../tabs/types';
 import { createScene, type SceneGraph, type SceneNode } from '../scene-graph';
 import { renderScene, registerBitmap, unregisterBitmap, type CanvasLike } from '../renderer/canvasRenderer';
 import { rasterizePage } from './pdfRaster';
+import { exportBoardPdf, exportBoardPng, exportBoardSvg } from './export';
 import type { Annotation } from '../../lib/annotationTypes';
+
+function downloadBlob(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 function isSceneNode(value: unknown): value is SceneNode {
   if (!value || typeof value !== 'object') return false;
@@ -97,7 +107,30 @@ export function WhiteboardEditor() {
 
   return (
     <div className="w-full overflow-auto rounded-lg border border-[var(--border)] bg-white" data-testid="whiteboard-board-view">
+      <div className="flex items-center gap-2 border-b border-[var(--border)] p-2" data-testid="whiteboard-export-bar">
+        <span className="text-[11px] text-muted">Export board:</span>
+        <button type="button" className="chip h-7 px-2 text-[11px]" onClick={() => downloadBlob('board.png', dataUrlToBlob(exportBoardPng(scene)))}>PNG</button>
+        <button type="button" className="chip h-7 px-2 text-[11px]" onClick={() => downloadBlob('board.svg', new Blob([exportBoardSvg(scene)], { type: 'image/svg+xml' }))}>SVG</button>
+        <button
+          type="button"
+          className="chip h-7 px-2 text-[11px]"
+          onClick={() => {
+            void exportBoardPdf(scene).then((bytes) => downloadBlob('board.pdf', new Blob([bytes as BlobPart], { type: 'application/pdf' })));
+          }}
+        >
+          PDF
+        </button>
+      </div>
       <canvas ref={canvasRef} width={1200} height={800} style={{ display: 'block', width: '100%', maxWidth: 1200, height: 'auto' }} />
     </div>
   );
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [meta, b64] = dataUrl.split(',');
+  const mime = /data:(.*?);/.exec(meta)?.[1] ?? 'image/png';
+  const bin = atob(b64 ?? '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
 }
