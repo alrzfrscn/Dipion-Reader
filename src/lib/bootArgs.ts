@@ -2,7 +2,7 @@ import type { PaperTemplate } from "./types";
 
 /**
  * Desktop launch contract, shared by URL query (`?new=A4+Landscape&fullscreen=1`)
- * and PDFAnnotator.exe-style arguments (`--new "A4 Landscape" --fullscreen`).
+ * and desktop-style arguments (`--new "A4 Landscape" --fullscreen`).
  */
 export interface BootArgs {
   /** Requested paper recipe, e.g. "A4 Landscape". */

@@ -923,6 +923,38 @@ describe("PDF engine", () => {
     expect(contentsOf(await PDFDocument.load(bytes), 0).length).toBeGreaterThan(0);
   });
 
+  it("carries paper ink through export, sidecar and reopen", async () => {
+    const base: DocumentTab = {
+      id: "doc-ink",
+      title: "Inked grid",
+      templateId: "paper-001",
+      landscape: false,
+      pageCount: 1,
+      pages: [{ id: "p", templateId: "paper-001", rotation: 0, annotations: [], paperInk: "#5b9bd5" }],
+      paperInk: "#689f84",
+    };
+    const input = await exportInputFromTab(base, "editable");
+    expect(input.pages[0].paperInk).toBe("#5b9bd5");
+    const bytes = await exportPdf(input);
+    const sidecar = await loadSidecar(bytes);
+    expect(sidecar?.pages[0].paperInk).toBe("#5b9bd5");
+    const content = await decodedContents(await PDFDocument.load(bytes), 0);
+    expect(content).toMatch(/0\.35686\d* 0\.60784\d* 0\.83529\d* RG/);
+    expect(content).toContain("1 1 1 rg");
+
+    const [reopened] = mergeSidecarPages(
+      [{ id: "p2", templateId: "paper-000", rotation: 0, annotations: [] }],
+      sidecar,
+    );
+    expect(reopened.templateId).toBe("paper-001");
+    expect(reopened.paperInk).toBe("#5b9bd5");
+
+    const tabOnly: DocumentTab = { ...base, pages: [{ ...base.pages[0], paperInk: undefined }] };
+    const tabOnlyInput = await exportInputFromTab(tabOnly, "editable");
+    expect(tabOnlyInput.pages[0].paperInk).toBe("#689f84");
+    expect((await loadSidecar(await exportPdf(tabOnlyInput)))?.pages[0].paperInk).toBe("#689f84");
+  });
+
   it("refuses to export a document with no pages", async () => {
     await expect(exportPdf({ title: "Empty", mode: "editable", pages: [] })).rejects.toThrow("no pages");
   });

@@ -120,6 +120,12 @@ export interface PaperGrid {
 export interface PaperTemplate {
   id: string;
   index: number;
+  /** Base recipe without the size prefix; expands across sizes and inks. */
+  baseId: string;
+  kind: PaperKind;
+  category: PaperCategory;
+  categoryLabel: string;
+  subtitle: string;
   style: PaperStyle;
   styleLabel: string;
   group: PaperGroup;
@@ -131,6 +137,56 @@ export interface PaperTemplate {
   grid: PaperGrid | null;
   name: string;
   detail: string;
+}
+
+export type PaperCategory = "basic" | "ruled" | "grid" | "structured";
+
+export type PaperKind =
+  | "blank"
+  | "header-notes"
+  | "dot-5"
+  | "dot-7"
+  | "ruled-6"
+  | "ruled-7"
+  | "ruled-8-5"
+  | "ruled-margin"
+  | "ruled-double-margin"
+  | "squared-5"
+  | "squared-7"
+  | "squared-10"
+  | "millimeter-1"
+  | "engineering-2"
+  | "isometric"
+  | "hexagon-6"
+  | "cornell"
+  | "meeting"
+  | "checklist"
+  | "weekly"
+  | "music"
+  | "storyboard";
+
+export interface PaperBase {
+  id: string;
+  name: string;
+  subtitle: string;
+  category: PaperCategory;
+  kind: PaperKind;
+  style: PaperStyle;
+  styleLabel: string;
+  group: PaperGroup;
+}
+
+export interface PaperSize {
+  id: string;
+  label: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+export interface PaperInk {
+  id: string;
+  label: string;
+  color: string;
 }
 
 export type LineStyleName = "solid" | "dash" | "dot" | "dash-dot";
@@ -220,6 +276,8 @@ export interface DocumentTab {
   fileId?: string;
   /** Changes since the last successful save; cleared by `markSaved`. */
   dirty?: boolean;
+  /** Grid ink tone for paper pages; absent means the default neutral. */
+  paperInk?: string;
 }
 
 export function isMarkdownTab(
@@ -246,6 +304,8 @@ export interface DocumentPage {
   pdf?: PdfPageSource;
   /** Visible page box in page-local millimetres; absent means the full page. */
   cropBox?: { xMm: number; yMm: number; widthMm: number; heightMm: number };
+  /** Overrides the tab ink tone for this page. */
+  paperInk?: string;
 }
 
 export interface PdfBookmark {

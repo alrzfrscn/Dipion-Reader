@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { paperTemplates } from "./data";
+import { paperTemplateFor, paperTemplates } from "./data";
 import { parseBootArgs, resolvePaperTarget } from "./bootArgs";
 
 describe("boot arguments", () => {
-  it("reads the PDFAnnotator-style command line", () => {
+  it("reads the command line with quoted paper names", () => {
     expect(parseBootArgs('--new "A4 Landscape" --fullscreen --print')).toEqual({
       newDoc: "A4 Landscape",
       fullscreen: true,
@@ -54,7 +54,23 @@ describe("paper target", () => {
 
   it("prefers an exact recipe name and rejects unknown paper", () => {
     expect(resolvePaperTarget("A4 Squared 5 mm", paperTemplates)?.templateId).toBe("paper-001");
+    expect(resolvePaperTarget("A4 Millimeter 1 mm", paperTemplates)).toEqual({ templateId: "paper-103", landscape: false });
     expect(resolvePaperTarget("B5", paperTemplates)).toBeNull();
     expect(resolvePaperTarget("  ", paperTemplates)).toBeNull();
+  });
+
+  it("resolves each size's Blank layout and exact modern layout names", () => {
+    expect(resolvePaperTarget("Letter", paperTemplates)).toEqual({
+      templateId: paperTemplateFor("blank", "Letter")!.id,
+      landscape: false,
+    });
+    expect(resolvePaperTarget("A5", paperTemplates)).toEqual({
+      templateId: paperTemplateFor("blank", "A5")!.id,
+      landscape: false,
+    });
+    expect(resolvePaperTarget("A4 Cornell Notes", paperTemplates)).toEqual({
+      templateId: paperTemplateFor("cornell", "A4")!.id,
+      landscape: false,
+    });
   });
 });

@@ -5,6 +5,8 @@ import type { PaperTemplate } from "../../lib/types";
 interface PaperSheetProps {
   template: PaperTemplate;
   landscape?: boolean;
+  /** Ink tone override; absent uses the default neutral. */
+  ink?: string;
   /** Dashed margin and centre guides for aligning annotations. */
   aux?: boolean;
   /** Off when an unscaled sheet frame already casts the shadow. */
@@ -12,12 +14,18 @@ interface PaperSheetProps {
   className?: string;
 }
 
+const LINE_STROKE = { base: 0.7, minor: 0.9, major: 1.1 };
+const LINE_OPACITY = { base: 0.55, minor: 0.72, major: 0.9 };
+const DOT_OPACITY = { base: 0.62, minor: 0.7, major: 0.85 };
+
 /**
  * Parametric paper engine: one SVG per recipe, drawn in millimetres so every
  * line width and margin survives zooming without re-rasterising.
  */
-export function PaperSheet({ template, landscape = false, aux = false, shadow = true, className = "" }: PaperSheetProps) {
-  const geometry = useMemo(() => paperGeometry(template, landscape), [template, landscape]);
+export function PaperSheet({
+  template, landscape = false, ink, aux = false, shadow = true, className = "",
+}: PaperSheetProps) {
+  const geometry = useMemo(() => paperGeometry(template, landscape, ink), [template, landscape, ink]);
   const page = pageMm(template, landscape);
   const widthPx = page.widthMm * PX_PER_MM;
   const heightPx = page.heightMm * PX_PER_MM;
@@ -40,16 +48,33 @@ export function PaperSheet({ template, landscape = false, aux = false, shadow = 
         <rect width={geometry.widthMm} height={geometry.heightMm} fill="var(--paper)" />
         {geometry.hasGrid && (
           <g fill="none" stroke={geometry.color}>
-            {/* Screen hairlines: non-scaling keeps 0.1 mm rules readable at every zoom. */}
-            {geometry.base && (
-              <path d={geometry.base} strokeWidth={0.7} vectorEffect="non-scaling-stroke" opacity={0.6} />
-            )}
-            {geometry.minor && (
-              <path d={geometry.minor} strokeWidth={0.9} vectorEffect="non-scaling-stroke" opacity={0.8} />
-            )}
-            {geometry.major && (
-              <path d={geometry.major} strokeWidth={1.1} vectorEffect="non-scaling-stroke" />
-            )}
+            {geometry.lines.map((l, i) => (
+              <line
+                key={`l${i}`}
+                x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2}
+                strokeWidth={LINE_STROKE[l.layer]}
+                strokeDasharray={l.dash?.join(" ")}
+                vectorEffect="non-scaling-stroke"
+                opacity={LINE_OPACITY[l.layer]}
+              />
+            ))}
+            {geometry.rects.map((r, i) => (
+              <rect
+                key={`r${i}`}
+                x={r.x} y={r.y} width={r.width} height={r.height} rx={r.rx}
+                fill={r.fill ? geometry.color : "none"}
+                strokeWidth={LINE_STROKE[r.layer]}
+                vectorEffect="non-scaling-stroke"
+                opacity={LINE_OPACITY[r.layer]}
+              />
+            ))}
+          </g>
+        )}
+        {geometry.dots.length > 0 && (
+          <g fill={geometry.color} stroke="none">
+            {geometry.dots.map((d, i) => (
+              <circle key={`d${i}`} cx={d.cx} cy={d.cy} r={d.r} opacity={DOT_OPACITY[d.layer]} />
+            ))}
           </g>
         )}
         {aux && (

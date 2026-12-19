@@ -99,6 +99,35 @@ describe("workspace backup", () => {
     expect(parseWorkspaceBackup(legacy)?.stores?.prefs.autoSave).toBe(false);
   });
 
+  it("keeps valid hex paper ink and strips malformed ink", async () => {
+    const inked: DocumentTab[] = [
+      {
+        ...tabs[0],
+        paperInk: "#5b9bd5",
+        pages: [{ ...tabs[0].pages[0], paperInk: "#689f84" }],
+      },
+    ];
+    const roundTrip = parseWorkspaceBackup(await (await workspaceBackup(inked, "doc-a", stores)).text());
+    expect(roundTrip?.tabs[0].paperInk).toBe("#5b9bd5");
+    expect(roundTrip?.tabs[0].pages[0].paperInk).toBe("#689f84");
+
+    const bad = JSON.stringify({
+      version: 2,
+      savedAt: "2025-01-01",
+      activeId: "doc-a",
+      tabs: [
+        {
+          ...tabs[0],
+          paperInk: "url(javascript:1)",
+          pages: [{ ...tabs[0].pages[0], paperInk: "red" }],
+        },
+      ],
+    });
+    const stripped = parseWorkspaceBackup(bad);
+    expect("paperInk" in stripped!.tabs[0]).toBe(false);
+    expect("paperInk" in stripped!.tabs[0].pages[0]).toBe(false);
+  });
+
   it("round-trips PDF bytes as base64", async () => {
     const bytes = new Uint8Array([37, 80, 68, 70, 45, 49]);
     const withPdf: DocumentTab[] = [

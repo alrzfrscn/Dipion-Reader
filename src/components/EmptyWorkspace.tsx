@@ -106,7 +106,7 @@ export function EmptyWorkspace() {
           <ActionCard
             icon={<FilePlus size={18} strokeWidth={1.75} />}
             title="Create Document..."
-            body="Blank, squared, ruled or millimeter paper."
+            body="22 layouts on A4, Letter and A5 in four ink tones."
             hint="Paper"
             onClick={() => setNewDocOpen(true)}
           />

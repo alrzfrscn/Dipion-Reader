@@ -1,6 +1,6 @@
 import type { DocumentPage, DocumentTab, PdfBookmark, PdfPageSource, ThemeName, ToolId } from "./types";
 import type { Annotation } from "./annotationTypes";
-import { sanitizeAnnotation } from "./annotationSanitize";
+import { isHexColor, sanitizeAnnotation } from "./annotationSanitize";
 import { useCustomStampStore, type CustomStamp } from "./customStamps";
 import { MEASURE_UNITS, useScaleStore, type MeasurementScale } from "./measure";
 import { useShortcutStore, type ShortcutAction } from "./shortcuts";
@@ -501,6 +501,7 @@ function sanitizePage(value: unknown): DocumentPage | null {
   const cropBox = sanitizeCropBox(value.cropBox);
   if (cropBox) page.cropBox = cropBox;
   else delete page.cropBox;
+  if (typeof value.paperInk !== "string" || !isHexColor(value.paperInk)) delete page.paperInk;
   return page;
 }
 
@@ -533,6 +534,7 @@ function sanitizeTab(value: unknown): DocumentTab | null {
     // A backup from elsewhere must not name a file Ctrl+S would silently overwrite.
     delete tab.filePath;
     delete tab.fileId;
+    delete tab.paperInk;
     return tab;
   }
   if (!Array.isArray(value.pages) || value.pages.length === 0) return null;
@@ -547,6 +549,7 @@ function sanitizeTab(value: unknown): DocumentTab | null {
   };
   delete tab.filePath;
   delete tab.fileId;
+  if (typeof value.paperInk !== "string" || !isHexColor(value.paperInk)) delete tab.paperInk;
   if (value.pdf !== undefined) {
     const pdf = sanitizeTabPdf(value.pdf, valid.length);
     if (pdf) tab.pdf = pdf as unknown as DocumentTab["pdf"];

@@ -790,6 +790,7 @@ export interface PdfExportPage {
   /** 1-based page in the source PDF, when this page came from one. */
   pdfPageIndex?: number;
   cropBox?: { xMm: number; yMm: number; widthMm: number; heightMm: number };
+  paperInk?: string;
   annotations: Annotation[];
 }
 
@@ -816,6 +817,7 @@ export interface SerializedPage {
   heightMm: number;
   pdfPageIndex?: number;
   cropBox?: { xMm: number; yMm: number; widthMm: number; heightMm: number };
+  paperInk?: string;
   annotations: Annotation[];
   /** v2: whether this page came from the source PDF or a parametric paper sheet. */
   sourceKind?: "pdf" | "paper";
@@ -1725,40 +1727,75 @@ async function drawShape(
   if (geometry?.head) drawGlyph(geometry.head);
 }
 
-function drawPaperBackground(page: PDFPage, template: PaperTemplate, landscape: boolean, widthMm: number, heightMm: number) {
-  const geometry = paperGeometry(template, landscape);
+function roundedRectPath(x: number, y: number, w: number, h: number, radius: number): string {
+  const r = Math.min(radius, w / 2, h / 2);
+  return (
+    `M ${x + r} ${y} L ${x + w - r} ${y} Q ${x + w} ${y} ${x + w} ${y + r} ` +
+    `L ${x + w} ${y + h - r} Q ${x + w} ${y + h} ${x + w - r} ${y + h} ` +
+    `L ${x + r} ${y + h} Q ${x} ${y + h} ${x} ${y + h - r} ` +
+    `L ${x} ${y + r} Q ${x} ${y} ${x + r} ${y} Z`
+  );
+}
+
+const PAPER_PDF_LAYERS: Record<"base" | "minor" | "major", { opacity: number; weight: number }> = {
+  base: { opacity: 0.42, weight: 0.7 },
+  minor: { opacity: 0.62, weight: 0.85 },
+  major: { opacity: 0.85, weight: 1 },
+};
+
+function drawPaperBackground(
+  page: PDFPage, template: PaperTemplate, landscape: boolean, widthMm: number, heightMm: number, ink?: string,
+) {
+  const geometry = paperGeometry(template, landscape, ink);
   page.drawRectangle({
     x: 0,
     y: 0,
     width: widthMm * PT_PER_MM,
     height: heightMm * PT_PER_MM,
-    color: rgb(1, 1, 0.973),
+    color: rgb(1, 1, 1),
   });
   if (!geometry.hasGrid) return;
   const color = hexToRgb(geometry.color);
-  const layers: [string, number, number][] = [
-    [geometry.base, 0.35, 0.6],
-    [geometry.minor, 0.55, 0.8],
-    [geometry.major, 0.75, 1],
-  ];
-  for (const [path, opacity, weight] of layers) {
-    if (!path) continue;
-    const matches = path.match(/M([\d.]+) ([\d.]+)[HV]([\d.]+)/g) ?? [];
-    for (const match of matches) {
-      const parsed = /M([\d.]+) ([\d.]+)([HV])([\d.]+)/.exec(match);
-      if (!parsed) continue;
-      const x = Number(parsed[1]);
-      const yMm = Number(parsed[2]);
-      const end = Number(parsed[4]);
-      page.drawLine({
-        start: { x: x * PT_PER_MM, y: (heightMm - yMm) * PT_PER_MM },
-        end:
-          parsed[3] === "H"
-            ? { x: end * PT_PER_MM, y: (heightMm - yMm) * PT_PER_MM }
-            : { x: x * PT_PER_MM, y: (heightMm - end) * PT_PER_MM },
-        thickness: Math.max(0.25, geometry.widthStrokeMm * weight * PT_PER_MM),
-        color,
-        opacity,
+  for (const l of geometry.lines) {
+    const style = PAPER_PDF_LAYERS[l.layer];
+    page.drawLine({
+      start: { x: l.x1 * PT_PER_MM, y: (heightMm - l.y1) * PT_PER_MM },
+      end: { x: l.x2 * PT_PER_MM, y: (heightMm - l.y2) * PT_PER_MM },
+      thickness: Math.max(0.25, geometry.widthStrokeMm * style.weight * PT_PER_MM),
+      color,
+      opacity: style.opacity,
+      ...(l.dash?.length ? { dashArray: l.dash.map((v) => v * PT_PER_MM) } : {}),
+    });
+  }
+  for (const d of geometry.dots) {
+    page.drawCircle({
+      x: d.cx * PT_PER_MM,
+      y: (heightMm - d.cy) * PT_PER_MM,
+      size: d.r * PT_PER_MM,
+      color,
+      opacity: d.layer === "major" ? 0.85 : 0.62,
+    });
+  }
+  for (const r of geometry.rects) {
+    const style = PAPER_PDF_LAYERS[r.layer];
+    const thickness = Math.max(0.25, geometry.widthStrokeMm * style.weight * PT_PER_MM);
+    if (r.rx && r.rx > 0) {
+      page.drawSvgPath(roundedRectPath(r.x, r.y, r.width, r.height, r.rx), {
+        x: 0,
+        y: heightMm * PT_PER_MM,
+        scale: PT_PER_MM,
+        ...(r.fill ? { color, opacity: style.opacity } : {}),
+        borderColor: color,
+        borderWidth: thickness,
+        borderOpacity: style.opacity,
+      });
+    } else {
+      page.drawRectangle({
+        x: r.x * PT_PER_MM,
+        y: (heightMm - r.y - r.height) * PT_PER_MM,
+        width: r.width * PT_PER_MM,
+        height: r.height * PT_PER_MM,
+        ...(r.fill ? { color, opacity: style.opacity } : { borderColor: color, borderWidth: thickness, borderOpacity: style.opacity }),
       });
     }
   }
@@ -1907,6 +1944,7 @@ function serializedFromInput(input: PdfExportInput, traces: PageTrace[]): Serial
             }
           : {}),
         ...(page.cropBox ? { cropBox: page.cropBox } : {}),
+        ...(page.paperInk ? { paperInk: page.paperInk } : {}),
         annotations: JSON.parse(JSON.stringify(page.annotations)) as Annotation[],
       };
     }),
@@ -1928,7 +1966,14 @@ export function mergeSidecarPages(pages: DocumentPage[], sidecar: SerializedDocu
     // A parametric page shows paper, not the copied raster. v1 has no sourceKind,
     // so a missing pdfPageIndex still means paper.
     const paper = saved.sourceKind ? saved.sourceKind === "paper" : !saved.pdfPageIndex;
-    if (paper) return { ...merged, templateId: saved.templateId || page.templateId, pdf: undefined };
+    if (paper) {
+      return {
+        ...merged,
+        templateId: saved.templateId || page.templateId,
+        pdf: undefined,
+        ...(saved.paperInk ? { paperInk: saved.paperInk } : {}),
+      };
+    }
     // The sidecar remembers each page's real size; reopening must not wait for
     // every mixed-size page to be rendered before the layout is right.
     if (page.pdf && saved.widthMm > 0 && saved.heightMm > 0) {
@@ -2354,7 +2399,9 @@ export async function exportPdfWithReport(
         // An incremental overlay must stay transparent: the source page beneath
         // it already carries the paper, and an opaque sheet would hide it.
         const template = input.overlayOnly ? undefined : paperById.get(pageInput.templateId);
-        if (template) drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm);
+        if (template) {
+          drawPaperBackground(page, template, pageInput.landscape, pageInput.widthMm, pageInput.heightMm, pageInput.paperInk);
+        }
         traces.push(await applyExportPage(pdf, page, pageInput, index, false, flatten, fonts, images, formulas, assets, dropped));
       }
     }
@@ -2462,6 +2509,7 @@ export async function exportInputFromTab(tab: DocumentTab, mode: PersistenceMode
         heightMm: size.heightMm,
         pdfPageIndex: page.pdf?.pageNumber,
         ...(page.cropBox ? { cropBox: page.cropBox } : {}),
+        ...((page.paperInk ?? tab.paperInk) ? { paperInk: page.paperInk ?? tab.paperInk } : {}),
         annotations: page.annotations,
       };
     }),

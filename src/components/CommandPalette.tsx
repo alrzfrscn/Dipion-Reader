@@ -53,7 +53,7 @@ export function CommandPalette() {
       {
         id: "new-document",
         label: "New document…",
-        hint: "129 paper recipes",
+        hint: "22 layouts × 3 sizes",
         group: "Actions",
         Icon: FileText,
         run: () => {
