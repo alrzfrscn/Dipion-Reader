@@ -1515,15 +1515,19 @@ async function formulaImage(context: DrawContext, annotation: FormulaAnnotation)
       const bytes = context.assets.formulaBytes[key];
       pending = bytes ? context.pdf.embedPng(bytes).catch(() => null) : Promise.resolve(null);
     } else {
-      const widthPx = Math.max(48, Math.ceil(annotation.widthMm * 8));
-      const heightPx = Math.max(24, Math.ceil(annotation.heightMm * 8));
-      const fontSizePx = Math.max(8, annotation.fontSizePt * PT_TO_MM * 8);
       pending = import("./formulaRaster")
-        .then(({ latexToPng }) =>
-          latexToPng(annotation.latex, fontSizePx, widthPx, heightPx, annotation.color).then((raster) =>
-            raster ? context.pdf.embedPng(raster.dataUrl) : null,
-          ),
-        )
+        .then(({ formulaRasterMetrics, latexToPng }) => {
+          const metrics = formulaRasterMetrics(annotation.widthMm, annotation.heightMm, annotation.fontSizePt);
+          return latexToPng(
+            annotation.latex,
+            metrics.fontSizePx,
+            metrics.widthPx,
+            metrics.heightPx,
+            annotation.color,
+            annotation.displayMode !== false,
+          );
+        })
+        .then((raster) => (raster ? context.pdf.embedPng(raster.dataUrl) : null))
         .catch(() => null);
     }
     context.formulas.set(key, pending);
@@ -1566,6 +1570,12 @@ async function drawFormula(context: DrawContext, annotation: FormulaAnnotation):
       opacity: annotation.opacity,
       rotate: degrees(-annotation.rotation),
     });
+    return;
+  }
+  if (typeof document !== "undefined") {
+    // A real browser could not rasterise the formula: report it instead of
+    // silently replacing typeset maths with raw LaTeX source.
+    reportDrop(context.dropped, annotation, "formula raster could not be created");
     return;
   }
   // A headless run has no canvas for KaTeX: lay the source out as plain text.

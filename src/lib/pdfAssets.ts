@@ -1,10 +1,10 @@
 import { base64ToBytes } from "./base64";
 import { resolveStamp } from "./customStamps";
 import { formulaAssetKey, textAssetKey } from "./exportAssetKeys";
-import { latexToPng } from "./formulaRaster";
+import { formulaRasterMetrics, latexToPng } from "./formulaRaster";
 import { rasterizeTextAnnotation } from "./raster";
 import { STAMP_URL_PREFIXES } from "./stampUrls";
-import { needsTextRaster, PT_TO_MM } from "./textLayout";
+import { needsTextRaster } from "./textLayout";
 import type { FormulaAnnotation, TextAnnotation } from "./annotationTypes";
 import type { PdfExportInput } from "./pdfEngine";
 
@@ -83,12 +83,14 @@ export async function prepareExportAssets(input: PdfExportInput): Promise<Export
     }),
   );
   for (const [key, annotation] of formulas) {
+    const metrics = formulaRasterMetrics(annotation.widthMm, annotation.heightMm, annotation.fontSizePt);
     const raster = await latexToPng(
       annotation.latex,
-      Math.max(8, annotation.fontSizePt * PT_TO_MM * 8),
-      Math.max(48, Math.ceil(annotation.widthMm * 8)),
-      Math.max(24, Math.ceil(annotation.heightMm * 8)),
+      metrics.fontSizePx,
+      metrics.widthPx,
+      metrics.heightPx,
       annotation.color,
+      annotation.displayMode !== false,
     );
     const bytes = raster ? pngBytes(raster.dataUrl) : null;
     if (bytes) assets.formulaBytes[key] = bytes;

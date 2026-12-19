@@ -83,11 +83,44 @@ describe("box annotation geometry", () => {
     expect(scaled.yMm + scaled.heightMm / 2).toBeCloseTo(38);
   });
 
-  it("scales formula type with the box", () => {
+  it("keeps formula type size while the box grows and stays centred", () => {
     const scaled = scaleAnnotation(formula, [120, 50], 2, 2);
     expect(scaled.type).toBe("formula");
     if (scaled.type !== "formula") return;
-    expect(scaled.fontSizePt).toBeCloseTo(28);
+    expect(scaled.fontSizePt).toBeCloseTo(14);
+    expect(scaled.widthMm).toBeCloseTo(80);
+    expect(scaled.heightMm).toBeCloseTo(40);
+    expect(scaled.xMm + scaled.widthMm / 2).toBeCloseTo(120);
+    expect(scaled.yMm + scaled.heightMm / 2).toBeCloseTo(50);
+  });
+
+  it("keeps a rotated formula's point size while resizing along its own axes", () => {
+    const rotated = { ...formula, rotation: 45 };
+    const scaled = scaleAnnotation(rotated, [0, 0], 2, 1);
+    expect(scaled.type).toBe("formula");
+    if (scaled.type !== "formula") return;
+    expect(scaled.fontSizePt).toBeCloseTo(14);
+    expect(scaled.widthMm).toBeCloseTo(40 * Math.sqrt(2.5));
+    expect(scaled.heightMm).toBeCloseTo(20 * Math.sqrt(2.5));
+    expect(scaled.xMm + scaled.widthMm / 2).toBeCloseTo(240);
+    expect(scaled.yMm + scaled.heightMm / 2).toBeCloseTo(50);
+  });
+
+  it("pins the opposite corner when resizing a rotated formula and respects the 12 × 8 mm floor", () => {
+    const rotated = { ...formula, rotation: 45 };
+    const bounds = annotationBounds(rotated);
+    const grown = scaleBoxAlong(rotated, "se", [bounds.x + bounds.width * 1.5, bounds.y + bounds.height * 1.5], false);
+    expect(grown.annotation.fontSizePt).toBeCloseTo(14);
+    const grownBounds = annotationBounds(grown.annotation);
+    expect(grownBounds.x).toBeCloseTo(bounds.x);
+    expect(grownBounds.y).toBeCloseTo(bounds.y);
+    expect(grownBounds.width).toBeGreaterThan(bounds.width);
+    expect(grownBounds.height).toBeGreaterThan(bounds.height);
+
+    const shrunk = scaleBoxAlong(formula, "se", [formula.xMm, formula.yMm], false);
+    expect(shrunk.annotation.widthMm).toBeCloseTo(12);
+    expect(shrunk.annotation.heightMm).toBeCloseTo(8);
+    expect(shrunk.annotation.fontSizePt).toBeCloseTo(14);
   });
 
   it("keeps a 12 mm text floor and grows the height to hold wrapped lines", () => {

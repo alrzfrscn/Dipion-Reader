@@ -91,7 +91,10 @@ import { applySelectionTransform, selectionForAnnotation, useAnnotationStore } f
 import { useContextMenuStore, keepsNativeMenu, type MenuEntry } from "../../stores/useContextMenuStore";
 import { useToolStore } from "../../stores/useToolStore";
 import { useUIStore } from "../../stores/useUIStore";
-import type { DocumentPage } from "../../lib/types";
+import { fitFormulaBox } from "../../lib/formula";
+import { DEFAULT_FILL_COLOR, DEFAULT_INK_COLOR, safeHexColor } from "../../lib/annotationSanitize";
+import { pageSizeMm } from "../../lib/pageUtils";
+import type { DocumentPage, ToolProps } from "../../lib/types";
 import { SelectionOverlay, type SelectionAction } from "./SelectionOverlay";
 import { TextView } from "./TextView";
 import { FormulaView } from "./FormulaView";
@@ -185,7 +188,36 @@ const LONG_PRESS_MS = 320;
 const LONG_PRESS_TOLERANCE_PX = 4;
 // Tools whose press can also mean "hold to select what is underneath".
 // Pen and highlighter are excluded: a held nib or a dot is still ink.
-const LONG_PRESS_TOOLS = ["line", "arrow", "rectangle", "ellipse", "polygon", "dimension", "stamp", "formula"];
+const LONG_PRESS_TOOLS = ["line", "arrow", "rectangle", "ellipse", "polygon", "dimension", "stamp"];
+
+/** One source of truth for a freshly inserted formula, centred and clamped on the page. */
+function createDefaultFormula(
+  id: string,
+  center: Pt,
+  props: ToolProps | undefined,
+  pageWidthMm: number,
+  pageHeightMm: number,
+): FormulaAnnotation {
+  const widthMm = Math.min(60, Math.max(1, pageWidthMm));
+  const heightMm = Math.min(24, Math.max(1, pageHeightMm));
+  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(min, value), Math.max(min, max));
+  return {
+    id,
+    type: "formula",
+    latex: "E = mc^2",
+    xMm: clamp(center[0] - widthMm / 2, 0, pageWidthMm - widthMm),
+    yMm: clamp(center[1] - heightMm / 2, 0, pageHeightMm - heightMm),
+    widthMm,
+    heightMm,
+    color: safeHexColor(props?.color, "#14161b"),
+    fontSizePt: Math.min(96, Math.max(6, props?.fontSize ?? 16)),
+    displayMode: true,
+    fillColor: props?.fill == null ? DEFAULT_FILL_COLOR : safeHexColor(props.fill, DEFAULT_INK_COLOR),
+    fillTransparent: props ? props.fill === null : true,
+    rotation: 0,
+    opacity: props?.opacity ?? 1,
+  };
+}
 
 function distance(a: Pt, b: Pt): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -448,6 +480,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
   const [measure, setMeasure] = useState<MeasureState>({ points: [], cursor: null, finished: false });
   const [textEdit, setTextEdit] = useState<TextEditState | null>(null);
   const [formulaEdit, setFormulaEdit] = useState<FormulaEditState | null>(null);
+  const formulaEditRef = useRef<FormulaEditState | null>(null);
+  formulaEditRef.current = formulaEdit;
   const [snap, setSnap] = useState<SnapshotState | null>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const imagePoint = useRef<Pt | null>(null);
@@ -495,6 +529,36 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     if (!svg || !ctm) return [0, 0];
     const point = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
     return [point.x, point.y];
+  };
+
+  /** Centre of the part of this page actually visible inside the viewport. */
+  const visibleCenter = (): { centerMm: Pt; client: { x: number; y: number } } => {
+    const svg = svgRef.current;
+    const fallback = {
+      centerMm: [widthMm / 2, heightMm / 2] as Pt,
+      client: { x: window.innerWidth / 2, y: window.innerHeight / 2 },
+    };
+    if (!svg) return fallback;
+    const svgRect = svg.getBoundingClientRect();
+    const clip = svg.closest<HTMLElement>(".viewport")?.getBoundingClientRect();
+    const left = Math.max(svgRect.left, clip?.left ?? 0, 0);
+    const right = Math.min(svgRect.right, clip?.right ?? window.innerWidth, window.innerWidth);
+    const top = Math.max(svgRect.top, clip?.top ?? 0, 0);
+    const bottom = Math.min(svgRect.bottom, clip?.bottom ?? window.innerHeight, window.innerHeight);
+    const client =
+      right > left && bottom > top
+        ? { x: (left + right) / 2, y: (top + bottom) / 2 }
+        : { x: svgRect.left + svgRect.width / 2, y: svgRect.top + svgRect.height / 2 };
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { ...fallback, client };
+    const point = new DOMPoint(client.x, client.y).matrixTransform(ctm.inverse());
+    return {
+      centerMm: [
+        Math.max(0, Math.min(widthMm, point.x)),
+        Math.max(0, Math.min(heightMm, point.y)),
+      ],
+      client,
+    };
   };
 
   /** Repaint the live stroke at most once per frame; pointermove never re-renders. */
@@ -594,7 +658,20 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     setDraft(null);
     setMeasure({ points: [], cursor: null, finished: false });
     setSnap(null);
+    // Switching to another tool programmatically dismisses the formula studio.
+    if (activeTool !== "formula") setFormulaEdit(null);
   }, [activeTool]);
+
+  // The studio is pinned to the tab/page it was opened for; if that context
+  // disappears, close it rather than saving into a stale page.
+  useEffect(() => {
+    if (!formulaEdit) return;
+    const tab = useDocStore.getState().tabs.find((item) => item.id === formulaEdit.tabId);
+    if (!tab || !tab.pages[formulaEdit.pageIndex] || formulaEdit.tabId !== tabId || formulaEdit.pageIndex !== pageIndex) {
+      setFormulaEdit(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formulaEdit, tabId, pageIndex, page.annotations]);
 
   useEffect(() => cancelLongPress, []);
 
@@ -677,45 +754,50 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     };
     const openFormula = () => {
       if (pageIndex !== useDocStore.getState().page - 1) return;
-      const toolPropsNow = useToolStore.getState().props.formula ?? useToolStore.getState().props.pen;
-      const annotation: FormulaAnnotation = {
-        id: makeId("a"),
-        type: "formula",
-        latex: "E = mc^2",
-        xMm: widthMm / 2 - 30,
-        yMm: heightMm / 2 - 12,
-        widthMm: 60,
-        heightMm: 24,
-        color: toolPropsNow.color,
-        fontSizePt: Math.max(10, toolPropsNow.fontSize || 14),
-        fillColor: toolPropsNow.fill ?? "#ffffff",
-        fillTransparent: toolPropsNow.fill === null,
-        rotation: 0,
-        opacity: toolPropsNow.opacity,
-      };
-      const rect = svgRef.current?.getBoundingClientRect();
-      // Centre the panel on the page, not its top-left corner.
-      const center = rect
-        ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-        : { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+      const toolPropsNow = useToolStore.getState().props.formula;
+      const visible = visibleCenter();
+      const annotation = createDefaultFormula(makeId("a"), visible.centerMm, toolPropsNow, widthMm, heightMm);
+      // Centre the panel on the visible viewport, not the page corner.
       openFormulaEditor(annotation, {
-        x: center.x - FORMULA_PANEL.width / 2,
-        y: center.y - FORMULA_PANEL.height / 2,
+        x: visible.client.x - FORMULA_PANEL.width / 2,
+        y: visible.client.y - FORMULA_PANEL.height / 2,
       });
+    };
+    const editFormula = (event: Event) => {
+      if (pageIndex !== useDocStore.getState().page - 1) return;
+      const id = (event as CustomEvent<string>).detail;
+      const found = page.annotations.find(
+        (annotation) => annotation.id === id && annotation.type === "formula" && !annotation.locked,
+      );
+      if (found && found.type === "formula") {
+        const visible = visibleCenter();
+        openFormulaEditor(found, {
+          x: visible.client.x - FORMULA_PANEL.width / 2,
+          y: visible.client.y - FORMULA_PANEL.height / 2,
+        });
+      }
+    };
+    const toggleFormula = () => {
+      if (formulaEditRef.current) setFormulaEdit(null);
+      else openFormula();
     };
     window.addEventListener("pm:pick-image", pickImage);
     window.addEventListener("pm:cancel-draft", cancelDraft);
     window.addEventListener("pm:pinch-start", pinchStart);
     window.addEventListener("pm:pinch-end", pinchEnd);
     window.addEventListener("pm:open-formula", openFormula);
+    window.addEventListener("pm:toggle-formula", toggleFormula);
     window.addEventListener("pm:edit-text", editText);
+    window.addEventListener("pm:edit-formula", editFormula);
     return () => {
       window.removeEventListener("pm:pick-image", pickImage);
       window.removeEventListener("pm:cancel-draft", cancelDraft);
       window.removeEventListener("pm:pinch-start", pinchStart);
       window.removeEventListener("pm:pinch-end", pinchEnd);
       window.removeEventListener("pm:open-formula", openFormula);
+      window.removeEventListener("pm:toggle-formula", toggleFormula);
       window.removeEventListener("pm:edit-text", editText);
+      window.removeEventListener("pm:edit-formula", editFormula);
     };
   }, [widthMm, heightMm, pageIndex, page.annotations]);
 
@@ -1028,21 +1110,20 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         return;
       }
       case "formula": {
-        const annotation: FormulaAnnotation = {
-          id: makeId("a"),
-          type: "formula",
-          latex: "E = mc^2",
-          xMm: point[0],
-          yMm: point[1],
-          widthMm: 60,
-          heightMm: 24,
-          color: toolProps.color,
-          fontSizePt: Math.max(10, toolProps.fontSize || 14),
-          fillColor: toolProps.fill ?? "#ffffff",
-          fillTransparent: toolProps.fill === null,
-          rotation: 0,
-          opacity: toolProps.opacity,
-        };
+        const existing = [...page.annotations]
+          .reverse()
+          .find(
+            (annotation) =>
+              annotation.type === "formula" &&
+              !annotation.hidden &&
+              !annotation.locked &&
+              hitTest(annotation, point),
+          );
+        if (existing && existing.type === "formula") {
+          openFormulaEditor(existing, { x: event.clientX, y: event.clientY });
+          return;
+        }
+        const annotation = createDefaultFormula(makeId("a"), point, toolProps, widthMm, heightMm);
         openFormulaEditor(annotation, { x: event.clientX, y: event.clientY });
         return;
       }
@@ -1199,7 +1280,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     }
     if (current.kind === "scale") {
       const uniform = event.shiftKey || event.ctrlKey;
-      const singleText = current.initial.length === 1 && current.initial[0].type === "text" ? current.initial[0] : null;
+      const singleText =
+        current.initial.length === 1 && (current.initial[0].type === "text" || current.initial[0].type === "formula")
+          ? current.initial[0]
+          : null;
       if (singleText) {
         const scaled = scaleBoxAlong(singleText, current.handle, point, uniform);
         if (Math.abs(scaled.sx - 1) <= 0.001 && Math.abs(scaled.sy - 1) <= 0.001) return;
@@ -1345,7 +1429,10 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     }
     if (current.kind === "scale") {
       const uniform = event.shiftKey || event.ctrlKey;
-      const singleText = current.initial.length === 1 && current.initial[0].type === "text" ? current.initial[0] : null;
+      const singleText =
+        current.initial.length === 1 && (current.initial[0].type === "text" || current.initial[0].type === "formula")
+          ? current.initial[0]
+          : null;
       if (singleText) {
         const scaled = scaleBoxAlong(singleText, current.handle, point, uniform);
         if (Math.abs(scaled.sx - 1) > 0.001 || Math.abs(scaled.sy - 1) > 0.001) {
@@ -1590,31 +1677,52 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     const current = formulaEdit;
     if (!current) return;
     setFormulaEdit(null);
+    const previous = current.annotation;
+    const displayMode = draftValue.displayMode !== false;
+    const center: Pt = [previous.xMm + previous.widthMm / 2, previous.yMm + previous.heightMm / 2];
+    const tab = useDocStore.getState().tabs.find((item) => item.id === current.tabId);
+    const page = tab?.pages[current.pageIndex];
+    const size = tab && page ? pageSizeMm(tab, page) : { widthMm, heightMm };
+    const exists = page?.annotations.some((annotation) => annotation.id === previous.id) ?? false;
+    const contentChanged =
+      draftValue.latex !== previous.latex ||
+      draftValue.fontSizePt !== previous.fontSizePt ||
+      displayMode !== (previous.displayMode !== false);
+    // Keep a box the user resized when only paint properties changed; refit
+    // when the content or type size can no longer fit the current box.
+    const box = exists && !contentChanged
+      ? { xMm: previous.xMm, yMm: previous.yMm, widthMm: previous.widthMm, heightMm: previous.heightMm }
+      : fitFormulaBox(draftValue.latex, draftValue.fontSizePt, displayMode, center, size.widthMm, size.heightMm);
     const base: FormulaAnnotation = {
-      ...current.annotation,
+      ...previous,
       latex: draftValue.latex,
       color: draftValue.color,
       fontSizePt: draftValue.fontSizePt,
+      displayMode,
       fillColor: draftValue.fillColor,
       fillTransparent: draftValue.fillTransparent,
       opacity: draftValue.opacity,
+      ...box,
     };
-    const page = useDocStore.getState().tabs.find((tab) => tab.id === current.tabId)?.pages[current.pageIndex];
-    const exists = page?.annotations.some((annotation) => annotation.id === base.id) ?? false;
     const store = useAnnotationStore.getState();
     if (exists) {
       store.updateAt(current.tabId, current.pageIndex, [base.id], {
         latex: base.latex,
         color: base.color,
         fontSizePt: base.fontSizePt,
+        displayMode: base.displayMode,
         fillColor: base.fillColor,
         fillTransparent: base.fillTransparent,
         opacity: base.opacity,
+        xMm: base.xMm,
+        yMm: base.yMm,
+        widthMm: base.widthMm,
+        heightMm: base.heightMm,
       });
     } else {
       store.addAt(current.tabId, current.pageIndex, base);
-      store.clearSelection();
     }
+    store.select([base.id]);
   };
 
   const cursor = panMode
@@ -1651,24 +1759,14 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
     (measureMode === "angle" && measure.points.length >= 3);
   const editingId = textEdit && !textEdit.isNew ? textEdit.draft.id : null;
 
-  const formulaAt = (xMm: number, yMm: number): FormulaAnnotation => {
-    const now = useToolStore.getState().props.formula ?? useToolStore.getState().props.pen;
-    return {
-      id: makeId("a"),
-      type: "formula",
-      latex: "E = mc^2",
-      xMm,
-      yMm,
-      widthMm: 60,
-      heightMm: 24,
-      color: now.color,
-      fontSizePt: Math.max(10, now.fontSize || 14),
-      fillColor: now.fill ?? "#ffffff",
-      fillTransparent: now.fill === null,
-      rotation: 0,
-      opacity: now.opacity,
-    };
-  };
+  const formulaAt = (xMm: number, yMm: number): FormulaAnnotation =>
+    createDefaultFormula(
+      makeId("a"),
+      [xMm, yMm],
+      useToolStore.getState().props.formula,
+      widthMm,
+      heightMm,
+    );
 
   const openAnnotationMenu = (event: React.MouseEvent, point: Pt, hit: Annotation) => {
     const { clientX, clientY } = event;
@@ -2078,10 +2176,12 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
         typeof document !== "undefined" &&
         createPortal(
           <FormulaEditor
+            key={formulaEdit.annotation.id}
             initial={{
               latex: formulaEdit.annotation.latex,
               color: formulaEdit.annotation.color,
               fontSizePt: formulaEdit.annotation.fontSizePt,
+              displayMode: formulaEdit.annotation.displayMode !== false,
               fillColor: formulaEdit.annotation.fillColor,
               fillTransparent: formulaEdit.annotation.fillTransparent,
               opacity: formulaEdit.annotation.opacity,

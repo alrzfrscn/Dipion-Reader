@@ -22,6 +22,14 @@ export function ToolBar() {
   const pickTool = (tool: ToolId) => {
     const ui = useUIStore.getState();
     const selection = useAnnotationStore.getState().selection;
+    // Formula is an action as well as a tool: each click toggles the studio,
+    // even when the Formula tool is already active.
+    if (tool === "formula") {
+      if (useToolStore.getState().activeTool !== tool) setTool(tool);
+      ui.closeToolPopover();
+      window.dispatchEvent(new Event("pm:toggle-formula"));
+      return;
+    }
     if (useToolStore.getState().activeTool === tool) {
       if (!NO_POPOVER_TOOLS.includes(tool)) ui.toggleToolPopover();
       return;
@@ -34,7 +42,6 @@ export function ToolBar() {
       ui.openToolPopover();
     }
     if (tool === "image") window.dispatchEvent(new Event("pm:pick-image"));
-    if (tool === "formula") window.dispatchEvent(new Event("pm:open-formula"));
   };
 
   const renderButton = (entry: ToolId | "shapes") => {

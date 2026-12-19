@@ -56,6 +56,14 @@ export function presetPatch(preset: Preset): Partial<ToolProps> {
   return patch;
 }
 
+/** Formula ink has its own comfortable default instead of borrowing a text preset. */
+export const FORMULA_DEFAULT_PROPS = {
+  color: "#14161b",
+  fontSize: 16,
+  fill: null,
+  opacity: 1,
+} as const;
+
 export const BASE_PROPS: ToolProps = {
   color: "#101114",
   thicknessMm: 1,

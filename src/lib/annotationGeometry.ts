@@ -342,6 +342,8 @@ export function translateAnnotation<T extends Annotation>(annotation: T, dx: num
 type BoxAnnotation = Extract<Annotation, { type: "stamp" | "text" | "formula" }>;
 
 const MIN_TEXT_WIDTH_MM = 12;
+const MIN_FORMULA_WIDTH_MM = 12;
+const MIN_FORMULA_HEIGHT_MM = 8;
 
 /**
  * Keeps a text box's rotated top-left corner fixed in page space while its
@@ -380,8 +382,13 @@ function scaleBox<T extends BoxAnnotation>(annotation: T, origin: Pt, scaleX: nu
   const widthMm =
     annotation.type === "text"
       ? Math.max(MIN_TEXT_WIDTH_MM, annotation.widthMm * widthScale)
-      : Math.max(0.5, annotation.widthMm * widthScale);
-  const scaledHeight = Math.max(0.5, annotation.heightMm * heightScale);
+      : annotation.type === "formula"
+        ? Math.max(MIN_FORMULA_WIDTH_MM, annotation.widthMm * widthScale)
+        : Math.max(0.5, annotation.widthMm * widthScale);
+  const scaledHeight =
+    annotation.type === "formula"
+      ? Math.max(MIN_FORMULA_HEIGHT_MM, annotation.heightMm * heightScale)
+      : Math.max(0.5, annotation.heightMm * heightScale);
   const centerX = origin[0] + (annotation.xMm + annotation.widthMm / 2 - origin[0]) * scaleX;
   const centerY = origin[1] + (annotation.yMm + annotation.heightMm / 2 - origin[1]) * scaleY;
 
@@ -400,18 +407,14 @@ function scaleBox<T extends BoxAnnotation>(annotation: T, origin: Pt, scaleX: nu
     return { ...box, ...pinned, heightMm } as unknown as T;
   }
 
-  const scaled = {
+  // Formulas keep their point size like text: resizing only changes the box.
+  return {
     ...annotation,
     xMm: centerX - widthMm / 2,
     yMm: centerY - scaledHeight / 2,
     widthMm,
     heightMm: scaledHeight,
   };
-  if (scaled.type === "formula") {
-    const factor = (widthScale + heightScale) / 2;
-    return { ...scaled, fontSizePt: Math.max(4, scaled.fontSizePt * factor) };
-  }
-  return scaled;
 }
 
 export function scaleAnnotation(

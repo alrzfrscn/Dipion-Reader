@@ -834,3 +834,8 @@ textarea {
   .md-print-area .md-code-lang { display: none !important; }
   .md-print-area pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 }
+
+/* KaTeX block math sits flush inside its formula box; display margins are layout noise. */
+.formula-render .katex-display {
+  margin: 0;
+}

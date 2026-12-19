@@ -156,6 +156,7 @@ export function sanitizeAnnotation(value: unknown): Annotation | null {
         opacity: clamp01(value.opacity as number),
         color: safeHexColor(value.color, DEFAULT_INK_COLOR),
         fillColor: safeHexColor(value.fillColor, DEFAULT_FILL_COLOR),
+        displayMode: value.displayMode !== false,
       } as unknown as Annotation;
     }
     case "stamp": {

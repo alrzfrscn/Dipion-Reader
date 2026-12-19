@@ -1,9 +1,10 @@
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical, BringToFront, Columns3, Ellipsis, Eraser, Group, HeartPlus, Lock, PanelRightClose, RotateCcw, Ruler, Rows3, Save, SendToBack, Trash2, Ungroup, Unlock } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { presets } from "../lib/data";
 import { pageSizeMm } from "../lib/pageUtils";
 import { SHAPE_LABEL, TEXT_FONTS, type Annotation, type AnnotationPatch, type AlignMode, type TextAlign, type TextDir, type TextScript } from "../lib/annotationTypes";
 import { fitTextBox } from "../lib/textLayout";
+import { fitFormulaBox, formulaError, preloadKatex } from "../lib/formula";
 import { resolveStamp, useCustomStampStore } from "../lib/customStamps";
 import {
   MEASURE_MODES,
@@ -168,8 +169,24 @@ function EraserPanel({ count }: { count: number }) {
   );
 }
 
-function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
+function SelectionInspector({
+  annotations,
+  pageSize,
+}: {
+  annotations: Annotation[];
+  pageSize: { widthMm: number; heightMm: number };
+}) {
   const update = useAnnotationStore((state) => state.update);
+  const [, setKatexReady] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void preloadKatex().then(() => {
+      if (alive) setKatexReady(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const align = useAnnotationStore((state) => state.align);
   const distribute = useAnnotationStore((state) => state.distribute);
   const groupSelection = useAnnotationStore((state) => state.groupSelection);
@@ -222,6 +239,22 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
   const singleText = annotations.length === 1 && annotations[0].type === "text" ? annotations[0] : null;
   const singleFormula = annotations.length === 1 && annotations[0].type === "formula" ? annotations[0] : null;
   const latexHistory = useRef(false);
+  const formulaDisplayMode = singleFormula ? singleFormula.displayMode !== false : true;
+  const singleFormulaError = singleFormula ? formulaError(singleFormula.latex, formulaDisplayMode) : null;
+  /** Auto-fit a formula box around its centre, clamped to the page bounds. */
+  const fitFormula = (
+    formula: Extract<Annotation, { type: "formula" }>,
+    latex: string,
+    fontSizePt: number,
+  ) =>
+    fitFormulaBox(
+      latex,
+      fontSizePt,
+      formula.displayMode !== false,
+      [formula.xMm + formula.widthMm / 2, formula.yMm + formula.heightMm / 2],
+      pageSize.widthMm,
+      pageSize.heightMm,
+    );
 
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-[var(--border)] p-2.5" style={{ background: "var(--panel)" }}>
@@ -438,12 +471,22 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
       {singleFormula && (
         <>
           <SectionTitle>Formula</SectionTitle>
+          <div className="grid grid-cols-1 gap-1.5">
+            <button
+              type="button"
+              className="chip h-7 justify-center"
+              onClick={() => window.dispatchEvent(new CustomEvent("pm:edit-formula", { detail: singleFormula.id }))}
+            >
+              Edit Formula (LaTeX)
+            </button>
+          </div>
           <label className="field">
             <span className="field-label">LaTeX</span>
             <input
               className="text-input"
               value={singleFormula.latex}
               aria-label="Formula LaTeX"
+              aria-invalid={singleFormulaError ? true : undefined}
               onFocus={() => {
                 latexHistory.current = false;
               }}
@@ -451,21 +494,39 @@ function SelectionInspector({ annotations }: { annotations: Annotation[] }) {
                 latexHistory.current = false;
               }}
               onChange={(event) => {
-                update(ids, { latex: event.target.value }, !latexHistory.current);
+                const latex = event.target.value;
+                update(
+                  ids,
+                  { latex, ...fitFormula(singleFormula, latex, singleFormula.fontSizePt) },
+                  !latexHistory.current,
+                );
                 latexHistory.current = true;
               }}
             />
           </label>
+          {singleFormulaError && (
+            <p role="alert" className="truncate text-[11px] leading-4" style={{ color: "var(--danger)" }} title={singleFormulaError}>
+              {singleFormulaError}
+            </p>
+          )}
           <SliderRow
             label="Size"
             value={singleFormula.fontSizePt}
             min={6}
-            max={72}
+            max={96}
             step={1}
             unit="pt"
             onDragStart={beginDrag}
             onDragEnd={endDrag}
-            onChange={(value) => sliderPatch({ fontSizePt: value })}
+            onChange={(value) => {
+              const record = !dragging.current || !dragRecorded.current;
+              if (dragging.current) dragRecorded.current = true;
+              update(
+                ids,
+                { fontSizePt: value, ...fitFormula(singleFormula, singleFormula.latex, value) },
+                record,
+              );
+            }}
           />
           <ColorRow label="Ink" value={singleFormula.color} onChange={(value) => value && patch({ color: value })} />
           <ColorRow
@@ -632,7 +693,7 @@ export function Inspector() {
 
       <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-3 py-3">
         {chosen.length > 0 ? (
-          <SelectionInspector annotations={chosen} />
+          <SelectionInspector annotations={chosen} pageSize={size} />
         ) : (
           <>
             {activeTool === "eraser" && <EraserPanel count={page.annotations.length} />}

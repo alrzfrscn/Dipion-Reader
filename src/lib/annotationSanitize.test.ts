@@ -99,6 +99,20 @@ describe("sanitizeAnnotation caps", () => {
     expect(bogus?.type === "text" && bogus.lineWidthMm).toBe(0.4);
   });
 
+  it("validates formula displayMode and defaults legacy formulas to display", () => {
+    const legacy = sanitizeAnnotation(boxed("formula", { latex: "x^2", fontSizePt: 12 }));
+    expect(legacy?.type === "formula" && legacy.displayMode).toBe(true);
+
+    const inline = sanitizeAnnotation(boxed("formula", { latex: "x^2", fontSizePt: 12, displayMode: false }));
+    expect(inline?.type === "formula" && inline.displayMode).toBe(false);
+
+    const display = sanitizeAnnotation(boxed("formula", { latex: "x^2", fontSizePt: 12, displayMode: true }));
+    expect(display?.type === "formula" && display.displayMode).toBe(true);
+
+    const truthy = sanitizeAnnotation(boxed("formula", { latex: "x^2", fontSizePt: 12, displayMode: "yes" }));
+    expect(truthy?.type === "formula" && truthy.displayMode).toBe(true);
+  });
+
   it("rejects shapes with too many points or an out-of-range line width", () => {
     const shape = {
       id: "shape-1",
