@@ -41,6 +41,7 @@ function makeFakeCtx() {
     strokeRect: record('strokeRect'),
     fillRect: record('fillRect'),
     clearRect: record('clearRect'),
+    drawImage: record('drawImage'),
     strokeStyle: '#000',
     fillStyle: '#000',
     lineWidth: 1,

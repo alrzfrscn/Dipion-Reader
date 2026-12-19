@@ -1,3 +1,8 @@
+import type { SceneGraph, SceneNode } from '../scene-graph';
+import { isRectVisible } from '../scene-graph/camera';
+
+export type { SceneGraph, SceneNode } from '../scene-graph';
+
 export type Camera = {
   x: number;
   y: number;
@@ -7,22 +12,6 @@ export type Camera = {
 };
 
 export type Rect = { x: number; y: number; w: number; h: number };
-
-export type SceneNode = {
-  id: string;
-  type: 'frame' | 'shape' | 'ink' | 'text' | 'equation' | 'image' | 'chart' | 'group';
-  parent: string | null;
-  children: string[];
-  transform: { x: number; y: number; rotation: number; scaleX: number; scaleY: number };
-  bounds: Rect;
-  attrs: Record<string, unknown>;
-  data?: Record<string, unknown>;
-};
-
-export type SceneGraph = {
-  rootId: string;
-  nodes: Record<string, SceneNode>;
-};
 
 export interface CanvasLike {
   save(): void;
@@ -51,6 +40,7 @@ export interface CanvasLike {
   strokeRect(x: number, y: number, w: number, h: number): void;
   fillRect(x: number, y: number, w: number, h: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
+  drawImage(image: unknown, dx: number, dy: number, dw: number, dh: number): void;
   strokeStyle: string | unknown;
   fillStyle: string | unknown;
   lineWidth: number;
@@ -60,7 +50,19 @@ export interface CanvasLike {
   globalAlpha: number;
 }
 
-import { isRectVisible } from '../scene-graph/camera';
+const bitmapRegistry = new Map<string, unknown>();
+
+export function registerBitmap(key: string, image: unknown): void {
+  bitmapRegistry.set(key, image);
+}
+
+export function unregisterBitmap(key: string): void {
+  bitmapRegistry.delete(key);
+}
+
+export function clearBitmapRegistry(): void {
+  bitmapRegistry.clear();
+}
 
 function getNodeWorldBounds(node: SceneNode): Rect {
   // Bounds are stored in world space. Apply translation component of transform
@@ -227,7 +229,34 @@ function drawNode(ctx: CanvasLike, node: SceneNode): void {
       }
       break;
     }
-    case 'image':
+    case 'image': {
+      if (b.w <= 0 || b.h <= 0) break;
+      const rasterKey = typeof node.attrs.rasterKey === 'string' ? node.attrs.rasterKey : null;
+      const bitmap = rasterKey ? bitmapRegistry.get(rasterKey) : undefined;
+      if (bitmap) {
+        ctx.drawImage(bitmap, b.x, b.y, b.w, b.h);
+        // A light border keeps the page edge visible on white boards.
+        ctx.strokeStyle = typeof node.attrs.stroke === 'string' ? node.attrs.stroke : '#cbd5e1';
+        ctx.lineWidth = typeof node.attrs.lineWidth === 'number' ? node.attrs.lineWidth : 1;
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+      } else {
+        // Missing source / not rasterized yet: neutral placeholder.
+        ctx.fillStyle = typeof node.attrs.placeholderFill === 'string' ? node.attrs.placeholderFill : '#f1f5f9';
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.strokeStyle = typeof node.attrs.stroke === 'string' ? node.attrs.stroke : '#94a3b8';
+        ctx.lineWidth = typeof node.attrs.lineWidth === 'number' ? node.attrs.lineWidth : 1;
+        ctx.strokeRect(b.x, b.y, b.w, b.h);
+        const label = asString(node.attrs.label, asString(node.attrs.kind, 'image'));
+        const prevFill = ctx.fillStyle;
+        ctx.fillStyle = '#475569';
+        ctx.font = asString(node.attrs.font, '14px sans-serif');
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2);
+        ctx.fillStyle = prevFill;
+      }
+      break;
+    }
     case 'chart':
     case 'group':
     default: {
