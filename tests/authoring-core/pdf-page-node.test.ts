@@ -33,7 +33,7 @@ describe('pdf page node geometry', () => {
     expect(node.attrs.overlay).toBe('annotations');
     expect(node.attrs.source).toEqual(a4);
     expect(node.bounds).toEqual({ x: 100, y: 50, w: mmToWorld(210), h: mmToWorld(297) });
-    expect(node.transform).toEqual({ x: 100, y: 50, rotation: 0, scaleX: 1, scaleY: 1 });
+    expect(node.transform).toEqual({ x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 });
     expect(node.parent).toBeNull();
     expect(node.children).toEqual([]);
   });

@@ -21,7 +21,8 @@ export type WhiteboardToolId =
   | 'ellipse'
   | 'arrow'
   | 'line'
-  | 'text';
+  | 'text'
+  | 'equation';
 
 export interface HistoryEntry {
   scene: SceneGraph;
@@ -48,6 +49,7 @@ export type WhiteboardAction =
   | { type: 'addShape'; node: SceneNode; parentId?: string }
   | { type: 'addInkStroke'; stroke: InkStroke; parentId?: string; nodeId?: string }
   | { type: 'select'; ids: string[] }
+  | { type: 'moveSelection'; dx: number; dy: number }
   | { type: 'deleteSelection' }
   | { type: 'undo' }
   | { type: 'redo' };
@@ -178,6 +180,24 @@ export function addInkStroke(
   return pushHistory(state, { scene: nextScene, selectedIds: state.selectedIds });
 }
 
+export function moveSelection(state: WhiteboardStoreState, dx: number, dy: number): WhiteboardStoreState {
+  if ((dx === 0 && dy === 0) || state.selectedIds.length === 0) return state;
+  const selected = new Set(state.selectedIds);
+  let changed = false;
+  const nextNodes = { ...state.scene.nodes };
+  for (const id of selected) {
+    const node = nextNodes[id];
+    if (!node) continue;
+    changed = true;
+    nextNodes[id] = {
+      ...node,
+      bounds: { ...node.bounds, x: node.bounds.x + dx, y: node.bounds.y + dy },
+    };
+  }
+  if (!changed) return state;
+  return pushHistory(state, { scene: { ...state.scene, nodes: nextNodes }, selectedIds: state.selectedIds });
+}
+
 export function select(state: WhiteboardStoreState, ids: string[]): WhiteboardStoreState {
   const nextIds = [...ids];
   if (sameIds(state.selectedIds, nextIds)) return state;
@@ -286,6 +306,8 @@ export function whiteboardReducer(
       return addInkStroke(state, action.stroke, action.parentId, action.nodeId);
     case 'select':
       return select(state, action.ids);
+    case 'moveSelection':
+      return moveSelection(state, action.dx, action.dy);
     case 'deleteSelection':
       return deleteSelection(state);
     case 'undo':
@@ -350,6 +372,10 @@ export class WhiteboardStore {
 
   select(ids: string[]): WhiteboardStoreState {
     return this.dispatch({ type: 'select', ids });
+  }
+
+  moveSelection(dx: number, dy: number): WhiteboardStoreState {
+    return this.dispatch({ type: 'moveSelection', dx, dy });
   }
 
   deleteSelection(): WhiteboardStoreState {

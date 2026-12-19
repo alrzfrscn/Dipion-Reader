@@ -70,7 +70,7 @@ export function createPdfPageNode(
     type: 'image',
     parent: null,
     children: [],
-    transform: { x: at.x, y: at.y, rotation: 0, scaleX: 1, scaleY: 1 },
+    transform: { x: 0, y: 0, rotation: 0, scaleX: 1, scaleY: 1 },
     bounds: { x: at.x, y: at.y, w: width, h: height },
     attrs: {
       kind: 'pdf-page',

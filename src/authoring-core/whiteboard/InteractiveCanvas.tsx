@@ -25,6 +25,7 @@ export interface InteractiveCanvasProps {
 type DragMode =
   | { kind: 'none' }
   | { kind: 'pan'; pointerId: number; lastX: number; lastY: number }
+  | { kind: 'move'; pointerId: number; lastWorld: { x: number; y: number } }
   | { kind: 'shape'; tool: 'rect' | 'ellipse' | 'arrow' | 'line'; pointerId: number; startWorld: { x: number; y: number }; currentWorld: { x: number; y: number } }
   | { kind: 'ink'; tool: 'pen' | 'highlighter'; pointerId: number; points: InkPoint[] };
 
@@ -153,10 +154,21 @@ export function InteractiveCanvas({
 
     renderScene(ctx as unknown as CanvasLike, state.scene, camera);
 
-    // Draw previews in world space on top.
-    if (previewRect || (previewInk && previewInk.points.length > 0)) {
+    // Draw previews / selection in world space on top.
+    if (previewRect || (previewInk && previewInk.points.length > 1) || state.selectedIds.length > 0) {
       ctx.save();
       ctx.setTransform(camera.zoom, 0, 0, camera.zoom, -camera.x * camera.zoom, -camera.y * camera.zoom);
+
+      for (const id of state.selectedIds) {
+        const node = state.scene.nodes[id];
+        if (!node) continue;
+        const b = node.bounds;
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 1.5 / Math.max(camera.zoom, 0.01);
+        ctx.setLineDash([6 / Math.max(camera.zoom, 0.01), 4 / Math.max(camera.zoom, 0.01)]);
+        ctx.strokeRect(b.x - 2, b.y - 2, b.w + 4, b.h + 4);
+        ctx.setLineDash([]);
+      }
 
       if (previewRect) {
         const b = previewRect.bounds;
@@ -180,7 +192,7 @@ export function InteractiveCanvas({
 
       ctx.restore();
     }
-  }, [state.scene, camera, previewRect, previewInk]);
+  }, [state.scene, state.selectedIds, camera, previewRect, previewInk]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -234,6 +246,20 @@ export function InteractiveCanvas({
       return;
     }
 
+    if (tool === 'select') {
+      const hit = [...Object.values(state.scene.nodes)]
+        .reverse()
+        .find((n) => n.id !== state.scene.rootId && world.x >= n.bounds.x && world.x <= n.bounds.x + n.bounds.w && world.y >= n.bounds.y && world.y <= n.bounds.y + n.bounds.h);
+      if (hit) {
+        dispatch({ type: 'select', ids: [hit.id] });
+        dragRef.current = { kind: 'move', pointerId: e.pointerId, lastWorld: world };
+        capture();
+      } else {
+        dispatch({ type: 'select', ids: [] });
+      }
+      return;
+    }
+
     if (tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'line') {
       dragRef.current = { kind: 'shape', tool, pointerId: e.pointerId, startWorld: world, currentWorld: world };
       capture();
@@ -279,6 +305,14 @@ export function InteractiveCanvas({
       dragRef.current = { ...drag, lastX: screen.x, lastY: screen.y };
       // store.pan adds to camera.x/y (world coords). Dragging pointer right should move content right => camera.x decreases.
       dispatch({ type: 'pan', dx: -dxScreen / camera.zoom, dy: -dyScreen / camera.zoom });
+      return;
+    }
+
+    if (drag.kind === 'move') {
+      const dx = world.x - drag.lastWorld.x;
+      const dy = world.y - drag.lastWorld.y;
+      dragRef.current = { ...drag, lastWorld: world };
+      if (dx !== 0 || dy !== 0) dispatch({ type: 'moveSelection', dx, dy });
       return;
     }
 
