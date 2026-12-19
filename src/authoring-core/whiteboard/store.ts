@@ -51,6 +51,7 @@ export type WhiteboardAction =
   | { type: 'addInkStroke'; stroke: InkStroke; parentId?: string; nodeId?: string }
   | { type: 'select'; ids: string[] }
   | { type: 'moveSelection'; dx: number; dy: number }
+  | { type: 'updateNode'; id: string; patch: Partial<Pick<SceneNode, 'attrs' | 'bounds' | 'data'>> }
   | { type: 'deleteSelection' }
   | { type: 'undo' }
   | { type: 'redo' };
@@ -205,6 +206,25 @@ export function select(state: WhiteboardStoreState, ids: string[]): WhiteboardSt
   return { ...state, selectedIds: nextIds };
 }
 
+export function updateNode(
+  state: WhiteboardStoreState,
+  id: string,
+  patch: Partial<Pick<SceneNode, 'attrs' | 'bounds' | 'data'>>,
+): WhiteboardStoreState {
+  const node = state.scene.nodes[id];
+  if (!node) return state;
+  const nextNode: SceneNode = {
+    ...node,
+    ...(patch.bounds ? { bounds: { ...node.bounds, ...patch.bounds } } : {}),
+    ...(patch.attrs ? { attrs: { ...node.attrs, ...patch.attrs } } : {}),
+    ...(patch.data ? { data: { ...(node.data ?? {}), ...patch.data } } : {}),
+  };
+  return pushHistory(state, {
+    scene: { ...state.scene, nodes: { ...state.scene.nodes, [id]: nextNode } },
+    selectedIds: state.selectedIds,
+  });
+}
+
 export function deleteSelection(state: WhiteboardStoreState): WhiteboardStoreState {
   if (state.selectedIds.length === 0) return state;
 
@@ -309,6 +329,8 @@ export function whiteboardReducer(
       return select(state, action.ids);
     case 'moveSelection':
       return moveSelection(state, action.dx, action.dy);
+    case 'updateNode':
+      return updateNode(state, action.id, action.patch);
     case 'deleteSelection':
       return deleteSelection(state);
     case 'undo':
