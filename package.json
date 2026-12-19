@@ -8,6 +8,7 @@
                     "build":  "tsc -b \u0026\u0026 vite build",
                     "preview":  "vite preview",
                     "test":  "vitest run",
+    "typecheck":  "tsc -b",
                     "migrate":  "python scripts/convert/run_all.py",
                     "test:contracts":  "vitest run tests/contracts/contracts.test.ts"
                 },
