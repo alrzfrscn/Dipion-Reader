@@ -20,6 +20,7 @@ import {
   encodeSidecar,
   exportInputFromTab,
   exportPdf,
+  exportPdfWithReport,
   extractRawSidecar,
   hasSidecarMarker,
   loadAndStripSidecar,
@@ -1734,6 +1735,118 @@ describe("PDF engine", () => {
     expect(input.sourceBytes).not.toBe(baked);
     expect(await decodedContents(await PDFDocument.load(input.sourceBytes!), 0)).not.toContain("/PDFMasterInk");
   });
+
+  it("exports visible 4,000 and 15,000 point pen and marker strokes without dropping them", async () => {
+    const makePoints = (count: number): PenAnnotation["points"] =>
+      Array.from(
+        { length: count },
+        (_, index): [number, number, number] => [
+          20 + (index % 160) * 0.9,
+          40 + ((index * 7) % 210) * 0.9,
+          0.5,
+        ],
+      );
+    const largePen = (id: string, count: number, color: string, opacity: number, penStyle: "pro" | "calligraphy"): PenAnnotation => ({
+      id,
+      type: "pen",
+      points: makePoints(count),
+      color,
+      thicknessMm: 1.2,
+      opacity,
+      sensitivity: false,
+      smoothed: false,
+      penStyle,
+      pressureLevel: 55,
+    });
+    const largeMarker = (
+      id: string,
+      count: number,
+      color: string,
+      tipStyle: MarkerAnnotation["tipStyle"],
+    ): MarkerAnnotation => ({
+      id,
+      type: "marker",
+      points: makePoints(count),
+      color,
+      thicknessMm: 8,
+      opacity: 0.6,
+      tipStyle,
+    });
+    const annotations = [
+      largePen("pen-4000", 4000, "#101114", 0.8, "pro"),
+      largePen("pen-15000", 15000, "#d61f26", 1, "calligraphy"),
+      largeMarker("marker-4000", 4000, "#ffe14d", "vertical"),
+      largeMarker("marker-15000", 15000, "#8fe3c0", "horizontal"),
+    ];
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const { bytes, droppedCount } = await exportPdfWithReport({
+      title: "Large ink",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations,
+        },
+      ],
+    });
+    expect(droppedCount).toBe(0);
+
+    const sidecar = await loadSidecar(bytes);
+    expect(
+      sidecar?.pages[0].annotations.map((annotation) =>
+        annotation.type === "pen" || annotation.type === "marker"
+          ? [annotation.id, annotation.points.length]
+          : [annotation.id, 0],
+      ),
+    ).toEqual([
+      ["pen-4000", 4000],
+      ["pen-15000", 15000],
+      ["marker-4000", 4000],
+      ["marker-15000", 15000],
+    ]);
+    const ink = await decodedContents(await PDFDocument.load(bytes), 0);
+    expect(ink).toContain("/PDFMasterInk BMC");
+    // All four strokes are painted, not just stored in the sidecar.
+    expect(ink.length).toBeGreaterThan(1_000_000);
+
+    const stripped = await loadAndStripSidecarCore(bytes);
+    expect(stripped.sidecar?.pages[0].annotations.map((annotation) => annotation.id)).toEqual([
+      "pen-4000",
+      "pen-15000",
+      "marker-4000",
+      "marker-15000",
+    ]);
+    expect(await decodedContents(await PDFDocument.load(stripped.bytes), 0)).not.toContain("/PDFMasterInk");
+
+    const tab: DocumentTab = {
+      id: "doc-large-ink",
+      title: "Large ink",
+      templateId: "paper-000",
+      landscape: false,
+      pageCount: 1,
+      pages: [
+        {
+          id: "p1",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations,
+          pdf: { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+      pdf: { url: "blob:x", name: "large-ink.pdf", pageCount: 1, bookmarks: [], bytes },
+    };
+    const input = await exportInputFromTab(tab, "editable");
+    expect(input.sourceBytes).toBeDefined();
+    expect(input.sourceBytes).not.toBe(bytes);
+    expect(await decodedContents(await PDFDocument.load(input.sourceBytes!), 0)).not.toContain("/PDFMasterInk");
+  }, 60_000);
 
   it("decodes a sidecar stored as a PDF hex string with and without a UTF-16 BOM", async () => {
     const sidecarText = encodeSidecar({
