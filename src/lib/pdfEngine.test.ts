@@ -1664,6 +1664,107 @@ describe("PDF engine", () => {
     }
   });
 
+  it("decodes and strips a large sidecar without overflowing the call stack", async () => {
+    const source = await PDFDocument.create();
+    source.addPage([595.28, 841.89]).drawRectangle({ x: 20, y: 20, width: 100, height: 80 });
+    const points: PenAnnotation["points"] = Array.from(
+      { length: 7000 },
+      (_, index): [number, number, number] => [
+        20 + (index % 160) * 1.0123456789012345,
+        40 + (index % 210) * 1.0123456789012345,
+        0.5,
+      ],
+    );
+    // Hidden keeps this a decoder regression: rendering thousands of points is covered elsewhere.
+    const pen: PenAnnotation = {
+      id: "pen-large",
+      type: "pen",
+      points,
+      hidden: true,
+      color: "#d61f26",
+      thicknessMm: 1.2,
+      opacity: 1,
+      sensitivity: false,
+      smoothed: false,
+    };
+    const baked = await exportPdf({
+      title: "Large sidecar",
+      mode: "editable",
+      sourceBytes: await source.save(),
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations: [pen],
+        },
+      ],
+    });
+    expect(baked.byteLength).toBeGreaterThan(300_000);
+
+    const sidecar = await loadSidecar(baked);
+    expect(sidecar?.pages[0].annotations[0]).toMatchObject({ id: "pen-large", points });
+
+    const stripped = await loadAndStripSidecarCore(baked);
+    expect(stripped.sidecar?.pages[0].annotations[0]).toMatchObject({ id: "pen-large", points });
+    expect(await decodedContents(await PDFDocument.load(stripped.bytes), 0)).not.toContain("/PDFMasterInk");
+
+    const tab: DocumentTab = {
+      id: "doc-large-sidecar",
+      title: "Large sidecar",
+      templateId: "paper-000",
+      landscape: false,
+      pageCount: 1,
+      pages: [
+        {
+          id: "p1",
+          templateId: "paper-000",
+          rotation: 0,
+          annotations: [pen],
+          pdf: { url: "blob:x", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ],
+      pdf: { url: "blob:x", name: "large.pdf", pageCount: 1, bookmarks: [], bytes: baked },
+    };
+    const input = await exportInputFromTab(tab, "editable");
+    expect(input.sourceBytes).toBeDefined();
+    expect(input.sourceBytes).not.toBe(baked);
+    expect(await decodedContents(await PDFDocument.load(input.sourceBytes!), 0)).not.toContain("/PDFMasterInk");
+  });
+
+  it("decodes a sidecar stored as a PDF hex string with and without a UTF-16 BOM", async () => {
+    const sidecarText = encodeSidecar({
+      version: 2,
+      title: "Hex",
+      savedAt: new Date().toISOString(),
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          annotations: [rectangle],
+        },
+      ],
+    });
+    const utf16Doc = await PDFDocument.create();
+    utf16Doc.addPage([595.28, 841.89]);
+    utf16Doc.catalog.set(PDFName.of("PDFMasterAnnotations"), PDFHexString.fromText(sidecarText));
+    const utf16 = await utf16Doc.save({ useObjectStreams: false });
+    expect((await loadSidecar(utf16))?.pages[0].annotations[0]).toMatchObject({ id: "shape-1" });
+
+    const asciiDoc = await PDFDocument.create();
+    asciiDoc.addPage([595.28, 841.89]);
+    const hex = Array.from(new TextEncoder().encode(sidecarText), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    asciiDoc.catalog.set(PDFName.of("PDFMasterAnnotations"), PDFHexString.of(hex));
+    const ascii = await asciiDoc.save({ useObjectStreams: false });
+    expect((await loadSidecar(ascii))?.pages[0].annotations[0]).toMatchObject({ id: "shape-1" });
+  });
+
   it("throws instead of exporting a marked source PDF that cannot be stripped", async () => {
     const broken = new TextEncoder().encode("%PDF-1.4\n/PDFMasterAnnotations (pm1:broken)\n");
     const tab: DocumentTab = {
