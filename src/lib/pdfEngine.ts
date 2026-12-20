@@ -881,9 +881,23 @@ function containsAscii(bytes: Uint8Array, text: string): boolean {
   return false;
 }
 
+/**
+ * Stack-safe PDF text decoding: pdf-lib's `decodeText()` passes every byte to
+ * `String.fromCodePoint.apply`, which overflows the call stack on large sidecars.
+ */
+function decodePdfStringText(value: PDFString | PDFHexString): string {
+  const bytes = value.asBytes();
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  }
+  return bytesToLatin1(bytes);
+}
+
 function readSidecar(doc: PDFDocument): SerializedDocument | null {
   const value = doc.catalog.lookup(PDFName.of(SIDECAR_KEY));
-  return value instanceof PDFString ? decodeSidecar(value.decodeText()) : null;
+  return value instanceof PDFString || value instanceof PDFHexString
+    ? decodeSidecar(decodePdfStringText(value))
+    : null;
 }
 
 /** Async sidecar reader used by the import path and tests. */
@@ -1045,24 +1059,19 @@ export async function loadAndStripSidecarCore(
   if (raw && raw.pages.length > 0 && raw.pages.every((page) => (page.sourceKind ? page.sourceKind === "paper" : !page.pdfPageIndex))) {
     return { sidecar: raw, bytes };
   }
-  try {
-    const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
-    const sidecar = readSidecar(pdf);
-    // An incremental file's first `baseByteLength` bytes are the untouched PDF;
-    // the tail carries the baked ink. Never let a reopen draw both copies.
-    const baseLength = sidecar?.baseByteLength;
-    if (baseLength && baseLength > 0) {
-      if (baseLength < bytes.length && rawBytesEndWithEof(bytes.subarray(0, baseLength))) {
-        return { sidecar, bytes: bytes.slice(0, baseLength) };
-      }
-      throw new Error("PDF Master sidecar points at an invalid incremental base");
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+  const sidecar = readSidecar(pdf);
+  // An incremental file's first `baseByteLength` bytes are the untouched PDF;
+  // the tail carries the baked ink. Never let a reopen draw both copies.
+  const baseLength = sidecar?.baseByteLength;
+  if (baseLength && baseLength > 0) {
+    if (baseLength < bytes.length && rawBytesEndWithEof(bytes.subarray(0, baseLength))) {
+      return { sidecar, bytes: bytes.slice(0, baseLength) };
     }
-    if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
-    return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
-  } catch (error) {
-    console.error("Failed to load/strip PDF Master sidecar:", error);
-    throw error;
+    throw new Error("PDF Master sidecar points at an invalid incremental base");
   }
+  if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
+  return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
 }
 
 /**
@@ -1078,8 +1087,7 @@ export async function loadAndStripSidecar(
   try {
     const client = await import("./pdfWorkerClient");
     return await client.stripInWorker(bytes);
-  } catch (error) {
-    console.error("Failed to load/strip PDF Master sidecar:", error);
+  } catch {
     return loadAndStripSidecarCore(bytes);
   }
 }

@@ -11,7 +11,6 @@ import {
   hasSidecarMarker,
   inspectPdf,
   loadAndStripSidecar,
-  loadAndStripSidecarCore,
   mergeSidecarPages,
   releasePdfDocument,
   setPdfPageSizeHook,
@@ -48,12 +47,8 @@ async function stripSidecarResilient(
   bytes: Uint8Array,
 ): Promise<{ sidecar: import("../lib/pdfEngine").SerializedDocument | null; bytes: Uint8Array } | null> {
   try {
+    // loadAndStripSidecar already retries the main-thread core after a worker failure.
     return await loadAndStripSidecar(bytes);
-  } catch (error) {
-    console.error("Failed to load/strip PDF Master sidecar:", error);
-  }
-  try {
-    return await loadAndStripSidecarCore(bytes);
   } catch (error) {
     console.error("Failed to load/strip PDF Master sidecar:", error);
     return null;
