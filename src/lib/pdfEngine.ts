@@ -15,6 +15,7 @@ import {
   closePath,
   decodePDFRawStream,
   degrees,
+  drawSvgPath as svgPathOperators,
   endPath,
   lineTo,
   moveTo,
@@ -1245,6 +1246,42 @@ async function embedStampImage(pdf: PDFDocument, imageUrl: string, assets?: Expo
   }
 }
 
+/**
+ * pdf-lib's `drawSvgPath` passes every generated operator to
+ * `contentStream.push.apply`, which overflows the call stack for long ink
+ * strokes. Build the same operator list (one path, one fill) and push it in
+ * bounded chunks instead.
+ */
+function drawFilledInkPath(
+  pdf: PDFDocument,
+  page: PDFPage,
+  path: string,
+  heightMm: number,
+  color: ReturnType<typeof rgb>,
+  opacity: number,
+): void {
+  const graphicsState =
+    opacity < 1
+      ? page.node.newExtGState(
+          "PMOpacity",
+          pdf.context.obj({ Type: PDFName.of("ExtGState"), ca: PDFNumber.of(opacity) }),
+        )
+      : undefined;
+  const operators = svgPathOperators(path, {
+    x: 0,
+    y: heightMm * PT_PER_MM,
+    scale: PT_PER_MM,
+    color,
+    borderColor: undefined,
+    borderWidth: 0,
+    graphicsState,
+  });
+  const chunk = 2000;
+  for (let index = 0; index < operators.length; index += chunk) {
+    page.pushOperators(...operators.slice(index, index + chunk));
+  }
+}
+
 async function drawAnnotation(context: DrawContext, annotation: Annotation): Promise<void> {
   const { page, heightMm } = context;
   if (annotation.hidden) return;
@@ -1258,11 +1295,7 @@ async function drawAnnotation(context: DrawContext, annotation: Annotation): Pro
         simulatePressure: false,
       });
       if (!path) return;
-      page.drawSvgPath(path, {
-        ...svgOptions,
-        color: hexToRgb(annotation.color),
-        opacity: annotation.opacity,
-      });
+      drawFilledInkPath(context.pdf, page, path, heightMm, hexToRgb(annotation.color), annotation.opacity);
       return;
     }
     case "marker": {
@@ -1272,11 +1305,7 @@ async function drawAnnotation(context: DrawContext, annotation: Annotation): Pro
         PDFOperator.of(PDFOperatorNames.PushGraphicsState),
         PDFOperator.of(PDFOperatorNames.SetGraphicsStateParams, [ensureMultiplyGState(context.pdf, page)]),
       );
-      page.drawSvgPath(path, {
-        ...svgOptions,
-        color: hexToRgb(annotation.color),
-        opacity: markerOpacity(annotation.opacity),
-      });
+      drawFilledInkPath(context.pdf, page, path, heightMm, hexToRgb(annotation.color), markerOpacity(annotation.opacity));
       page.pushOperators(PDFOperator.of(PDFOperatorNames.PopGraphicsState));
       return;
     }

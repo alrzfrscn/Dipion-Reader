@@ -288,7 +288,7 @@ function ribbonOutline(samples: Sample[], thicknessMm: number, options: InkOutli
   // point, which the start cap already produced as the closing point.
   const backEdge = right.slice().reverse().slice(0, -1);
 
-  return [...startCap, ...left, ...endCap, ...backEdge];
+  return startCap.concat(left, endCap, backEdge);
 }
 
 function circleOutline(cx: number, cy: number, radius: number): number[][] {
@@ -405,11 +405,11 @@ function capsuleOutline(a: Sample, b: Sample, r0: number, r1: number): number[][
     [b.x + Math.cos(nA) * r1, b.y + Math.sin(nA) * r1],
   ];
   const frontSteps = Math.min(32, Math.max(2, Math.ceil((2 * beta) / (Math.PI / 12))));
-  points.push(...arcPoints([b.x, b.y], r1, nA, 2 * beta, frontSteps).slice(1));
+  for (const point of arcPoints([b.x, b.y], r1, nA, 2 * beta, frontSteps).slice(1)) points.push(point);
   points.push([a.x + Math.cos(nB) * r0, a.y + Math.sin(nB) * r0]);
   const backSweep = Math.PI * 2 - 2 * beta;
   const backSteps = Math.min(32, Math.max(2, Math.ceil(backSweep / (Math.PI / 12))));
-  points.push(...arcPoints([a.x, a.y], r0, nB, backSweep, backSteps).slice(1, -1));
+  for (const point of arcPoints([a.x, a.y], r0, nB, backSweep, backSteps).slice(1, -1)) points.push(point);
   return points;
 }
 
@@ -547,9 +547,10 @@ export function markerPath(points: InkPoint[], thicknessMm: number, tipStyle: Ma
 
 export function polylinePath(points: Pt[], closed = false): string {
   if (points.length === 0) return "";
-  const [first, ...rest] = points;
-  const parts = [`M ${first[0]} ${first[1]}`];
-  for (const [x, y] of rest) parts.push(`L ${x} ${y}`);
+  const parts = [`M ${points[0][0]} ${points[0][1]}`];
+  for (let index = 1; index < points.length; index += 1) {
+    parts.push(`L ${points[index][0]} ${points[index][1]}`);
+  }
   if (closed) parts.push("Z");
   return parts.join(" ");
 }
