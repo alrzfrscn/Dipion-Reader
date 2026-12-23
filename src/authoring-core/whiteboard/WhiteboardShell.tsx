@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useCamera } from './useCamera';
 import type { WhiteboardTool } from './types';
+import { whiteboardActionForCommand } from './commandSurface';
 
 const TOOLS: WhiteboardTool[] = ['pan', 'select', 'pen', 'shape'];
 
@@ -18,6 +19,26 @@ export function WhiteboardShell({
   const { camera, panBy, zoomBy, resetCamera } = useCamera({ x: 0, y: 0, zoom: 1 });
   const [tool, setTool] = useState<WhiteboardTool>(initialTool);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      const key = e.key.toLowerCase();
+      const byKey: Record<string, string> = { v: 'tool.select', h: 'tool.pan', p: 'tool.pen', r: 'tool.rect' };
+      const cmdId = byKey[key];
+      if (!cmdId) return;
+      const action = whiteboardActionForCommand(cmdId);
+      if (!action || action.type !== 'setTool') return;
+      // Shell supports a subset of tools; map unsupported ones to 'shape'.
+      const next: WhiteboardTool =
+        action.tool === 'select' || action.tool === 'pan' || action.tool === 'pen' ? action.tool : 'shape';
+      setTool(next);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;

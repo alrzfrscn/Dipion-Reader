@@ -10,6 +10,14 @@ import {
   type WhiteboardToolId,
 } from './store';
 import type { InkPoint, InkStroke } from '../ink/inkEngine';
+import {
+  DEFAULT_PEN_PRESET_ID,
+  getPenPreset,
+  PEN_GROUP_LABELS,
+  PEN_GROUP_ORDER,
+  PEN_PRESETS,
+  type PenPreset,
+} from './penPresets';
 
 export interface InteractiveCanvasProps {
   width?: number;
@@ -26,6 +34,7 @@ type DragMode =
   | { kind: 'none' }
   | { kind: 'pan'; pointerId: number; lastX: number; lastY: number }
   | { kind: 'move'; pointerId: number; lastWorld: { x: number; y: number } }
+  | { kind: 'resize'; pointerId: number; nodeId: string; startWorld: { x: number; y: number }; startBounds: { x: number; y: number; w: number; h: number } }
   | { kind: 'shape'; tool: 'rect' | 'ellipse' | 'arrow' | 'line'; pointerId: number; startWorld: { x: number; y: number }; currentWorld: { x: number; y: number } }
   | { kind: 'ink'; tool: 'pen' | 'highlighter'; pointerId: number; points: InkPoint[] };
 
@@ -95,12 +104,15 @@ function makeTextNode(id: string, at: { x: number; y: number }): SceneNode {
   };
 }
 
-function makeInkStroke(id: string, points: InkPoint[], tool: 'pen' | 'highlighter' = 'pen'): InkStroke {
+function makeInkStroke(id: string, points: InkPoint[], preset: PenPreset): InkStroke {
   return {
     id,
-    tool,
-    color: tool === 'highlighter' ? '#f59e0b' : '#111827',
-    width: tool === 'highlighter' ? 10 : 2,
+    tool: preset.tool,
+    color: preset.color,
+    width: preset.width,
+    style: preset.style,
+    opacity: preset.opacity,
+    nibAngle: preset.nibAngle,
     points,
   };
 }
@@ -148,6 +160,12 @@ export function InteractiveCanvas({
   const idCounterRef = useRef(1);
   const [previewRect, setPreviewRect] = useState<SceneNode | null>(null);
   const [previewInk, setPreviewInk] = useState<InkStroke | null>(null);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(DEFAULT_PEN_PRESET_ID);
+
+  const selectedPreset = useMemo(() => getPenPreset(selectedPresetId), [selectedPresetId]);
+  const selectedPresetRef = useRef(selectedPreset);
+  selectedPresetRef.current = selectedPreset;
+  const activeInkPresetRef = useRef<PenPreset>(selectedPreset);
 
   const nextId = useCallback((prefix: string) => {
     const id = `${prefix}-${idCounterRef.current++}`;
@@ -181,6 +199,12 @@ export function InteractiveCanvas({
         ctx.setLineDash([6 / Math.max(camera.zoom, 0.01), 4 / Math.max(camera.zoom, 0.01)]);
         ctx.strokeRect(b.x - 2, b.y - 2, b.w + 4, b.h + 4);
         ctx.setLineDash([]);
+        // SE resize handle
+        const hs = 8 / Math.max(camera.zoom, 0.01);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(b.x + b.w - hs / 2, b.y + b.h - hs / 2, hs, hs);
+        ctx.strokeStyle = '#2563eb';
+        ctx.strokeRect(b.x + b.w - hs / 2, b.y + b.h - hs / 2, hs, hs);
       }
 
       if (previewRect) {
@@ -193,14 +217,39 @@ export function InteractiveCanvas({
       }
 
       if (previewInk && previewInk.points.length > 1) {
+        const pInk = previewInk as InkStroke & { style?: string; opacity?: number; nibAngle?: number };
+        ctx.save();
         ctx.strokeStyle = previewInk.color ?? '#111827';
-        ctx.lineWidth = (previewInk.width ?? 2) / Math.max(camera.zoom, 0.01);
-        ctx.beginPath();
-        ctx.moveTo(previewInk.points[0].x, previewInk.points[0].y);
-        for (let i = 1; i < previewInk.points.length; i++) {
-          ctx.lineTo(previewInk.points[i].x, previewInk.points[i].y);
+        ctx.fillStyle = previewInk.color ?? '#111827';
+        ctx.lineWidth = (previewInk.width ?? 2);
+        ctx.globalAlpha = pInk.opacity ?? (previewInk.tool === 'highlighter' ? 0.35 : 1);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (pInk.style === 'chisel') {
+          const nib = pInk.nibAngle ?? (55 * Math.PI) / 180;
+          const baseW = previewInk.width ?? 4;
+          for (let i = 1; i < previewInk.points.length; i++) {
+            const a = previewInk.points[i - 1];
+            const b = previewInk.points[i];
+            const dx = b.x - a.x; const dy = b.y - a.y; const dist = Math.hypot(dx, dy);
+            if (dist < 0.01) continue;
+            const dir = Math.atan2(dy, dx);
+            const w = Math.max(0.6, baseW * (0.2 + 0.8 * Math.abs(Math.sin(dir - nib))));
+            const nx = (-dy / dist) * (w / 2); const ny = (dx / dist) * (w / 2);
+            ctx.beginPath();
+            ctx.moveTo(a.x - nx, a.y - ny); ctx.lineTo(b.x - nx, b.y - ny);
+            ctx.lineTo(b.x + nx, b.y + ny); ctx.lineTo(a.x + nx, a.y + ny);
+            ctx.closePath(); ctx.fill();
+          }
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(previewInk.points[0].x, previewInk.points[0].y);
+          for (let i = 1; i < previewInk.points.length; i++) {
+            ctx.lineTo(previewInk.points[i].x, previewInk.points[i].y);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
+        ctx.restore();
       }
 
       ctx.restore();
@@ -231,6 +280,16 @@ export function InteractiveCanvas({
 
   const setTool = useCallback((tool: WhiteboardToolId) => {
     dispatch({ type: 'setTool', tool } satisfies WhiteboardAction);
+    if (tool === 'pen' && selectedPresetRef.current.tool !== 'pen') {
+      const p = getPenPreset(DEFAULT_PEN_PRESET_ID);
+      setSelectedPresetId(p.id);
+      activeInkPresetRef.current = p;
+    }
+    if (tool === 'highlighter' && selectedPresetRef.current.tool !== 'highlighter') {
+      const p = getPenPreset('marker-yellow');
+      setSelectedPresetId(p.id);
+      activeInkPresetRef.current = p;
+    }
   }, []);
 
   const handleWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -260,6 +319,19 @@ export function InteractiveCanvas({
     }
 
     if (tool === 'select') {
+      // Resize handle (SE) for single selected node.
+      if (state.selectedIds.length === 1) {
+        const sel = state.scene.nodes[state.selectedIds[0]];
+        if (sel) {
+          const b = sel.bounds;
+          const hs = 8 / Math.max(camera.zoom, 0.01);
+          if (Math.abs(world.x - (b.x + b.w)) <= hs && Math.abs(world.y - (b.y + b.h)) <= hs) {
+            dragRef.current = { kind: 'resize', pointerId: e.pointerId, nodeId: sel.id, startWorld: world, startBounds: { ...b } };
+            capture();
+            return;
+          }
+        }
+      }
       const hit = [...Object.values(state.scene.nodes)]
         .reverse()
         .find((n) => n.id !== state.scene.rootId && world.x >= n.bounds.x && world.x <= n.bounds.x + n.bounds.w && world.y >= n.bounds.y && world.y <= n.bounds.y + n.bounds.h);
@@ -281,10 +353,13 @@ export function InteractiveCanvas({
     }
 
     if (tool === 'pen' || tool === 'highlighter') {
+      const preset = selectedPresetRef.current;
+      const activePreset = preset.tool === tool ? preset : getPenPreset(tool === 'highlighter' ? 'marker-yellow' : DEFAULT_PEN_PRESET_ID);
+      activeInkPresetRef.current = activePreset;
       const p: InkPoint = { x: world.x, y: world.y, t: Date.now(), pressure: e.pressure || 0.5 };
-      dragRef.current = { kind: 'ink', tool, pointerId: e.pointerId, points: [p] };
+      dragRef.current = { kind: 'ink', tool: activePreset.tool as 'pen' | 'highlighter', pointerId: e.pointerId, points: [p] };
       capture();
-      setPreviewInk(makeInkStroke('preview-ink', [p], tool));
+      setPreviewInk(makeInkStroke('preview-ink', [p], activePreset));
       return;
     }
 
@@ -334,6 +409,16 @@ export function InteractiveCanvas({
       return;
     }
 
+    if (drag.kind === 'resize') {
+      const dx = world.x - drag.startWorld.x;
+      const dy = world.y - drag.startWorld.y;
+      const b = drag.startBounds;
+      const w = Math.max(16, b.w + dx);
+      const h = Math.max(16, b.h + dy);
+      dispatch({ type: 'updateNode', id: drag.nodeId, patch: { bounds: { x: b.x, y: b.y, w, h } } });
+      return;
+    }
+
     if (drag.kind === 'shape') {
       const next = { ...drag, currentWorld: world };
       dragRef.current = next;
@@ -345,9 +430,23 @@ export function InteractiveCanvas({
       const p: InkPoint = { x: world.x, y: world.y, t: Date.now(), pressure: e.pressure || 0.5 };
       const points = [...drag.points, p];
       dragRef.current = { ...drag, points };
-      setPreviewInk(makeInkStroke('preview-ink', points, drag.tool));
+      setPreviewInk(makeInkStroke('preview-ink', points, activeInkPresetRef.current));
     }
   }, [camera]);
+
+  const handleDoubleClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const screen = pointFromEvent(e as unknown as React.PointerEvent<HTMLCanvasElement>);
+    const world = screenToWorld(camera, screen);
+    const hit = [...Object.values(state.scene.nodes)]
+      .reverse()
+      .find((n) => n.id !== state.scene.rootId && world.x >= n.bounds.x && world.x <= n.bounds.x + n.bounds.w && world.y >= n.bounds.y && world.y <= n.bounds.y + n.bounds.h);
+    if (!hit) return;
+    const currentText = typeof hit.attrs.text === 'string' ? hit.attrs.text : (typeof hit.attrs.label === 'string' ? hit.attrs.label : '');
+    if (hit.type !== 'text' && hit.attrs.kind !== 'sticky') return;
+    const next = window.prompt('Edit text', currentText);
+    if (next == null) return;
+    dispatch({ type: 'updateNode', id: hit.id, patch: { attrs: { text: next } } });
+  }, [camera, state.scene]);
 
   const finishDrag = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current;
@@ -367,7 +466,8 @@ export function InteractiveCanvas({
       const world = screenToWorld(camera, screen);
       const points = [...drag.points, { x: world.x, y: world.y, t: Date.now(), pressure: e.pressure || 0.5 } as InkPoint];
       if (points.length > 1) {
-        const stroke = makeInkStroke(nextId(drag.tool), points, drag.tool);
+        const preset = activeInkPresetRef.current;
+        const stroke = makeInkStroke(nextId(preset.style === 'marker' ? 'marker' : 'pen'), points, preset);
         dispatch({ type: 'addInkStroke', stroke, nodeId: stroke.id });
       }
       setPreviewInk(null);
@@ -396,6 +496,8 @@ export function InteractiveCanvas({
     }
   }, []);
 
+  const showPenPicker = state.activeTool === 'pen' || state.activeTool === 'highlighter';
+
   return (
     <div
       className={className}
@@ -405,11 +507,11 @@ export function InteractiveCanvas({
       {showToolbar && (
         <div
           data-testid="interactive-canvas-toolbar"
-          style={{ display: 'flex', gap: 8, alignItems: 'center', padding: 8, borderBottom: '1px solid #e5e7eb' }}
+          style={{ display: 'flex', gap: 8, alignItems: 'center', padding: 8, borderBottom: '1px solid #e5e7eb', flexWrap: 'wrap' }}
         >
           <span data-testid="interactive-canvas-tool">Tool: {state.activeTool}</span>
           <span data-testid="interactive-canvas-zoom">Zoom: {Math.round(camera.zoom * 100)}%</span>
-          <div style={{ display: 'flex', gap: 4 }}>
+          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
             {TOOL_BUTTONS.map((t) => (
               <button
                 key={t.id}
@@ -436,6 +538,32 @@ export function InteractiveCanvas({
           >
             Redo
           </button>
+          {showPenPicker && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginLeft: 8 }}>
+              <span>قلم:</span>
+              <select
+                data-testid="interactive-pen-preset"
+                value={selectedPresetId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedPresetId(id);
+                  const preset = getPenPreset(id);
+                  activeInkPresetRef.current = preset;
+                  dispatch({ type: 'setTool', tool: preset.tool });
+                }}
+                style={{ maxWidth: 260, height: 28 }}
+              >
+                {PEN_GROUP_ORDER.map((group) => (
+                  <optgroup key={group} label={PEN_GROUP_LABELS[group]}>
+                    {PEN_PRESETS.filter((p) => p.group === group).map((p) => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <span style={{ color: '#64748b' }}>{selectedPreset.width}px</span>
+            </label>
+          )}
         </div>
       )}
       <canvas
@@ -445,6 +573,7 @@ export function InteractiveCanvas({
         data-testid="interactive-canvas"
         style={{ display: 'block', touchAction: 'none', cursor: state.activeTool === 'pan' ? 'grab' : 'crosshair' }}
         onWheel={handleWheel}
+        onDoubleClick={handleDoubleClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

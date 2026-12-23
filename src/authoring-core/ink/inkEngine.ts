@@ -9,12 +9,18 @@
 
 export type InkTool = 'pen' | 'highlighter';
 
+export type InkPenStyle = 'round' | 'pencil' | 'marker' | 'chisel' | 'fountain';
+
 export type InkStroke = {
   id: string;
   points: InkPoint[];
   color?: string;
   width?: number;
   tool: InkTool;
+  style?: InkPenStyle;
+  opacity?: number;
+  /** Nib angle in radians for chisel/nastaliq strokes. */
+  nibAngle?: number;
 };
 
 export type InkBounds = {
@@ -32,6 +38,9 @@ export type CreateStrokeOptions = {
   color?: string;
   width?: number;
   points?: InkPoint[];
+  style?: InkPenStyle;
+  opacity?: number;
+  nibAngle?: number;
 };
 
 export type FinalizeStrokeOptions = {
@@ -100,6 +109,9 @@ export function createStroke(options: CreateStrokeOptions): InkStroke {
     points: clonePoints(options.points ?? []),
     ...(options.color !== undefined ? { color: options.color } : {}),
     ...(options.width !== undefined ? { width: options.width } : {}),
+    ...(options.style !== undefined ? { style: options.style } : {}),
+    ...(options.opacity !== undefined ? { opacity: options.opacity } : {}),
+    ...(options.nibAngle !== undefined ? { nibAngle: options.nibAngle } : {}),
   };
 }
 

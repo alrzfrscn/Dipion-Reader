@@ -48,6 +48,8 @@ export interface CanvasLike {
   textAlign: string;
   textBaseline: string;
   globalAlpha: number;
+  lineCap?: string;
+  lineJoin?: string;
 }
 
 const bitmapRegistry = new Map<string, unknown>();
@@ -92,42 +94,119 @@ function drawArrowhead(ctx: CanvasLike, x: number, y: number, angle: number, siz
   ctx.fill();
 }
 
+type InkPt = { x: number; y: number; pressure?: number };
+
+function toInkPts(pts: unknown[]): InkPt[] {
+  const coords: InkPt[] = [];
+  for (const p of pts) {
+    if (!p || typeof p !== 'object') continue;
+    const o = p as Record<string, unknown>;
+    const x = asNumber(o.x, NaN);
+    const y = asNumber(o.y, NaN);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const pressure = typeof o.pressure === 'number' && Number.isFinite(o.pressure) ? o.pressure : undefined;
+    coords.push(pressure === undefined ? { x, y } : { x, y, pressure });
+  }
+  return coords;
+}
+
+function drawPolyline(ctx: CanvasLike, coords: InkPt[]): void {
+  if (coords.length === 0) return;
+  if (coords.length === 1) {
+    ctx.beginPath();
+    ctx.rect(coords[0].x - ctx.lineWidth / 2, coords[0].y - ctx.lineWidth / 2, ctx.lineWidth, ctx.lineWidth);
+    ctx.fill();
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(coords[0].x, coords[0].y);
+  for (let i = 1; i < coords.length; i++) ctx.lineTo(coords[i].x, coords[i].y);
+  ctx.stroke();
+}
+
+function drawChiselStroke(ctx: CanvasLike, coords: InkPt[], baseWidth: number, nibAngle: number): void {
+  if (coords.length === 0) return;
+  if (coords.length === 1) {
+    const w = baseWidth;
+    ctx.beginPath();
+    ctx.ellipse(coords[0].x, coords[0].y, w / 2, Math.max(0.5, w / 5), nibAngle, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  const prevFill = ctx.fillStyle;
+  ctx.fillStyle = ctx.strokeStyle;
+  for (let i = 1; i < coords.length; i++) {
+    const a = coords[i - 1];
+    const b = coords[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.01) continue;
+    const dir = Math.atan2(dy, dx);
+    // Thickness varies by angle between stroke direction and nib: thin when aligned, thick when perpendicular.
+    const rel = Math.sin(dir - nibAngle);
+    const widthScale = 0.2 + 0.8 * Math.abs(rel);
+    const pressure = b.pressure ?? a.pressure ?? 0.6;
+    const pScale = 0.55 + 0.75 * Math.max(0.1, Math.min(1, pressure));
+    const w = Math.max(0.6, baseWidth * widthScale * pScale);
+    const nx = (-dy / dist) * (w / 2);
+    const ny = (dx / dist) * (w / 2);
+    ctx.beginPath();
+    ctx.moveTo(a.x - nx, a.y - ny);
+    ctx.lineTo(b.x - nx, b.y - ny);
+    ctx.lineTo(b.x + nx, b.y + ny);
+    ctx.lineTo(a.x + nx, a.y + ny);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = prevFill;
+}
+
 function drawInk(ctx: CanvasLike, node: SceneNode): void {
   const data = (node.data ?? {}) as Record<string, unknown>;
-  const strokes = Array.isArray(data.strokes) ? data.strokes : null;
+  const strokesRaw = Array.isArray(data.strokes) ? data.strokes : null;
+  const single = data.stroke && typeof data.stroke === 'object' ? [data.stroke] : null;
+  const strokes = strokesRaw ?? single;
   const points = Array.isArray(data.points) ? data.points : null;
 
-  const drawPoints = (pts: unknown[]) => {
-    const coords = pts
-      .map((p) => {
-        if (!p || typeof p !== 'object') return null;
-        const o = p as Record<string, unknown>;
-        const x = asNumber(o.x, NaN);
-        const y = asNumber(o.y, NaN);
-        return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-      })
-      .filter((p): p is { x: number; y: number } => p !== null);
-    if (coords.length === 0) return;
-    ctx.beginPath();
-    ctx.moveTo(coords[0].x, coords[0].y);
-    for (let i = 1; i < coords.length; i++) ctx.lineTo(coords[i].x, coords[i].y);
-    ctx.stroke();
+  const drawStroke = (s: Record<string, unknown>) => {
+    const pts = Array.isArray(s.points) ? toInkPts(s.points) : [];
+    if (pts.length === 0) return;
+    const style = typeof s.style === 'string' ? s.style : (s.tool === 'highlighter' ? 'marker' : 'round');
+    const baseWidth = typeof s.width === 'number' ? s.width : 2;
+    const opacity = typeof s.opacity === 'number' ? s.opacity : (style === 'marker' ? 0.35 : 1);
+    const nibAngle = typeof s.nibAngle === 'number' ? s.nibAngle : (55 * Math.PI) / 180;
+
+    ctx.save();
+    if (typeof s.color === 'string') ctx.strokeStyle = s.color;
+    if (typeof s.color === 'string') ctx.fillStyle = s.color;
+    ctx.lineWidth = baseWidth;
+    ctx.globalAlpha = (typeof (ctx as unknown as { globalAlpha?: number }).globalAlpha === 'number' ? (ctx as unknown as { globalAlpha: number }).globalAlpha : 1) * opacity;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (style === 'chisel') {
+      drawChiselStroke(ctx, pts, baseWidth, nibAngle);
+    } else {
+      // round / pencil / marker / fountain default to polyline
+      if (style === 'pencil') {
+        ctx.globalAlpha = Math.min(1, (ctx as unknown as { globalAlpha: number }).globalAlpha * 0.95);
+      }
+      drawPolyline(ctx, pts);
+    }
+    ctx.restore();
   };
 
   if (strokes) {
     for (const stroke of strokes) {
       if (!stroke || typeof stroke !== 'object') continue;
-      const s = stroke as Record<string, unknown>;
-      const pts = Array.isArray(s.points) ? s.points : [];
-      if (typeof s.color === 'string') ctx.strokeStyle = s.color;
-      if (typeof s.width === 'number') ctx.lineWidth = s.width;
-      drawPoints(pts);
+      drawStroke(stroke as Record<string, unknown>);
     }
     return;
   }
 
   if (points) {
-    drawPoints(points);
+    drawStroke({ points, color: typeof node.attrs.stroke === 'string' ? node.attrs.stroke : '#111827', width: typeof node.attrs.lineWidth === 'number' ? node.attrs.lineWidth : 2, style: 'round' });
     return;
   }
 
