@@ -3,5 +3,9 @@
   "identifier": "default",
   "description": "Core window capability for the main Dipion Reader window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "updater:default",
+    "process:default"
+  ]
 }

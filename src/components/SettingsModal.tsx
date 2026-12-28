@@ -35,6 +35,7 @@ import type { ThemeName } from "../lib/types";
 import { useDocStore } from "../stores/useDocStore";
 import { useToolStore } from "../stores/useToolStore";
 import { useUIStore, type ViewMode } from "../stores/useUIStore";
+import { useUpdaterStore } from "../lib/updater";
 import { SectionTitle, Segmented, ToggleRow } from "./ui/controls";
 
 const UNITS = MEASURE_UNITS.map((unit) => ({ value: unit.value as MeasureUnit, label: unit.label }));
@@ -71,6 +72,11 @@ export function SettingsModal() {
   const open = useUIStore((state) => state.settingsOpen);
   const setOpen = useUIStore((state) => state.setSettingsOpen);
   const setToast = useUIStore((state) => state.setToast);
+  const updateStatus = useUpdaterStore((state) => state.status);
+  const updateVersion = useUpdaterStore((state) => state.version);
+  const updateError = useUpdaterStore((state) => state.error);
+  const checkForUpdates = useUpdaterStore((state) => state.checkForUpdates);
+  const installUpdate = useUpdaterStore((state) => state.installUpdate);
   const theme = useUIStore((state) => state.theme);
   const setTheme = useUIStore((state) => state.setTheme);
   const viewMode = useUIStore((state) => state.viewMode);
@@ -478,25 +484,52 @@ export function SettingsModal() {
                     <span className="text-[12.5px] font-semibold">Automatic Updates</span>
                     <span
                       className="rounded-full px-2 py-px text-[10px] font-medium"
-                      style={{ background: "var(--track)", color: "var(--muted)" }}
+                      style={{
+                        background:
+                          updateStatus === "available"
+                            ? "color-mix(in srgb, var(--accent) 16%, transparent)"
+                            : "var(--track)",
+                        color: updateStatus === "available" ? "var(--accent)" : "var(--muted)",
+                      }}
                     >
-                      Coming soon
+                      {updateStatus === "available" && `v${updateVersion} available`}
+                      {updateStatus === "checking" && "Checking…"}
+                      {updateStatus === "downloading" && "Downloading…"}
+                      {updateStatus === "up-to-date" && "Up to date"}
+                      {updateStatus === "ready" && "Restarting…"}
+                      {updateStatus === "error" && "Error"}
+                      {updateStatus === "idle" && "Active"}
                     </span>
                   </span>
                   <p className="text-[11.5px] text-muted">
-                    Update source: <span className="tabular-nums">github.com/alrzfrscn/Dipion-Reader</span>. Automatic updates from GitHub
-                    Releases are planned for a future release and are not active yet.
+                    Update source: <span className="tabular-nums">github.com/alrzfrscn/Dipion-Reader</span>. Dipion Reader checks
+                    GitHub Releases automatically when launched.
                   </p>
-                  <span>
+                  {updateStatus === "error" && updateError && (
+                    <p className="text-[11px]" style={{ color: "var(--danger)" }}>
+                      {updateError}
+                    </p>
+                  )}
+                  <span className="flex items-center gap-2">
                     <button
                       type="button"
                       className="chip h-7 px-2.5"
-                      onClick={() => setToast("Automatic updates are planned for a future release and are not active yet.")}
+                      disabled={updateStatus === "checking" || updateStatus === "downloading"}
+                      onClick={() => void checkForUpdates({ silent: false })}
                     >
-                      Check for Updates
+                      {updateStatus === "checking" ? "Checking…" : "Check for Updates"}
                     </button>
+                    {updateStatus === "available" && (
+                      <button
+                        type="button"
+                        className="chip h-7 px-2.5"
+                        style={{ background: "var(--accent)", color: "#fff", borderColor: "transparent" }}
+                        onClick={() => void installUpdate()}
+                      >
+                        Install v{updateVersion}
+                      </button>
+                    )}
                   </span>
-                  {/* shortcut: updates not wired yet; add tauri-plugin-updater here when shipped */}
                 </section>
               </>
             )}

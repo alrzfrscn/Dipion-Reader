@@ -13,6 +13,7 @@ import { Sidebar } from "./components/Sidebar";
 import { StampLibrary } from "./components/StampLibrary";
 import { ToolBar } from "./components/ToolBar";
 import { TopBar } from "./components/TopBar";
+import { UpdatePopup } from "./components/UpdatePopup";
 import { addImageStamp } from "./lib/images";
 import { parseBootArgs, resolvePaperTarget } from "./lib/bootArgs";
 import { paperTemplates } from "./lib/data";
@@ -39,6 +40,7 @@ import { keepsNativeMenu } from "./stores/useContextMenuStore";
 import { initialTabs, useDocStore } from "./stores/useDocStore";
 import { useToolStore } from "./stores/useToolStore";
 import { useUIStore } from "./stores/useUIStore";
+import { useUpdaterStore } from "./lib/updater";
 
 function isTyping(target: EventTarget | null): boolean {
   return (
@@ -114,6 +116,14 @@ export default function App() {
   const ready = useRef(false);
   const saveFailed = useRef(false);
   useDiskAutoSave();
+
+  // Silently check GitHub Releases for a newer version shortly after launch.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void useUpdaterStore.getState().checkForUpdates({ silent: true });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Restore the last workspace, then autosave every change to IndexedDB.
   useEffect(() => {
@@ -703,6 +713,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <UpdatePopup />
       {toast && (
         <div className={`fixed bottom-5 left-1/2 z-[160] -translate-x-1/2 ${toastAction ? "pointer-events-auto" : "pointer-events-none"}`}>
           <div className="glass-strong flex items-center gap-2 rounded-xl px-3.5 py-2 text-[11.5px] shadow-lg">
