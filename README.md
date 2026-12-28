@@ -1,287 +1,336 @@
-# Dipion Reader
+<div align="center">
+  <img src="public/icon.svg" alt="Dipion Reader" width="96" height="96" />
+  <h1>Dipion Reader</h1>
+  <p><strong>A precision glass studio for PDF, paper, and Markdown.</strong></p>
+  <p>
+    Vector ink, shapes, rich text, LaTeX formulas, calibrated measurements, 98 studio stamps,<br />
+    a Persian/RTL-aware Markdown studio, document combining, and presentation mode —<br />
+    on Windows, macOS, Linux, the browser, and as an installable PWA.
+  </p>
+  <p>
+    <a href="#features">Features</a> ·
+    <a href="#installation--desktop-builds">Install</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="README.fa.md"><strong>فارسی (Persian)</strong></a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/version-1.0.0-0a84ff?style=flat-square" alt="Version 1.0.0" />
+    <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20PWA-14161b?style=flat-square" alt="Platforms" />
+    <img src="https://img.shields.io/badge/tauri-v2-24C8D8?style=flat-square" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/react-19-61DAFB?style=flat-square" alt="React 19" />
+    <img src="https://img.shields.io/badge/typescript-7-3178C6?style=flat-square" alt="TypeScript 7" />
+    <img src="https://img.shields.io/badge/rust-1.88%2B-dea584?style=flat-square" alt="Rust 1.88+" />
+  </p>
+</div>
 
-A precision glass studio for PDF, paper and Markdown: vector ink, shapes, text, LaTeX formulas, calibrated measurements, 98 stamps, snapshots, cropping, bookmarks, a Markdown reader and editor with PDF export, and presentation mode — in the browser, as an installed PWA, or as a desktop window.
-
-Dipion Reader is a ground-up rebuild of the behaviour and data model of **PDF Annotator 10.0.0.1011**, replacing its Delphi VCL + PDF-XChange stack with React 19, PDF.js and pdf-lib. The design direction is defined in [`.impeccable.md`](./.impeccable.md).
+<p align="center">
+  <img src="docs/screenshot.jpg" alt="Dipion Reader interface showing multi-tab bar, Favourite Tools dock, live A4 Wide Ruled vector paper, Pen inspector popover, and floating tool rail" width="100%" />
+</p>
+<p align="center">
+  <sub>Dipion Reader on Windows — multi-document tabs, Favourite Tools dock, live vector paper (A4 Wide Ruled 8.5 mm), Pen inspector with live preview, and floating glass tool rail.</sub>
+</p>
 
 ---
 
-## Quick start
+Dipion Reader is a ground-up rebuild of the workflow, tool model, and persistence semantics of **PDF Annotator 10.0.0.1011**, replacing its closed-source Windows-only Delphi VCL + PDF-XChange stack with React 19, PDF.js, pdf-lib, and a native Tauri v2 + Rust desktop shell.
+
+The visual direction — *Apple macOS Sequoia / iPadOS Freeform & Preview* precision glass — is defined in [`.impeccable.md`](./.impeccable.md): the page is the hero, every control floats above it in translucent glass, and nothing competes with the document.
+
+---
+
+## Features
+
+### 19 Annotation & Canvas Tools
+
+| Group | Tool | Shortcut | Capabilities |
+|---|---|---|---|
+| **Navigation & Selection** | Hand | `H` | Pan the viewport; hold `Space` temporarily from any tool. |
+| | Select | `V` | Move, resize, rotate, flip, group/ungroup (`Ctrl+G` / `Ctrl+Shift+G`), align; `Ctrl+A` selects all annotations on the page. |
+| | Lasso | `Q` | Freeform selection over ink strokes and shapes. |
+| **Drawing & Text** | Pen | `P` | Pressure-sensitive vector ink via a local quadratic-ribbon engine; snapping, optional scratch-out erase, ink-on-text. |
+| | Highlighter | `M` | Broad translucent marker with independent properties (never synced with the pen). |
+| | Text | `T` | In-place text boxes with fill, frame, rounded corners, and type styles; `Ctrl+B/I/U`, `Ctrl+M` fit box. |
+| | Line / Arrow | `L` / `A` | 15° angle snapping with `Shift`, 10 arrowhead and tail styles. |
+| | Rectangle / Ellipse | `R` / `O` | Fill, opacity, and dash styles; hold `Shift` for squares and circles. |
+| | Polygon | `G` | Click to add vertices, `Enter` to close, `Esc` to cancel. |
+| | Dimension | `D` | Calibrated distance or area with extension lines, editable scale, and unit. |
+| **Assets & Erasing** | Stamp | `S` | 98 built-in studio stamps across 7 categories plus custom stamps; drag, resize, rotate, flip. |
+| | Eraser | `E` | Delete whole annotations or split ink strokes; optional rapid scribble erase. |
+| **Precision & Media** | Measure | `U` | Distance, perimeter, area, and angle with calibrated scales, unit conversion, and zoom-independent labels. |
+| | Formula | `F` | LaTeX expressions powered by KaTeX with live preview and post-insertion editing. |
+| | Crop | `C` | Non-destructive visual page-box cropping preserved across export/reopen. |
+| | Snapshot | `Shift+S` | Capture a region to clipboard, download as PNG, or save directly as a custom stamp. |
+| | Image | `I` | Insert PNG, JPEG, WebP, or SVG images; paste straight from the clipboard. |
+
+Additional productivity instruments:
+- **Favourite Tools Dock** — 10 curated quick-access presets out of the box (0.5 / 1 / 1.5 mm blue pens, yellow/green/cyan/red highlighters, blue line, blue arrow, blue text), customizable and backed up with your workspace.
+- **617 Tool Presets** — organized across 21 groups in a lazy-loaded JSON catalogue split from the main bundle.
+- **98 Original Studio Stamps** — Status (16), Office (12), Study (16), Marks (16), Numbers (16), Pointers (12), and Priority (10), generated from Lucide glyphs as 4× transparent PNGs.
+
+### Documents, Pages & Performance
+
+- **Multi-document tabs** with dirty-tab close guards and per-tab page lists.
+- **4 Page View Modes** — One page (`Ctrl+1`), One page continuous (`Ctrl+2`), Two pages continuous (`Ctrl+3`), Two pages (`Ctrl+4`), plus Separate cover page toggle (`Ctrl+7`).
+- **Page operations** — reorder, duplicate, rotate, delete, and crop individual pages.
+- **Combine PDFs** — merge open document tabs (excluding Markdown) and external PDF files with drag/reorder controls.
+- **22 Parametric Vector Paper Layouts** across **A4, Letter, and A5** in **4 ink tones** (Neutral, Blue, Warm, Green) — drawn live as crisp vector geometry, never raster images:
+  - *Basic:* Blank, Header Notes, Dot Grid 5 mm, Dot Grid 7 mm
+  - *Ruled:* Narrow 6 mm, College 7 mm, Wide 8.5 mm, Margin, Double-Margin
+  - *Grid:* Squared 5 / 7 / 10 mm, Millimeter 1 mm, Engineering 2 mm, Isometric, Hexagon 6 mm
+  - *Structured:* Cornell Notes, Meeting Notes, Checklist, Weekly Planner, Music Staff, Storyboard
+- **Document-wide Search (`Ctrl+F`)** — whole-word toggle across PDF text, annotations, and Markdown.
+- **Bookmarks & Outline** — reads imported PDF outlines and persists custom bookmarks inside the editable sidecar.
+- **ISO 32000-1 Incremental Saves (Desktop)** — the Rust backend appends only modified pages, annotations, and the sidecar using `lopdf::IncrementalDocument`, keeping large PDFs fast and memory-light with automatic fallback to full `pdf-lib` export when structural edits occur.
+- **Ranged PDF Streaming (Desktop)** — a custom `pmpdf:` protocol streams PDF bytes on demand to PDF.js instead of loading entire multi-megabyte documents into WebView memory.
+- **Editable & Flattened Export** — editable PDFs write vector ink/text/shapes plus a `/PDFMasterAnnotations` catalog sidecar; flattened PDFs bake annotations directly into the page tree.
+
+### Markdown Studio (Persian & RTL-Native)
+
+- **Reader, Editor & Synchronised Split View** for `.md` / `.markdown` files with loop-free proportional scroll syncing.
+- **Rich GFM rendering** — tables, interactive task lists (click checkboxes to toggle), KaTeX inline & block math, DOMPurify sanitization, syntax-tagged code blocks with copy buttons, live word count, and reading time.
+- **Persian & RTL-aware** — automatic per-document RTL direction detection, heading slugs that fold Arabic `ي`/`ك` to Persian `ی`/`ک` while preserving Persian letters and legacy TOC anchors.
+- **Zoom & Export** — `Ctrl`+wheel or pinch zooms `50%`–`250%` (`Ctrl+0` resets); `Ctrl+S` saves the `.md` source; export as a paginated A4 PDF or open directly as a new annotatable tab.
+
+### Presentation, Print & Themes
+
+- **Presentation mode (`Ctrl+Shift+P`)** — distraction-free full-screen sheet with a minimal bottom stepping bar.
+- **Print (`Ctrl+P`)** — dedicated `@media print` pipeline that hides all chrome and prints the active document cleanly.
+- **Three glass themes** — Light, Dark, and Sepia (system-aware default).
+- **Signed Auto-Updater (Desktop)** — checks GitHub Releases (`latest.json`), shows download progress in-app, installs signed updates, and relaunches automatically.
+- **Single-Instance Desktop Shell** — opening another PDF or Markdown file focuses the running window and adds a new tab.
+- **Command Palette (`Ctrl+K`)** — fast keyboard access to actions, tools, and view modes.
+
+---
+
+## Installation & Desktop Builds
+
+### Pre-built Releases (Windows, macOS, Linux)
+
+GitHub Actions (`.github/workflows/release.yml`) builds signed release artifacts automatically for every `v*` tag:
+
+| Platform | Target / Installer | Notes |
+|---|---|---|
+| **Windows** | MSI / NSIS installer (`.exe`) | WebView2 runtime; includes built-in auto-updater. |
+| **macOS** | Universal binary (`universal-apple-darwin`) | Supports both Apple Silicon and Intel Macs. |
+| **Linux** | AppImage / `.deb` / `.rpm` (`ubuntu-22.04`) | Uses `libwebkit2gtk-4.1` and `rfd` with GTK3 backend. |
+
+Download the latest release from [GitHub Releases](https://github.com/alrzfrscn/Dipion-Reader/releases).
+
+### Windows Zero-Dependency Launcher (No Rust Required)
+
+Double-click **`DipionReader-Desktop.cmd`** (runs `scripts/launch-desktop.ps1`):
+- builds `dist/` if missing or stale (pass `-Rebuild` to force),
+- starts Vite preview on `http://localhost:4173`,
+- opens a frameless Edge/Chrome `--app` window (1440×900) with its own profile (`%LOCALAPPDATA%\DipionReader\DesktopProfile`),
+- stops the preview server automatically when the window closes.
+
+To add Dipion Reader to Windows' per-user **Open with** menu for `.pdf` files (no admin rights, does not override your default reader):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\register-pdf-openwith.ps1
+```
+
+### PWA (Web)
+
+Dipion Reader ships a `manifest.webmanifest` with `display: standalone`, `window-controls-overlay`, and vector/maskable icons — install it directly from any Chromium-based browser.
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Node.js 20+** (CI builds with Node 22)
+- **Rust 1.88+** (only required for native Tauri desktop builds)
+
+### Web Development
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
-npm run build      # type-check + production bundle in dist/
-npm run preview    # serve dist/ on http://localhost:4173
-npm test           # 224 unit tests
+npm run dev        # Development server at http://localhost:5173
+npm run build      # Type-check (tsc -b) + production bundle in dist/
+npm run preview    # Serve dist/ at http://localhost:4173
+npm test           # Run 41 unit test files (447 tests) with Vitest
 ```
 
-Requires Node 20+ (developed on Node 26, Windows 11).
+### Native Desktop Development & Build (Tauri v2)
+
+```bash
+# Linux only — install system dependencies first:
+# sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+npm install
+npm run build
+npx @tauri-apps/cli dev      # Launch desktop window wired to Vite on :5173
+npx @tauri-apps/cli build    # Produce native installers for the current OS
+```
+
+Desktop configuration lives in [`src-tauri/tauri.conf.json`](./src-tauri/tauri.conf.json) (product name **Dipion Reader**, identifier `com.dipionreader.desktop`, file associations for `.pdf`, `.md`, and `.markdown`, window 1440×900 maximized, min 1024×680).
+
+To regenerate application icons after editing the source logo, run `python scripts/make_icons.py` (requires Pillow). To regenerate the 98 studio stamp PNGs, run `node scripts/generate-stamps.mjs`.
 
 ---
 
-## Feature tour
+## Keyboard Shortcuts
 
-### Annotation tools
+Shortcuts match **physical key codes** (`event.code`), so they keep working seamlessly even when your keyboard layout is switched to **Persian** or another non-Latin layout.
 
-| Tool | Shortcut | What it does |
+| Scope | Shortcut → Action |
+|---|---|
+| **File** | `Ctrl+O` open · `Ctrl+S` save editable PDF / Markdown · `Ctrl+P` print |
+| **Edit** | `Ctrl+Z` undo · `Ctrl+Y` redo · `Ctrl+X` cut · `Ctrl+C` copy · `Ctrl+V` paste · `Ctrl+D` duplicate · `Ctrl+A` select all · `Ctrl+G` group · `Ctrl+Shift+G` ungroup · `Delete` remove · arrow keys nudge |
+| **View & Search** | `Ctrl+K` command palette · `Ctrl+F` search · `Ctrl+,` settings · `Ctrl+Shift+P` presentation · `0` fit page · `Ctrl+0` zoom 100% |
+| **Page Layout** | `Ctrl+1` one page · `Ctrl+2` one page continuous · `Ctrl+3` two pages continuous · `Ctrl+4` two pages · `Ctrl+7` separate cover page |
+| **Tools** | `H` hand · `V` select · `Q` lasso · `P` pen · `M` highlighter · `T` text · `L` line · `A` arrow · `R` rectangle · `O` ellipse · `G` polygon · `D` dimension · `S` stamp · `E` eraser · `U` measure · `F` formula · `C` crop · `Shift+S` snapshot · `I` image |
+| **Text Editing** | `Ctrl+B/I/U` bold / italic / underline · `Ctrl+M` fit box · `Ctrl+Enter` commit · `Esc` cancel |
+| **Modifiers** | `Shift` 15° snap / square / circle · `Space` temporary pan · `Esc` cancel polygon / measure |
+
+Every shortcut can be rebound in **Settings → Shortcuts**, complete with conflict detection, per-action reset, and inclusion in workspace backups.
+
+---
+
+## Launch Contract (Browser & Desktop)
+
+Both URL queries and desktop CLI flags are parsed by the same tested parser ([`src/lib/bootArgs.ts`](./src/lib/bootArgs.ts)):
+
+| Intent | URL Query | CLI Arguments |
 |---|---|---|
-| Select | `V` | Select, move, resize, rotate, flip, align; `Ctrl+A` selects the page, `Esc` clears. |
-| Lasso | `Q` | Freeform selection over ink and shapes. |
-| Pen | `P` | Pressure-sensitive vector ink; snapping, scratch-out erase, ink-on-text. |
-| Highlighter | `M` | Broad marker with its own property set (never synchronised with the pen). |
-| Text | `T` | In-place text boxes with fill, frame and type styles; `Ctrl+B/I/U`, `Ctrl+M` fit. |
-| Line / Arrow | `L` / `A` | 15° snapping with `Shift`, 10 arrowhead and tail shapes. |
-| Rectangle / Ellipse | `R` / `O` | Fill, opacity and dash styles; `Shift` for square/circle. |
-| Polygon | `G` | Click to add points, `Enter` to close. |
-| Dimension | `D` | Distance or area with extension lines, editable scale and unit. |
-| Stamp | `S` | 98 built-in stamps plus your own; drag, resize, rotate, flip. |
-| Eraser | `E` | Whole annotation or split strokes; rapid scribble erases ink underneath. |
-| Measure | `U` | Distance, perimeter, area, angle, with calibration scales and unit conversion. |
-| Formula | `F` | LaTeX via KaTeX, live preview, editable after insertion. |
-| Crop | `C` | Crop the visible page box. |
-| Snapshot | `Shift+S` | Copy a region, download it, or save it as a custom stamp. |
-| Image | `I` | Place PNG, JPEG, WebP or SVG; paste from the clipboard. |
-| Hand | `H` | Pan; hold `Space` from any tool. |
+| New paper, portrait | `?new=A4` | `--new "A4"` or `/new:"A4"` |
+| New paper, landscape | `?new=A4+Landscape` | `--new "A4 Landscape"` |
+| Exact paper layout | `?new=A4+Squared+5+mm` | `--new "A4 Squared 5 mm"` |
+| Presentation mode | `?fullscreen=1` | `--fullscreen` |
+| Print on open | `?print=1` | `--print` |
 
-### Documents, pages and storage
-
-- Multi-document tabs, per-tab page lists, reorder/duplicate/rotate/delete pages, per-page rotation and crop.
-- 22 original parametric layouts (Blank, notes, ruled, squared, technical grids, Cornell, planner, music, storyboard) on A4, Letter and A5 in four ink tones, drawn live as vector geometry — not images.
-- Autosave to IndexedDB, manual `.pmbackup.json` backup (version 2) with tabs, pages, annotations **and** custom stamps, scales, shortcuts, preferences and theme.
-- Editable PDF export writes real vector ink, text and shapes plus a `PDFMasterAnnotations` sidecar; flattened export bakes everything into the page tree.
-- The page tree is rebuilt on export, so page order, duplicates, crops and rotation survive the round trip.
-- Bookmarks and the custom outline are read from imported PDFs and kept in the sidecar across an export/reopen cycle.
-
-### Markdown documents
-
-- Reader, editor and split view for `.md`/`.markdown` files, opened from the File menu, drag-and-drop or a desktop file association.
-- GFM tables and task lists (click a box to tick it), KaTeX math, syntax-tagged code blocks with copy, and a live word count and reading time.
-- Persian-aware layout: per-document RTL detection, heading slugs that fold Arabic ي/ك to Persian ی/ک, and TOC anchors that survive old links.
-- `Ctrl+S` saves the `.md` source; export a paginated A4 PDF, or open that PDF as a new annotatable tab.
-- `Ctrl+0` resets the reading column to 100%; `Ctrl`+wheel or pinch scales it from 50% to 250%.
-
-### Presentation and output
-
-- Presentation mode (`Ctrl+Shift+P`): full-screen sheet, minimal bottom bar, page stepping.
-- Print (`Ctrl+P`, top bar, command palette) prints the active sheet through `@media print`, hiding all chrome.
-- PWA manifest with `display: standalone`, `window-controls-overlay` and an inline SVG icon.
-- Desktop launch contract compatible with the original: `?new=A4+Landscape&fullscreen=1&print=1`.
+- Paper names resolve to the least busy matching layout (`Blank` → `Ruled` → `Squared` → `Grid`).
+- Boolean flags accept `1`, `true`, `yes`, `on` (and `0` / `no` to turn them off).
+- Supported flag spellings: `--flag`, `/flag`, `flag=value`.
 
 ---
 
 ## PDF Annotator 10 → Dipion Reader
 
-### Why a rebuild
+Reconnaissance of PDF Annotator 10.0.0.1011 revealed a Windows-only process gluing together Delphi VCL + DevExpress, the closed-source **PDF-XChange Editor SDK 10.8.4.409** (41.5 MB DLL), **ImageEn 8.1.5.0**, and an MPRESS-packed executable — totalling 93.9 MB across 18 files, an 8.4+ MB startup XML file, and annotations rasterised as transparent bitmaps at a fixed save-time DPI.
 
-Phase 1 reconnaissance of the installed product found four stacks glued into one process: a Delphi VCL + DevExpress shell, the closed-source **PDF-XChange Editor SDK 10.8.4.409** (`PDFXEditSimple.x64.dll`, 41.5 MB), **ImageEn 8.1.5.0** for a second imaging path, and an MPRESS-packed executable. The whole application is 93.9 MB across 18 files, with an **8.4 MB XML file** holding 617 tool presets, and annotations persisted as **transparent raster images** at 72–1200 DPI. That is why saving is slow, files bloat, quality depends on a save-time DPI setting, and "melting" annotations exists as a separate command.
+Dipion Reader preserves the workflow, presets, measurement model, and shortcut contract while moving to an open, vector-first, cross-platform architecture:
 
-Dipion Reader keeps what was worth keeping — the tool model, presets, stamps, paper recipes and shortcut contract — and replaces the rest with web technology: vector-first, no install-time binary blob, no per-save rasterisation.
-
-### Side-by-side
-
-| Dimension | PDF Annotator 10.0.0.1011 | Dipion Reader |
+| Dimension | PDF Annotator 10.0.0.1011 | Dipion Reader 1.0.0 |
 |---|---|---|
-| Platform | Windows only (x86/x64 native) | Browser, installable PWA, Windows desktop window (Tauri v2) |
-| UI stack | Delphi VCL + DevExpress, ~690 bitmap glyphs | React 19 + Tailwind 4, Lucide icons, CSS glass tokens |
-| PDF engine | PDF-XChange Editor SDK 10.8.4.409 (closed, GDI) | PDF.js 6 (render) + pdf-lib 1.17 (write), both open |
-| Annotation model | Editable sidecar data, saved as transparent images | Vector geometry + images, kept as annotation data and written as vector PDF content |
-| Save quality | Fixed by the chosen DPI (72/150/300/600/1200) | Zoom-independent vectors; images at source resolution |
-| Install footprint | 93.9 MB, 18 files + language modules | 2.14 MB of JavaScript across 13 chunks (636 kB gzip), plus a 1.3 MB PDF worker; 7.3 MB total with fonts and stamp artwork |
-| Tool presets | 617 presets in an 8.67 MB XML parsed at startup | Same 617 presets and 21 groups, bundled as JSON and split from app code |
-| Stamps | Stamp artwork hex-encoded as GIFs inside the XML | 98 transparent PNG stamps built from Lucide vector art in a lazy catalogue chunk, plus saved stamps |
-| Paper templates | 129 templates in `PAStyleTemplates.xml` | 22 original layouts × 3 sizes × 4 ink tones, drawn as live vector geometry |
-| Text | Text boxes rasterised on save | Real PDF text with the same layout model on screen and in export |
-| Formulas | LaTeX as ink | KaTeX rendered to PNG at export (same on-screen result) |
-| Measurement | Distance/perimeter/area/angle, scale manager | Same four modes, calibrated scale store, unit conversion |
-| Persistence | PDF + private editable data; "melt" required | Editable PDF with a `PDFMasterAnnotations` sidecar, or flattened PDF |
-| Undo | Per-document history | Ctrl+Z/Ctrl+Y over pages, annotations and document state |
-| Themes | Windows/skin based (PA_DARK / PA_LIGHT / PA_W11) | Light, dark and sepia glass themes |
-| Shortcuts | Rebindable with conflict detection | Rebindable with conflict detection, per-command reset, backup included |
-| Command line | `PDFAnnotator.exe [file] [/print] [/new:"A4 Landscape"] [/fullscreen]` | Same contract as URL query or arguments, via browser or Tauri |
-| Updates | Bundled update wizard | Web deployment; desktop build rebuilt from source |
-
-### What carried over
-
-- Tool families, property semantics (mm, opacity, dash, arrowheads), and the "highlighter never syncs" rule.
-- Default shortcuts (`Ctrl+O/S/P`, tool letters, `Shift` modifiers) and the rebindable keymap.
-- 22 original paper layouts, 617 presets, 21 preset groups — migrated in Phase 2; the 98 studio stamps are original English artwork.
-- Print, presentation, page operations, bookmarks, measurement scales and the launch contract.
-- The visual goal: a professional annotation desk, not a generic web form.
-
----
-
-## Keyboard shortcuts
-
-| Scope | Shortcut → action |
-|---|---|
-| File | `Ctrl+O` open · `Ctrl+S` save editable PDF · `Ctrl+P` print |
-| Tools | `H` hand · `V` select · `Q` lasso · `P` pen · `M` highlighter · `T` text · `L` line · `A` arrow · `R` rectangle · `O` ellipse · `G` polygon · `D` dimension · `S` stamp · `E` eraser · `U` measure · `F` formula · `C` crop · `Shift+S` snapshot · `I` image |
-| View | `Ctrl+K` command palette · `Ctrl+,` settings · `Ctrl+Shift+P` presentation · `0` fit page · `Ctrl+0` zoom 100% |
-| Edit | `Ctrl+Z` undo · `Ctrl+Y` redo · `Ctrl+A` select page · `Delete` remove · arrow keys nudge |
-| Text editing | `Ctrl+B/I/U` bold/italic/underline · `Ctrl+M` fit box · `Ctrl+Enter` commit · `Esc` cancel |
-| Modifiers | `Shift` 15° snap / square / circle · `Space` temporary pan · `Esc` cancel polygon/measure |
-
-Every binding is editable in **Settings → Shortcuts**, with duplicate detection and per-action reset.
-
----
-
-## Desktop builds
-
-### 1. Zero-dependency launcher (no Rust, no install)
-
-`DipionReader-Desktop.cmd` → `scripts/launch-desktop.ps1`:
-
-- builds `dist/` when missing or stale (or pass `-Rebuild`),
-- serves it with Vite preview on port 4173,
-- opens it in a **frameless Edge/Chrome `--app` window** at 1440×900 with its own profile (`%LOCALAPPDATA%\DipionReader\DesktopProfile`),
-- closes the preview server when the window exits.
-
-No address bar, no tabs, no Node prompt. Windows only, requires Edge or Chrome.
-
-### 2. Tauri v2 shell (native installer)
-
-Verified with Rust 1.98.1 (`cargo check` finishes clean).
-
-```bash
-winget install Rustlang.Rustup      # once, then reopen the terminal
-npm install
-npm run build
-npx @tauri-apps/cli dev             # development window (loads Vite on 5173)
-npx @tauri-apps/cli build           # MSI/NSIS installer + executable
-```
-
-`src-tauri/tauri.conf.json`:
-
-- product name **Dipion Reader**, identifier **com.dipionreader.desktop**,
-- 1440×900 window, minimum 1024×680, centred, resizable, drag-and-drop enabled,
-- `frontendDist: ../dist`, `devUrl: http://localhost:5173`,
-- bundle target `all` with 32/128/256 px PNG, `.ico` and `.icns` icons.
-
-`src-tauri/src/main.rs` forwards arguments (`--new "A4 Landscape" --fullscreen --print`) into the same query contract the web build understands. A second launch focuses the running window and opens the `.pdf`/`.md` it was given in a new tab instead of starting another copy (`tauri-plugin-single-instance`). Icons are generated from the app mark with `python scripts/make_icons.py` (Pillow); rerun it after changing the logo.
-
----
-
-## Launch contract (browser and desktop)
-
-| Intent | URL | Arguments |
-|---|---|---|
-| New paper, portrait | `?new=A4` | `--new "A4"` or `/new:"A4"` |
-| New paper, landscape | `?new=A4+Landscape` | `--new "A4 Landscape"` |
-| Presentation | `?fullscreen=1` | `--fullscreen` |
-| Print on open | `?print=1` | `--print` |
-
-- Paper names resolve to the least busy matching layout (`Blank` → `Ruled` → `Squared` → `Grid`); every size, Letter included, has a Blank recipe; `?new=A4+Squared+5+mm` matches a layout by exact name.
-- Flags accept `1/true/yes/on`; `0`/`no` keep them off. Empty values are ignored.
-- Both spellings (`--flag`, `/flag`, `flag=value`) are parsed by the same tested parser (`src/lib/bootArgs.ts`).
+| **Platforms** | Windows only (x86/x64 native) | Windows, macOS (Universal), Linux, browser, installable PWA |
+| **UI Stack** | Delphi VCL + DevExpress, bitmap glyphs | React 19 + Tailwind CSS 4, Lucide icons, CSS glass tokens |
+| **PDF Engine** | Closed PDF-XChange Editor SDK (GDI) | PDF.js 6 (render) + pdf-lib 1.17 (write) + `lopdf` 0.47 (incremental Rust save) |
+| **Annotation Model** | Transparent raster images on save | Vector geometry & images, written as vector PDF content |
+| **Save Quality** | Fixed by chosen DPI (72–1200) | Zoom-independent vectors; images kept at source resolution |
+| **Incremental Save** | Proprietary sidecar + "melt" step | ISO 32000-1 incremental updates in Rust + automatic fallback |
+| **Footprint** | 93.9 MB across 18 files + language packs | 2.93 MB JS across 14 chunks (`dist/` total 6.44 MB with fonts, worker & stamps) |
+| **Tool Presets** | 617 presets in ~8.7 MB XML parsed at startup | 617 presets across 21 groups in lazy-loaded JSON |
+| **Stamps** | GIFs hex-encoded inside XML | 98 original 4× transparent PNG studio stamps + custom saved stamps |
+| **Paper Templates** | 129 XML templates | 22 parametric vector layouts × 3 sizes × 4 ink tones |
+| **Markdown** | Not supported | Reader, editor & synced split view with RTL/Persian & KaTeX |
+| **Themes** | Windows/skin based | Light, Dark, and Sepia glass themes |
+| **Updates** | Bundled update wizard | Signed GitHub Releases auto-updater (desktop) + web deploys |
 
 ---
 
 ## Architecture
 
-### Stack
+### Tech Stack
 
-| Layer | Libraries |
+| Layer | Technologies |
 |---|---|
-| UI | React 19, Tailwind CSS 4, Lucide icons, Inter Variable |
-| State | Zustand 5 stores (documents, tools, annotations, UI) |
-| PDF read | PDF.js 6 (`pdfjs-dist`) |
-| PDF write | pdf-lib 1.17 |
-| Ink | Local quadratic-ribbon engine (`src/lib/ink.ts`), no ink dependency |
-| Formulas | KaTeX |
-| Build | Vite 8, TypeScript 7 |
-| Tests | Vitest 5 (unit), Playwright/Chromium (headless E2E, run ad hoc) |
+| **UI & Styling** | React 19, Tailwind CSS 4, Lucide Icons, Inter Variable |
+| **State Management** | Zustand 5 (`useDocStore`, `useToolStore`, `useAnnotationStore`, `useUIStore`, `useFavoritesStore`, `useContextMenuStore`) |
+| **PDF Read & Render** | PDF.js 6 (`pdfjs-dist`) + custom `pmpdf:` ranged protocol (desktop) |
+| **PDF Write & Export** | pdf-lib 1.17 (Web Worker) + Rust `lopdf` 0.47 incremental updates |
+| **Vector Ink** | Local quadratic-ribbon engine (`src/lib/ink.ts`), zero external ink dependencies |
+| **Markdown & Math** | `marked` 18, `DOMPurify` 3.5, `katex` 0.19 |
+| **Desktop Shell** | Tauri v2, Rust 1.88+, `rfd` 0.17 (GTK3 on Linux), single-instance & signed updater plugins |
+| **Build & Test** | Vite 8, TypeScript 7, Vitest 5 (jsdom) |
 
-### Directory map
+### Directory Structure
 
-```
+```text
 src/
-  App.tsx                  shell: layout, shortcut router, boot args, autosave, export
-  components/
-    TopBar, Sidebar, ToolBar, Inspector, StatusLine, ZoomPill
-    CommandPalette, SettingsModal, NewDocumentModal, StampGallery, PresetGallery
-    PresentationBar
-    canvas/
-      PaperViewport        pan/zoom/fit, page stage
-      PaperSheet           SVG paper surface drawn from millimetre primitives
-      PdfBackground        rasterised source page
-      AnnotationLayer      drawing, selection, snapshot, tools
-      SelectionOverlay     handles and mini action bar (Save as stamp, …)
-      TextView/TextEditor, FormulaView/FormulaEditor
-      MeasureOverlay, CropOverlay, SnapshotBar
-    ui/controls.tsx        shared chips, switches, segmented controls
-  stores/                  useDocStore, useToolStore, useAnnotationStore, useUIStore
-  lib/
-    pdfEngine              inspect, render, export, sidecar (encode/load)
-    annotationTypes, annotationGeometry, textLayout, ink, paper, pageUtils
-    presets, data, tools, sync, images, raster, formula
-    measure, customStamps, prefs, shortcuts, bootArgs
-    storage               IndexedDB autosave, v1/v2 workspace backups
-  data/                    617 presets, 98 studio stamps, 22 paper layout definitions, 21 preset groups
-src-tauri/                 Tauri v2 shell (config, capabilities, icons, Rust entry)
-scripts/                   launch-desktop.ps1, make_icons.py, conversion tooling
-public/                    manifest.webmanifest, icon.svg, stamp assets
+├── App.tsx                    # Shell: layout, shortcut router, boot args, autosave, export
+├── components/
+│   ├── TopBar, Sidebar, ToolBar, FavoriteToolsBar, Inspector, StatusLine, ZoomPill
+│   ├── CombineModal, CommandPalette, ContextMenu, SearchBar, SettingsModal
+│   ├── NewDocumentModal, MarkdownViewport, PresentationBar, UpdatePopup
+│   ├── PresetGallery, StampGallery, StampLibrary, EmptyWorkspace
+│   ├── canvas/
+│   │   ├── PaperViewport      # Pan/zoom/fit, virtualized page stage, layout modes
+│   │   ├── PaperSheet         # Live SVG paper drawn from millimetre primitives
+│   │   ├── PdfBackground      # Rasterised PDF source page layer
+│   │   ├── AnnotationLayer    # Drawing, selection, snapshot, and tool dispatch
+│   │   ├── SelectionOverlay   # Transform handles & mini action bar
+│   │   ├── TextView/Editor, FormulaView/Editor
+│   │   └── MeasureOverlay, CropOverlay, SnapshotBar
+│   └── ui/                    # Shared chips, selects, switches, custom color picker
+├── stores/                    # Zustand 5 state stores
+├── lib/
+│   ├── pdfEngine, pdfWorker, pdfWorkerClient, incrementalSave, combine
+│   ├── annotationTypes, annotationGeometry, annotationSanitize, arrowGeometry
+│   ├── textLayout, textFonts, bidi, ink, paper, pageLayout, pageUtils
+│   ├── markdown, formula, formulaRaster, measure, customStamps, stampCatalog
+│   ├── pdfSearch, searchText, bookmarks, presets, tools, sync, images, raster
+│   └── storage, autoSave, save, nativeFiles, openFiles, prefs, shortcuts, bootArgs, updater
+└── data/                      # 617 presets, 21 groups, 98 stamps, 22 paper layouts
+
+src-tauri/
+├── src/
+│   ├── main.rs                # Tauri commands, pmpdf: protocol, single-instance, file registry
+│   └── pdf_incremental.rs     # ISO 32000-1 incremental save via lopdf
+├── tauri.conf.json            # Bundle, CSP, file associations, updater config
+└── Cargo.toml                 # Rust dependencies & platform targets
+
+scripts/
+├── launch-desktop.ps1         # Windows zero-dependency Chromium app launcher
+├── register-pdf-openwith.ps1  # Windows per-user "Open with" registration
+├── make_icons.py              # Regenerate app & bundle icons (Pillow)
+└── generate-stamps.mjs        # Generate 98 studio stamp PNGs from Lucide glyphs
+
+public/                        # manifest.webmanifest, sw.js, boot-guard.js, icons, stamps
+.github/workflows/release.yml  # Cross-platform CI build & signed Tauri release pipeline
 ```
 
-### Data flow
+### Persistence & Workspace Backups
 
-1. **Open** — PDF.js renders the source page into a canvas; `inspectPdf` reads page sizes and outline entries; the sidecar is restored if present.
-2. **Annotate** — the SVG annotation layer keeps geometry in page millimetres; zoom scales the wrapper, never the data.
-3. **Autosave** — documents and annotations are written to IndexedDB; preference stores (stamps, scales, shortcuts, prefs, theme) live in `localStorage`.
-4. **Export** — `exportPdf` rebuilds the page tree, draws paper, annotations and rotation, then embeds either the editable sidecar or flattened content.
-5. **Backup** — `workspaceBackup` collects documents plus every preference store into a version 2 `.pmbackup.json`.
-
-### Persistence
-
-| Layer | Key / file | Holds |
+| Layer | Location / Key | Contents |
 |---|---|---|
-| IndexedDB `dipion-reader/workspace/current` | `current` meta + one record per tab id | tab order/active id, then each tab's pages and annotations |
-| IndexedDB `dipion-reader/pdf-blobs` | tab id | imported PDF bytes, kept out of the structural save |
-| `localStorage` | `pm.customStamps`, `pm.measure.scales`, `pm.measure.active`, `pm.shortcuts`, `pm.prefs`, `pa.theme` | studio preferences |
-| PDF sidecar | `/PDFMasterAnnotations` info key, `pm1:` + base64 JSON | page map, annotations, bookmarks |
-| Workspace backup | `*.pmbackup.json` (version 2) | everything above |
+| **IndexedDB** | `dipion-reader` → `workspace` | Workspace meta + per-tab records (pages & annotations) |
+| **IndexedDB** | `dipion-reader` → `pdf-blobs` | Imported PDF bytes kept separate from structural edits |
+| **`localStorage`** | `pm.customStamps`, `pm.measure.scales`, `pm.measure.scale`, `pm.shortcuts`, `pm.prefs`, `pm.favoriteTools`, `pa.theme` | Custom stamps, scales, shortcuts, preferences, favourites, theme |
+| **PDF Sidecar** | Catalog key `/PDFMasterAnnotations` (`pm1:` + base64 JSON) | Page map, annotations, `baseByteLength`, and bookmarks |
+| **Backup File** | `*.pmbackup.json` (version 2) | Full snapshot of all tabs, annotations, and studio stores |
 
-Version 1 backups (tabs only) still import; missing stores are left untouched.
+Version 1 workspace backups (tabs only) remain importable; missing preference stores are left untouched.
 
 ---
 
-## Testing and verification
+## Testing & Verification
 
-| Check | Command | Result |
+| Check | Command | Status |
 |---|---|---|
-| Type-check | `npx tsc -b` | clean |
-| Unit tests | `npm test` | 41 files, 444 tests passing |
-| Production build | `npm run build` | succeeds (chunk-size and dynamic-import warnings only) |
-| Tauri shell | `cargo check` (in `src-tauri`) | `Finished dev profile` |
-| Rust unit tests | `cargo test` (in `src-tauri`) | 4 tests passing |
-| Headless E2E | Chromium via Playwright | 28/28 checks, 0 console/page errors |
-
-The E2E pass covers: PWA manifest, drawing ink, selection → save as stamp, stamp-tool switch, v2 backup export, backup import restoring stamps/scales/shortcuts/preferences/theme, `Ctrl+P` firing print, `@media print` hiding the chrome, `?new=Letter+Landscape&fullscreen=1` boot, and `?print=1`.
-
-Unit coverage includes annotation geometry, text layout, ink paths, measurement conversion, shortcut normalisation/conflicts, PDF export and sidecar round-trips (including bookmarks and non-WinAnsi text), boot-argument parsing, workspace backup round-trips and malformed/remote-URL rejection, document-wide search and cancellation, per-mode save handles, custom-stamp conflict resolution, and store-level undo/selection.
+| **Type-check & Build** | `npm run build` | `tsc -b && vite build` |
+| **Unit Tests (TS)** | `npm test` | **41 test files, 447 tests passing** |
+| **Unit Tests (Rust)** | `cargo test` (in `src-tauri`) | 37 tests (`25` in `main.rs`, `12` in `pdf_incremental.rs`) |
+| **Shell Check** | `cargo check` (in `src-tauri`) | Compiles cleanly with Rust 1.88+ |
 
 ---
 
-## Known limitations
+## Known Limitations
 
-- **Formula export is raster.** KaTeX depends on fonts/styles that do not load inside the isolated SVG raster document; native MathML renders at the cost of a PNG. Text stays vector.
-- **Markdown PDF export is rasterised page by page**, so Persian shaping, tables and formulas keep their exact look but the exported text is not selectable. The `.md` source stays the editable document.
-- **Paper grids are drawn from millimetre vectors**; at very small thumbnail sizes lines are rendered with non-scaling screen widths so they stay legible.
-- **Print uses the DOM print pipeline**, so hidden PDF canvas fragments that have not painted print blank; pages are rasterised at a 2× floor to keep them sharp.
-- **Snapshot capture is best-effort** for PDF pages that have not painted yet.
-- **Desktop windows are Chromium** (WebView2 for Tauri, Edge/Chrome for the launcher); Safari/Firefox are untested.
-- **Stamp catalogue is one ~28 kB chunk** (3 kB gzip); it loads lazily after first paint.
-- **Older compressed exports may lose annotations on import.** The sidecar byte scan only finds the `PDFMasterAnnotations` key in uncompressed exports; files written before this change can open without their editable annotations.
+- **Formula export is raster.** KaTeX relies on stylesheets/fonts unavailable inside an isolated SVG raster document, so formulas render to crisp PNGs on export while text annotations stay vector.
+- **Markdown PDF export is rasterised page by page.** This preserves exact Persian shaping, tables, and KaTeX layout, though exported text is not selectable; the `.md` file remains the editable source.
+- **Print pipeline** uses the DOM print view (`@media print`); pages are rasterised with a 2× floor to keep output sharp.
+- **Snapshot capture** is best-effort for PDF pages that have not finished painting yet.
+- **Desktop webview engines** are Chromium/WebKit based (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux); Safari and Firefox web usage is untested.
+- **Compressed third-party sidecars** — the raw-byte fast scan only locates `/PDFMasterAnnotations` in uncompressed sections; older compressed exports may open without their editable sidecar data.
 
 ---
 
-## Project documents
+## Related Documents
 
-| File | Contents |
-|---|---|
-| [`README.md`](./README.md) | This guide |
-| [`.impeccable.md`](./.impeccable.md) | Design direction, tokens, component grammar, anti-patterns |
-
-Phase reports from the build are kept in the local `agent-report/` folder; they are working notes and are not part of the repository. `src/data/migration_manifest.json` records provenance and checksums for the migrated assets and is not imported by the app.
-
-The 98 studio stamps in `src/data/stamps.json` are original English artwork generated by `scripts/generate-stamps.mjs` from Lucide glyphs and rasterised to 4× transparent PNGs under `public/assets/stamps/`. `src/data/user_stamps.json` starts empty; stamps saved locally from snapshots live in browser storage and never touch the factory catalogue.
+- [`.impeccable.md`](./.impeccable.md) — Design direction, color tokens, typography scale, glass rules, and component grammar.
+- [`README.fa.md`](./README.fa.md) — مستندات کامل به زبان فارسی.
