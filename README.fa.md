@@ -66,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File scripts\register-pdf-openwith.ps1
 
 ## شروع سریع
 
-پیش‌نیازها: **Node.js 20+** (در CI نسخه 22) و **Rust 1.88+** برای بیلد دسکتاپ.
+پیش‌نیازها: **‎Node.js 20+‎** (در CI نسخه 22) و **‎Rust 1.88+‎** برای بیلد دسکتاپ.
 
 </div>
 
@@ -103,7 +103,7 @@ npx @tauri-apps/cli build
 
 ### پرچم‌های راه‌اندازی
 
-هم در URL و هم در خط فرمان دسکتاپ (`--flag`، `/flag`، `flag=value`) پشتیبانی می‌شوند:
+هم در URL و هم در خط فرمان دسکتاپ (با قالب‌های ‎`--flag`‎ و ‎`/flag`‎ و ‎`flag=value`‎) پشتیبانی می‌شوند:
 
 </div>
 
@@ -125,7 +125,7 @@ npx @tauri-apps/cli build
 | **فرانت‌اند** | React 19، TypeScript 7، Tailwind CSS 4، Zustand 5، Lucide، Vite 8 |
 | **PDF و جوهر** | PDF.js 6 (`pdfjs-dist`)، pdf-lib 1.17 (Web Worker)، موتور جوهر quadratic-ribbon |
 | **Markdown و ریاضی** | `marked` 18، `DOMPurify` 3.5، `katex` 0.19 |
-| **دسکتاپ** | Tauri v2، Rust 1.88+، `lopdf` 0.47، `rfd` 0.17 (GTK3 در لینوکس)، single-instance و updater امضاشده |
+| **دسکتاپ** | Tauri v2، ‎Rust 1.88+‎، `lopdf` 0.47، `rfd` 0.17 (GTK3 در لینوکس)، single-instance و updater امضاشده |
 | **تست‌ها** | Vitest 5 (`41 فایل، 447 تست`) · Rust (`37 تست` در `src-tauri/src/`) |
 
 ## نکات
