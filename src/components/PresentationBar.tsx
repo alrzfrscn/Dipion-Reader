@@ -6,7 +6,7 @@ import { useToolStore } from "../stores/useToolStore";
 import { useUIStore } from "../stores/useUIStore";
 import { TOOL_ICONS } from "./toolIcons";
 
-/** Category 6 holds the presentation recipes shipped with PDF Annotator. */
+/** Category 6 holds the presentation tool presets. */
 const presentationPresets = presets
   .filter((preset) => preset.category === 6 && preset.family !== "stamp")
   .filter(
