@@ -66,7 +66,7 @@
     if (resetting) return;
     resetting = true;
     status.textContent = "Clearing local data\u2026";
-    var jobs = [deleteDatabase("pdf-master"), deleteDatabase("pdf-master-stamps")];
+    var jobs = [deleteDatabase("dipion-reader"), deleteDatabase("dipion-reader-stamps")];
     try {
       localStorage.clear();
     } catch (error) {
@@ -131,7 +131,7 @@
         "background:#fff;box-shadow:0 12px 40px rgba(15,23,42,0.12)",
     );
 
-    card.appendChild(node("h1", "margin:0 0 8px;font-size:20px", "PDF Master could not start"));
+    card.appendChild(node("h1", "margin:0 0 8px;font-size:20px", "Dipion Reader could not start"));
     card.appendChild(
       node(
         "p",

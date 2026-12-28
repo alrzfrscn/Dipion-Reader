@@ -27,7 +27,7 @@ const isTauri =
   window.location.hostname === "tauri.localhost" ||
   window.location.protocol === "tauri:";
 
-const PURGE_KEY = "pdf-master:service-worker-purged";
+const PURGE_KEY = "dipion-reader:service-worker-purged";
 
 function alreadyPurged(): boolean {
   try {
@@ -84,7 +84,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
             boxShadow: "0 12px 40px rgba(15, 23, 42, 0.12)",
           }}
         >
-          <h1 style={{ margin: "0 0 8px", fontSize: 20 }}>PDF Master could not start</h1>
+          <h1 style={{ margin: "0 0 8px", fontSize: 20 }}>Dipion Reader could not start</h1>
           <p style={{ margin: "0 0 18px", fontSize: 14, lineHeight: 1.5, color: "#4a5468" }}>
             {error.message || "An unexpected error occurred while loading the app."}
           </p>

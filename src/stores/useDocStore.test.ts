@@ -365,7 +365,7 @@ describe("workspace restore", () => {
 
       const restored = useDocStore.getState().tabs[0];
       expect(useUIStore.getState().toast).toBe(
-        "This PDF Master file could not be cleaned on open; annotations may appear baked in.",
+        "This Dipion Reader file could not be cleaned on open; annotations may appear baked in.",
       );
       expect(restored.fileId).toBe("file-side");
       expect(restored.pdf?.native).toBe(true);

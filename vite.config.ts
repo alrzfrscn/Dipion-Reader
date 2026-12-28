@@ -19,7 +19,7 @@ export default defineConfig({
         const file = "dist/sw.js";
         if (!existsSync(file)) return;
         const source = readFileSync(file, "utf8");
-        writeFileSync(file, source.split("__PM_SW_CACHE__").join(`pdf-master-${Date.now()}`), "utf8");
+        writeFileSync(file, source.split("__PM_SW_CACHE__").join(`dipion-reader-${Date.now()}`), "utf8");
       },
     },
   ],

@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "PDF Master",
+  "productName": "Dipion Reader",
   "version": "1.0.0",
-  "identifier": "com.pdfmaster.desktop",
+  "identifier": "com.dipionreader.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "PDF Master",
+        "title": "Dipion Reader",
         "width": 1440,
         "height": 900,
         "minWidth": 1024,
@@ -38,7 +38,7 @@
     "targets": "all",
     "category": "Productivity",
     "shortDescription": "Annotate, measure, stamp and present PDF documents",
-    "longDescription": "PDF Master is a precision glass studio for annotating PDF and paper documents: ink, shapes, text, formulas, calibrated measurements, stamps, snapshots, crop and presentation mode.",
+    "longDescription": "Dipion Reader is a precision glass studio for annotating PDF and paper documents: ink, shapes, text, formulas, calibrated measurements, stamps, snapshots, crop and presentation mode.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -50,7 +50,7 @@
       {
         "ext": ["pdf"],
         "name": "PDF Document",
-        "description": "PDF Master Document",
+        "description": "Dipion Reader Document",
         "role": "Editor",
         "mimeType": "application/pdf"
       },

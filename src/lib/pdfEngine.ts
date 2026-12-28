@@ -908,7 +908,7 @@ export async function loadSidecar(bytes: Uint8Array): Promise<SerializedDocument
   return readSidecar(doc);
 }
 
-/** Cheap byte scan: does this file carry a PDF Master sidecar at all? */
+/** Cheap byte scan: does this file carry a Dipion Reader sidecar at all? */
 export function hasSidecarMarker(bytes: Uint8Array): boolean {
   return containsAscii(bytes, SIDECAR_KEY);
 }
@@ -1069,7 +1069,7 @@ export async function loadAndStripSidecarCore(
     if (baseLength < bytes.length && rawBytesEndWithEof(bytes.subarray(0, baseLength))) {
       return { sidecar, bytes: bytes.slice(0, baseLength) };
     }
-    throw new Error("PDF Master sidecar points at an invalid incremental base");
+    throw new Error("Dipion Reader sidecar points at an invalid incremental base");
   }
   if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
   return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
@@ -1125,7 +1125,7 @@ interface DrawContext {
 
 function reportDrop(dropped: { count: number }, annotation: Annotation, reason: string): void {
   dropped.count += 1;
-  console.warn(`PDF Master: annotation ${annotation.id} (${annotation.type}) could not be rendered: ${reason}`);
+  console.warn(`Dipion Reader: annotation ${annotation.id} (${annotation.type}) could not be rendered: ${reason}`);
 }
 
 /** One shared `/Multiply` graphics state per exported document. */
@@ -2376,8 +2376,8 @@ export async function exportPdfWithReport(
 
   const pdf = inPlace ? source! : await PDFDocument.create();
   pdf.setTitle(input.title);
-  pdf.setCreator("PDFMaster");
-  pdf.setProducer("PDF Master");
+  pdf.setCreator("DipionReader");
+  pdf.setProducer("Dipion Reader");
 
   const images = new Map<string, Promise<PDFImage | null>>();
   for (const pageInput of input.pages) {
@@ -2492,8 +2492,8 @@ export async function exportPdf(input: PdfExportInput): Promise<Uint8Array> {
 export async function combinePdfs(parts: Uint8Array[]): Promise<Uint8Array> {
   if (parts.length < 2) throw new Error("Combining documents needs at least two PDFs");
   const merged = await PDFDocument.create();
-  merged.setCreator("PDFMaster");
-  merged.setProducer("PDF Master");
+  merged.setCreator("DipionReader");
+  merged.setProducer("Dipion Reader");
   for (const bytes of parts) {
     const source = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
     const pages = await merged.copyPages(source, source.getPageIndices());

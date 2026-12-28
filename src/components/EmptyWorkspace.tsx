@@ -89,7 +89,7 @@ export function EmptyWorkspace() {
           </span>
         </div>
 
-        <h1 className="mt-5 text-[22px] font-semibold tracking-[-0.02em]">PDF Master</h1>
+        <h1 className="mt-5 text-[22px] font-semibold tracking-[-0.02em]">Dipion Reader</h1>
         <p className="mt-1.5 max-w-[380px] text-center text-[12px] leading-relaxed text-muted">
           Annotate, measure and present PDF and paper documents. Open a file, start a fresh sheet, or bring several
           documents together.

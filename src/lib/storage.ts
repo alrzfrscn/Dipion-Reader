@@ -33,7 +33,7 @@ export interface SavedWorkspace {
 }
 
 /** Version 1 files (before stores were included) still import. */
-const DB_NAME = "pdf-master";
+const DB_NAME = "dipion-reader";
 const STORE_NAME = "workspace";
 const BLOB_STORE = "pdf-blobs";
 const KEY = "current";
@@ -376,14 +376,14 @@ interface BackupSavePicker {
 /** Downloads the current workspace; shared by Settings and the autosave banner. */
 export async function downloadWorkspaceBackup(tabs: DocumentTab[], activeId: string): Promise<void> {
   if (typeof document === "undefined") return;
-  const filename = `pdf-master-${new Date().toISOString().slice(0, 10)}.pmbackup.json`;
+  const filename = `dipion-reader-${new Date().toISOString().slice(0, 10)}.pmbackup.json`;
   const picker = (window as unknown as BackupSavePicker).showSaveFilePicker;
   if (typeof picker === "function") {
     let writable: BackupWritable | undefined;
     try {
       const handle = await picker({
         suggestedName: filename,
-        types: [{ description: "PDF Master backup", accept: { "application/json": [".pmbackup.json"] } }],
+        types: [{ description: "Dipion Reader backup", accept: { "application/json": [".pmbackup.json"] } }],
       });
       writable = await handle.createWritable();
       // Pass collected stores explicitly so the header/footer pair stays consistent.

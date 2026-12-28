@@ -369,7 +369,7 @@ fn scan_sidecar(path: &Path) -> bool {
         return contains_marker(std::io::BufReader::new(file), 1024 * 1024).unwrap_or(false);
     }
 
-    // A PDF Master file keeps the marker in its catalog. Check the ends first:
+    // A Dipion Reader file keeps the marker in its catalog. Check the ends first:
     // the catalog is usually written first, and the trailer last.
     let overlap = SIDECAR_MARKER.len() - 1;
     let head = read_at(&mut file, 0, SIDECAR_HEAD_BYTES as usize + overlap).unwrap_or_default();
@@ -390,10 +390,15 @@ fn scan_sidecar(path: &Path) -> bool {
     }
 
     // A foreign re-save may move the catalog; only then pay for the full scan.
-    // Full exports carry /Creator (PDFMaster) and /Producer (PDF Master) in
-    // the tail Info dictionary, so either string earns the scan.
+    // Full exports carry /Creator (DipionReader or legacy PDFMaster) and
+    // /Producer (Dipion Reader or legacy PDF Master) in the tail Info dictionary,
+    // so any of these strings earns the scan.
     if contains(&head, SIDECAR_HINT)
         || contains(&tail, SIDECAR_HINT)
+        || contains(&head, b"DipionReader")
+        || contains(&tail, b"DipionReader")
+        || contains(&head, b"Dipion Reader")
+        || contains(&tail, b"Dipion Reader")
         || contains(&head, b"PDFMaster")
         || contains(&tail, b"PDFMaster")
         || contains(&head, b"PDF Master")
@@ -615,7 +620,7 @@ fn sibling_path(target: &Path, suffix: &str) -> PathBuf {
     let sequence = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut name = target.as_os_str().to_owned();
     name.push(format!(
-        ".pdfmaster.{}.{}.{suffix}",
+        ".dipionreader.{}.{}.{suffix}",
         std::process::id(),
         sequence
     ));
@@ -1222,7 +1227,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building PDF Master");
+        .expect("error while building Dipion Reader");
     app.run(|_app, event| {
         if let tauri::RunEvent::Exit = event {
             cleanup_snapshots();
@@ -1262,7 +1267,7 @@ mod tests {
     fn temp_dir(name: &str) -> PathBuf {
         let sequence = FILE_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "pdf-master-{name}-{}-{sequence}",
+            "dipion-reader-{name}-{}-{sequence}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();

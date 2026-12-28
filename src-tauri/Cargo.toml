@@ -1,8 +1,8 @@
 [package]
-name = "pdf-master"
+name = "dipion-reader"
 version = "1.0.0"
-description = "PDF Master desktop shell"
-authors = ["PDF Master"]
+description = "Dipion Reader desktop shell"
+authors = ["Dipion Reader"]
 edition = "2021"
 rust-version = "1.88"
 
