@@ -7,5 +7,7 @@
 pdf_master_ai_context_bundle.txt
 Export-ProjectForAI.ps1
 .aiignore
+opencode.json
+skills-lock.json
 __pycache__/
 *.pyc
