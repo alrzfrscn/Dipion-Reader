@@ -50,7 +50,7 @@ async function stripSidecarResilient(
     // loadAndStripSidecar already retries the main-thread core after a worker failure.
     return await loadAndStripSidecar(bytes);
   } catch (error) {
-    console.error("Failed to load/strip PDF Master sidecar:", error);
+    console.error("Failed to load/strip Dipion Reader sidecar:", error);
     return null;
   }
 }
@@ -822,7 +822,7 @@ export const useDocStore = create<DocState>((set, get) => ({
       if (!loaded && hasSidecarMarker(bytes)) {
         useUIStore
           .getState()
-          .setToast("This PDF Master file could not be cleaned on open; annotations may appear baked in.");
+          .setToast("This Dipion Reader file could not be cleaned on open; annotations may appear baked in.");
       }
       const sidecar = loaded?.sidecar ?? null;
       const clean = loaded?.bytes ?? bytes;
@@ -1174,7 +1174,7 @@ export const useDocStore = create<DocState>((set, get) => ({
             } else {
               useUIStore
                 .getState()
-                .setToast("This PDF Master file could not be cleaned on open; annotations may appear baked in.");
+                .setToast("This Dipion Reader file could not be cleaned on open; annotations may appear baked in.");
             }
             const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
             return {

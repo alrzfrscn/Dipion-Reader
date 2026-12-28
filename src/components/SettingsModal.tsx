@@ -131,7 +131,7 @@ export function SettingsModal() {
   const importBackup = async (file: File) => {
     const parsed = parseWorkspaceBackup(await file.text());
     if (!parsed) {
-      setToast("That file is not a PDF Master workspace backup");
+      setToast("That file is not a Dipion Reader workspace backup");
       return;
     }
     await useDocStore.getState().restore(parsed.tabs, parsed.activeId);
@@ -437,7 +437,7 @@ export function SettingsModal() {
                     <FileText size={20} strokeWidth={1.75} />
                   </span>
                   <span className="flex flex-col gap-0.5">
-                    <span className="text-[15px] font-semibold">PDF Master</span>
+                    <span className="text-[15px] font-semibold">Dipion Reader</span>
                     <span className="text-[11px] text-muted">v1.0.0</span>
                     <span className="max-w-[420px] text-[11.5px] text-muted">
                       A calm, precise studio for reading, annotating and designing PDF pages.

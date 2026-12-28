@@ -746,7 +746,7 @@ function main() {
     if (recipe.kind === "a-plus") textKey("priorityGrade", recipe.name);
   }
 
-  const buildDir = path.join(os.tmpdir(), "pdf-master-stamps-build");
+  const buildDir = path.join(os.tmpdir(), "dipion-reader-stamps-build");
   fs.rmSync(buildDir, { recursive: true, force: true });
   fs.mkdirSync(buildDir, { recursive: true });
   const helper = path.join(ROOT, "scripts", "rasterize_stamps.py");

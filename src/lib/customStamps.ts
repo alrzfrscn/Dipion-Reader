@@ -14,7 +14,7 @@ export interface CustomStamp {
 }
 
 const KEY = "pm.customStamps";
-const DB_NAME = "pdf-master-stamps";
+const DB_NAME = "dipion-reader-stamps";
 const STORE = "stamps";
 const LIBRARY_ID = "library";
 const EPOCH = new Date(0).toISOString();

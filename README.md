@@ -1,8 +1,8 @@
-# PDF Master
+# Dipion Reader
 
 A precision glass studio for PDF, paper and Markdown: vector ink, shapes, text, LaTeX formulas, calibrated measurements, 98 stamps, snapshots, cropping, bookmarks, a Markdown reader and editor with PDF export, and presentation mode — in the browser, as an installed PWA, or as a desktop window.
 
-PDF Master is a ground-up rebuild of the behaviour and data model of **PDF Annotator 10.0.0.1011**, replacing its Delphi VCL + PDF-XChange stack with React 19, PDF.js and pdf-lib. The design direction is defined in [`.impeccable.md`](./.impeccable.md).
+Dipion Reader is a ground-up rebuild of the behaviour and data model of **PDF Annotator 10.0.0.1011**, replacing its Delphi VCL + PDF-XChange stack with React 19, PDF.js and pdf-lib. The design direction is defined in [`.impeccable.md`](./.impeccable.md).
 
 ---
 
@@ -70,17 +70,17 @@ Requires Node 20+ (developed on Node 26, Windows 11).
 
 ---
 
-## PDF Annotator 10 → PDF Master
+## PDF Annotator 10 → Dipion Reader
 
 ### Why a rebuild
 
 Phase 1 reconnaissance of the installed product found four stacks glued into one process: a Delphi VCL + DevExpress shell, the closed-source **PDF-XChange Editor SDK 10.8.4.409** (`PDFXEditSimple.x64.dll`, 41.5 MB), **ImageEn 8.1.5.0** for a second imaging path, and an MPRESS-packed executable. The whole application is 93.9 MB across 18 files, with an **8.4 MB XML file** holding 617 tool presets, and annotations persisted as **transparent raster images** at 72–1200 DPI. That is why saving is slow, files bloat, quality depends on a save-time DPI setting, and "melting" annotations exists as a separate command.
 
-PDF Master keeps what was worth keeping — the tool model, presets, stamps, paper recipes and shortcut contract — and replaces the rest with web technology: vector-first, no install-time binary blob, no per-save rasterisation.
+Dipion Reader keeps what was worth keeping — the tool model, presets, stamps, paper recipes and shortcut contract — and replaces the rest with web technology: vector-first, no install-time binary blob, no per-save rasterisation.
 
 ### Side-by-side
 
-| Dimension | PDF Annotator 10.0.0.1011 | PDF Master |
+| Dimension | PDF Annotator 10.0.0.1011 | Dipion Reader |
 |---|---|---|
 | Platform | Windows only (x86/x64 native) | Browser, installable PWA, Windows desktop window (Tauri v2) |
 | UI stack | Delphi VCL + DevExpress, ~690 bitmap glyphs | React 19 + Tailwind 4, Lucide icons, CSS glass tokens |
@@ -130,11 +130,11 @@ Every binding is editable in **Settings → Shortcuts**, with duplicate detectio
 
 ### 1. Zero-dependency launcher (no Rust, no install)
 
-`PDFMaster-Desktop.cmd` → `scripts/launch-desktop.ps1`:
+`DipionReader-Desktop.cmd` → `scripts/launch-desktop.ps1`:
 
 - builds `dist/` when missing or stale (or pass `-Rebuild`),
 - serves it with Vite preview on port 4173,
-- opens it in a **frameless Edge/Chrome `--app` window** at 1440×900 with its own profile (`%LOCALAPPDATA%\PDFMaster\DesktopProfile`),
+- opens it in a **frameless Edge/Chrome `--app` window** at 1440×900 with its own profile (`%LOCALAPPDATA%\DipionReader\DesktopProfile`),
 - closes the preview server when the window exits.
 
 No address bar, no tabs, no Node prompt. Windows only, requires Edge or Chrome.
@@ -153,7 +153,7 @@ npx @tauri-apps/cli build           # MSI/NSIS installer + executable
 
 `src-tauri/tauri.conf.json`:
 
-- product name **PDF Master**, identifier **com.pdfmaster.desktop**,
+- product name **Dipion Reader**, identifier **com.dipionreader.desktop**,
 - 1440×900 window, minimum 1024×680, centred, resizable, drag-and-drop enabled,
 - `frontendDist: ../dist`, `devUrl: http://localhost:5173`,
 - bundle target `all` with 32/128/256 px PNG, `.ico` and `.icns` icons.
@@ -235,8 +235,8 @@ public/                    manifest.webmanifest, icon.svg, stamp assets
 
 | Layer | Key / file | Holds |
 |---|---|---|
-| IndexedDB `pdf-master/workspace/current` | `current` meta + one record per tab id | tab order/active id, then each tab's pages and annotations |
-| IndexedDB `pdf-master/pdf-blobs` | tab id | imported PDF bytes, kept out of the structural save |
+| IndexedDB `dipion-reader/workspace/current` | `current` meta + one record per tab id | tab order/active id, then each tab's pages and annotations |
+| IndexedDB `dipion-reader/pdf-blobs` | tab id | imported PDF bytes, kept out of the structural save |
 | `localStorage` | `pm.customStamps`, `pm.measure.scales`, `pm.measure.active`, `pm.shortcuts`, `pm.prefs`, `pa.theme` | studio preferences |
 | PDF sidecar | `/PDFMasterAnnotations` info key, `pm1:` + base64 JSON | page map, annotations, bookmarks |
 | Workspace backup | `*.pmbackup.json` (version 2) | everything above |

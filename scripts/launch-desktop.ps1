@@ -1,4 +1,4 @@
-# Builds the production bundle when stale, serves it locally and opens PDF Master
+# Builds the production bundle when stale, serves it locally and opens Dipion Reader
 # in a frameless Chromium app window. Uses only Windows PowerShell + Edge/Chrome.
 param([switch]$Rebuild)
 
@@ -27,11 +27,11 @@ if (-not $needsBuild) {
 $server = $null
 if (-not (Test-Preview)) {
   if ($needsBuild) {
-    Write-Host "Building PDF Master..."
+    Write-Host "Building Dipion Reader..."
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "The production build failed. Run 'npm run build' to see the error." }
   }
-  Write-Host "Starting the PDF Master preview server on port $port..."
+  Write-Host "Starting the Dipion Reader preview server on port $port..."
   $server = Start-Process -FilePath "node" `
     -ArgumentList "node_modules/vite/bin/vite.js", "preview", "--port", "$port", "--strictPort" `
     -WorkingDirectory $root -WindowStyle Hidden -PassThru
@@ -54,11 +54,11 @@ $browser = @(
   "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
 ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
-$profileDir = Join-Path $env:LOCALAPPDATA "PDFMaster\DesktopProfile"
+$profileDir = Join-Path $env:LOCALAPPDATA "DipionReader\DesktopProfile"
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
 
 if ($browser) {
-  Write-Host "Opening PDF Master in an app window..."
+  Write-Host "Opening Dipion Reader in an app window..."
   $arguments = @(
     "--app=$url",
     "--start-maximized",
