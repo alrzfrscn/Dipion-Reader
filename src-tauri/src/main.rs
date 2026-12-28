@@ -1253,7 +1253,7 @@ mod tests {
 
     #[test]
     fn validates_https_only_external_urls() {
-        assert!(valid_external_url("https://github.com/alrzfrscn/PDF-Master"));
+        assert!(valid_external_url("https://github.com/alrzfrscn/Dipion-Reader"));
         assert!(!valid_external_url("http://example.com"));
         assert!(!valid_external_url("javascript:alert(1)"));
         assert!(!valid_external_url("data:text/plain,hi"));
