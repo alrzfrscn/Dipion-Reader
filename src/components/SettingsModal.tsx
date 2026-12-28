@@ -38,7 +38,7 @@ import { useUIStore, type ViewMode } from "../stores/useUIStore";
 import { SectionTitle, Segmented, ToggleRow } from "./ui/controls";
 
 const UNITS = MEASURE_UNITS.map((unit) => ({ value: unit.value as MeasureUnit, label: unit.label }));
-const REPO_URL = "https://github.com/alrzfrscn/PDF-Master";
+const REPO_URL = "https://github.com/alrzfrscn/Dipion-Reader";
 
 type SettingsTab = "general" | "pen" | "shortcuts" | "storage" | "about";
 
@@ -484,7 +484,7 @@ export function SettingsModal() {
                     </span>
                   </span>
                   <p className="text-[11.5px] text-muted">
-                    Update source: <span className="tabular-nums">github.com/alrzfrscn/PDF-Master</span>. Automatic updates from GitHub
+                    Update source: <span className="tabular-nums">github.com/alrzfrscn/Dipion-Reader</span>. Automatic updates from GitHub
                     Releases are planned for a future release and are not active yet.
                   </p>
                   <span>
