@@ -2,7 +2,7 @@
  "count": 21,
  "groups": [
   {
-   "id": "{CFE54438-F562-4A85-9E05-254F67C291FF}",
+   "id": "g0-0",
    "category": 0,
    "position": 0,
    "captions": {
@@ -21,7 +21,7 @@
    }
   },
   {
-   "id": "{34FF1412-10AC-41E9-8E22-9974F0A3BF39}",
+   "id": "g1-0",
    "category": 1,
    "position": 0,
    "captions": {
@@ -40,7 +40,7 @@
    }
   },
   {
-   "id": "{B48365A5-F5AC-4DCD-BB5F-3FD29048D69E}",
+   "id": "g1-1",
    "category": 1,
    "position": 1,
    "captions": {
@@ -59,7 +59,7 @@
    }
   },
   {
-   "id": "{1B0526A4-B05B-4D85-8021-9199A02FFDB9}",
+   "id": "g2-0",
    "category": 2,
    "position": 0,
    "captions": {
@@ -78,7 +78,7 @@
    }
   },
   {
-   "id": "{F308B6D4-D976-4B26-BF16-29D21018120C}",
+   "id": "g3-0",
    "category": 3,
    "position": 0,
    "captions": {
@@ -97,7 +97,7 @@
    }
   },
   {
-   "id": "{FC19328F-92DE-4AEB-87CF-220A5A10C4BB}",
+   "id": "g3-1",
    "category": 3,
    "position": 1,
    "captions": {
@@ -116,7 +116,7 @@
    }
   },
   {
-   "id": "{2FFC8BE7-210D-445A-90E7-F08070C052BD}",
+   "id": "g3-2",
    "category": 3,
    "position": 2,
    "captions": {
@@ -135,7 +135,7 @@
    }
   },
   {
-   "id": "{54785EF1-6D34-464A-96BF-8E827A642238}",
+   "id": "g3-3",
    "category": 3,
    "position": 3,
    "captions": {
@@ -154,7 +154,7 @@
    }
   },
   {
-   "id": "{B01DFBE0-6941-4080-BFB4-CF4E2868A6B8}",
+   "id": "g3-4",
    "category": 3,
    "position": 4,
    "captions": {
@@ -173,7 +173,7 @@
    }
   },
   {
-   "id": "{DEEAFD5D-0CE1-4B61-8B1E-0FBE6307BBCE}",
+   "id": "g3-5",
    "category": 3,
    "position": 5,
    "captions": {
@@ -192,7 +192,7 @@
    }
   },
   {
-   "id": "{902A1FAA-20DC-4B25-A9C2-6E32C72110FD}",
+   "id": "g3-6",
    "category": 3,
    "position": 6,
    "captions": {
@@ -211,7 +211,7 @@
    }
   },
   {
-   "id": "{E1AC1BBC-563F-4017-9B16-092E04371333}",
+   "id": "g3-7",
    "category": 3,
    "position": 7,
    "captions": {
@@ -230,7 +230,7 @@
    }
   },
   {
-   "id": "{BB6CFA7D-5186-47F6-8C73-E393F3022D6B}",
+   "id": "g3-8",
    "category": 3,
    "position": 8,
    "captions": {
@@ -249,7 +249,7 @@
    }
   },
   {
-   "id": "{DA8D9D95-52AA-4C6E-B354-A8E4B2A9EC12}",
+   "id": "g3-9",
    "category": 3,
    "position": 9,
    "captions": {
@@ -268,7 +268,7 @@
    }
   },
   {
-   "id": "{135798D1-39E8-47CB-8D8C-1A8590235DA4}",
+   "id": "g3-10",
    "category": 3,
    "position": 10,
    "captions": {
@@ -287,7 +287,7 @@
    }
   },
   {
-   "id": "{5BEA8869-3C62-4368-808D-C97D0AC14910}",
+   "id": "g3-11",
    "category": 3,
    "position": 11,
    "captions": {
@@ -306,7 +306,7 @@
    }
   },
   {
-   "id": "{B5ADCDD3-F9F4-4501-8124-A6088830EAFC}",
+   "id": "g4-0",
    "category": 4,
    "position": 0,
    "captions": {
@@ -325,7 +325,7 @@
    }
   },
   {
-   "id": "{E29256BC-31C0-404B-BBE8-AD8F267B1022}",
+   "id": "g5-0",
    "category": 5,
    "position": 0,
    "captions": {
@@ -344,7 +344,7 @@
    }
   },
   {
-   "id": "{1C9E3D5B-B43F-488B-B42B-F1BDB1EF2F3A}",
+   "id": "g5-1",
    "category": 5,
    "position": 1,
    "captions": {
@@ -363,7 +363,7 @@
    }
   },
   {
-   "id": "{CF1D533F-C681-4490-A1FF-9F3CF23BF9FC}",
+   "id": "g5-2",
    "category": 5,
    "position": 2,
    "captions": {
@@ -382,7 +382,7 @@
    }
   },
   {
-   "id": "{633D9D56-9811-4BDC-834B-9404B3CE7CF5}",
+   "id": "g6-0",
    "category": 6,
    "position": 0,
    "captions": {

@@ -16,6 +16,7 @@
     <img src="https://img.shields.io/badge/tauri-v2-24C8D8?style=flat-square" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/react-19-61DAFB?style=flat-square" alt="React 19" />
     <img src="https://img.shields.io/badge/rust-1.88%2B-dea584?style=flat-square" alt="Rust 1.88+" />
+    <img src="https://img.shields.io/badge/license-MIT-30d158?style=flat-square" alt="لایسنس MIT" />
   </p>
 </div>
 
@@ -132,6 +133,10 @@ npx @tauri-apps/cli build
 - خروجی فرمول‌ها و تبدیل Markdown به PDF برای حفظ دقیق چیدمان KaTeX و حروف‌چینی فارسی به‌صورت رستر تولید می‌شوند؛ حاشیه‌نویسی‌های متنی برداری باقی می‌مانند.
 - بیلدهای دسکتاپ روی WebView2 (ویندوز)، WKWebView (مک) و WebKitGTK (لینوکس) اجرا می‌شوند؛ مرورگرهای Safari و Firefox آزمایش نشده‌اند.
 - بازسازی آیکون‌ها: `python scripts/make_icons.py` · بازسازی مُهرها: `node scripts/generate-stamps.mjs`.
-- مستند طراحی: [`.impeccable.md`](./.impeccable.md) · نسخه‌ی انگلیسی: [`README.md`](./README.md).
+- مستندات: [`.impeccable.md`](./.impeccable.md) · [`CONTRIBUTING.md`](./CONTRIBUTING.md) · [`SECURITY.md`](./SECURITY.md) · [`CHANGELOG.md`](./CHANGELOG.md) · [`README.md`](./README.md).
+
+## لایسنس
+
+این پروژه تحت [لایسنس MIT](./LICENSE) منتشر شده است.
 
 </div>

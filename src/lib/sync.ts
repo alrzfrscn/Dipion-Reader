@@ -1,7 +1,7 @@
 import type { ToolId, ToolProps } from "./types";
 
 /**
- * Separate vs. synchronous tool properties, as shipped by PDF Annotator:
+ * Separate vs. synchronous tool properties:
  * Color and LineWidth sync across Pen, Text, Line, Arrow, Rectangle, Ellipse, Polygon,
  * Dimension, Formula; LineStyle across Line and Arrow; FillColor and Opacity across the
  * area shapes. Marker is never synchronised, in either direction.

@@ -16,6 +16,7 @@
     <img src="https://img.shields.io/badge/tauri-v2-24C8D8?style=flat-square" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/react-19-61DAFB?style=flat-square" alt="React 19" />
     <img src="https://img.shields.io/badge/rust-1.88%2B-dea584?style=flat-square" alt="Rust 1.88+" />
+    <img src="https://img.shields.io/badge/license-MIT-30d158?style=flat-square" alt="MIT License" />
   </p>
 </div>
 
@@ -104,4 +105,8 @@ Works identically via URL query or desktop CLI (`--flag`, `/flag`, `flag=value`)
 - Formulas and Markdown PDF exports are rasterised to preserve KaTeX layout and Persian shaping; text annotations remain vector.
 - Desktop builds use WebView2 (Windows), WKWebView (macOS), and WebKitGTK (Linux); Safari and Firefox web builds are untested.
 - App icons: `python scripts/make_icons.py` · Studio stamps: `node scripts/generate-stamps.mjs`.
-- Design specification: [`.impeccable.md`](./.impeccable.md) · Persian docs: [`README.fa.md`](./README.fa.md).
+- Docs: [`.impeccable.md`](./.impeccable.md) · [`CONTRIBUTING.md`](./CONTRIBUTING.md) · [`SECURITY.md`](./SECURITY.md) · [`CHANGELOG.md`](./CHANGELOG.md) · [`README.fa.md`](./README.fa.md).
+
+## License
+
+Released under the [MIT License](./LICENSE).

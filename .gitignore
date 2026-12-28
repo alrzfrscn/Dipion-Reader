@@ -3,7 +3,7 @@
 /dist
 /node_modules
 *.tsbuildinfo
-/scripts/convert/reverse/payloads
-/scripts/convert/reverse/__pycache__
 /agent-report
 pdf_master_ai_context_bundle.txt
+__pycache__/
+*.pyc
