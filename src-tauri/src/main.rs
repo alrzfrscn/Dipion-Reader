@@ -1135,6 +1135,8 @@ fn main() {
                 });
             }
         }))
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("pmpdf", |_app, request, responder| {
             let method = request.method().clone();
             let range = request

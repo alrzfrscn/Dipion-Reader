@@ -874,6 +874,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dipion-reader"
+version = "1.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "lopdf",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+ "webview2-com",
+ "windows-core",
+]
+
+[[package]]
 name = "dirs"
 version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2674,22 +2690,6 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link",
-]
-
-[[package]]
-name = "dipion-reader"
-version = "1.0.0"
-dependencies = [
- "base64 0.23.1",
- "lopdf",
- "rfd",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
- "webview2-com",
- "windows-core",
 ]
 
 [[package]]

@@ -35,6 +35,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "category": "Productivity",
     "shortDescription": "Annotate, measure, stamp and present PDF documents",
@@ -62,5 +63,13 @@
         "mimeType": "text/markdown"
       }
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMwRUQ5NzhEMjMxMjgwRjIKUldUeWdCSWpqWmZ0TUVWekcxZ1A3MG1sZVM5ZTZJcDlTN0ZrdXNab3JrbkxEbXhzSjFCMWZiOGgK",
+      "endpoints": [
+        "https://github.com/alrzfrscn/Dipion-Reader/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
