@@ -7,6 +7,7 @@ import { deleteWorkspaceBlob } from "../lib/storage";
 import { ZOOM_STEPS } from "../lib/tools";
 import { isMarkdownTab, type DocumentPage, type DocumentTab, type MarkdownMode, type PdfBookmark } from "../lib/types";
 import {
+  classifyPdfPasswordError,
   decodeSidecar,
   hasSidecarMarker,
   inspectPdf,
@@ -16,7 +17,7 @@ import {
   setPdfPageSizeHook,
   type InspectedPdf,
 } from "../lib/pdfEngine";
-import { useUIStore } from "./useUIStore";
+import { requestPdfPassword, useUIStore } from "./useUIStore";
 import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
@@ -36,6 +37,25 @@ const MILLIMETER_TEMPLATE_ID = "paper-103";
 export function makeId(prefix: string): string {
   const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
   return `${prefix}-${random}`;
+}
+
+/**
+ * Opens and inspects a PDF, prompting the user if it is encrypted.
+ * Returns null if the user cancels the password dialog; passwords are never stored.
+ */
+async function inspectPdfWithPassword(url: string, name: string): Promise<InspectedPdf | null> {
+  let password: string | undefined;
+  for (;;) {
+    try {
+      return await inspectPdf(url, password);
+    } catch (error) {
+      const kind = classifyPdfPasswordError(error);
+      if (!kind) throw error;
+      const entered = await requestPdfPassword(name, kind === "incorrect");
+      if (entered === null) return null;
+      password = entered;
+    }
+  }
 }
 
 /**
@@ -829,7 +849,13 @@ export const useDocStore = create<DocState>((set, get) => ({
       // Blob accepts the typed array view directly; copying the PDF here would
       // double memory before the tab even opens.
       url = URL.createObjectURL(new Blob([clean as BlobPart], { type: "application/pdf" }));
-      const info = await inspectPdf(url);
+      const info = await inspectPdfWithPassword(url, name);
+      if (!info) {
+        releasePdfDocument(url);
+        URL.revokeObjectURL(url);
+        if (fileId) void nativeReleaseFile(fileId).catch(() => {});
+        return;
+      }
       const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
       const title = name.replace(/\.pdf$/i, "");
       // A PDF that only ever held paper pages reopens as paper, not as a PDF tab.
@@ -921,7 +947,11 @@ export const useDocStore = create<DocState>((set, get) => ({
         }
         const url = nativePdfUrl(file.id);
         useUIStore.getState().updateOpening(opening, "Indexing pages…");
-        const info = await inspectPdf(url);
+        const info = await inspectPdfWithPassword(url, file.name);
+        if (!info) {
+          void nativeReleaseFile(file.id).catch(() => {});
+          return;
+        }
         const pages = mergeSidecarPages(pdfPages(info, url), sidecar);
         const title = file.name.replace(/\.pdf$/i, "");
         const firstPdf = pages[0]?.pdf;
@@ -977,7 +1007,11 @@ export const useDocStore = create<DocState>((set, get) => ({
     const url = nativePdfUrl(file.id);
     useUIStore.getState().updateOpening(opening, "Indexing pages…");
     try {
-      const info = await inspectPdf(url);
+      const info = await inspectPdfWithPassword(url, file.name);
+      if (!info) {
+        void nativeReleaseFile(file.id).catch(() => {});
+        return;
+      }
       const pages = pdfPages(info, url);
       const title = file.name.replace(/\.pdf$/i, "");
       const bookmarks = pdfBookmarks(pages, null, info);

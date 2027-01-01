@@ -33,6 +33,13 @@ export interface MeasureReadout {
   clear: () => void;
 }
 
+export interface PasswordPromptState {
+  fileName: string;
+  incorrect: boolean;
+  submit: (password: string) => void;
+  cancel: () => void;
+}
+
 let nextOpeningId = 1;
 
 interface UIState {
@@ -59,6 +66,9 @@ interface UIState {
   saving: boolean;
   /** Sticky banner text while workspace autosave keeps failing. */
   autosaveError: string | null;
+  /** Transient password dialog for encrypted PDFs; passwords are never stored. */
+  passwordPrompt: PasswordPromptState | null;
+  setPasswordPrompt: (prompt: PasswordPromptState | null) => void;
   eraserSplit: boolean;
   eraserSizeMm: number;
   viewMode: ViewMode;
@@ -125,6 +135,8 @@ export const useUIStore = create<UIState>((set) => ({
   toastAction: null,
   saving: false,
   autosaveError: null,
+  passwordPrompt: null,
+  setPasswordPrompt: (passwordPrompt) => set({ passwordPrompt }),
   eraserSplit: false,
   eraserSizeMm: 1,
   viewMode: "one-continuous",
@@ -184,3 +196,28 @@ export const useUIStore = create<UIState>((set) => ({
   setMeasureMode: (measureMode) => set({ measureMode }),
   setToast: (toast, action = null) => set({ toast, toastAction: toast ? action : null }),
 }));
+
+/**
+ * Opens the password dialog and waits for a password or cancellation.
+ * The entered password is handed only to the caller and never persisted.
+ */
+export function requestPdfPassword(fileName: string, incorrect: boolean): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    const store = useUIStore.getState();
+    // Cancel any previous unresolved prompt so its caller cannot hang forever.
+    store.passwordPrompt?.cancel();
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      useUIStore.getState().setPasswordPrompt(null);
+      resolve(value);
+    };
+    store.setPasswordPrompt({
+      fileName,
+      incorrect,
+      submit: (password) => finish(password),
+      cancel: () => finish(null),
+    });
+  });
+}

@@ -342,7 +342,7 @@ export function renderMarkdown(content: string): string {
   });
 
   for (const element of doc.body.querySelectorAll("p,li,blockquote,th,td")) element.setAttribute("dir", "auto");
-  for (const element of doc.body.querySelectorAll("pre,code")) element.setAttribute("dir", "ltr");
+  for (const element of doc.body.querySelectorAll("pre,code,.katex,.katex-display")) element.setAttribute("dir", "ltr");
   // Tables and lists inherit their own direction, so a Persian document flows
   // right-to-left (first column on the right, markers on the right) even when
   // it sits inside a mostly English page.
@@ -412,6 +412,11 @@ function pdfCss(): string {
 .md-pdf h4{font-size:15px;margin:14px 0 6px}
 .md-pdf p{margin:0 0 12px}
 .md-pdf ul,.md-pdf ol{margin:0 0 12px;padding-inline-start:26px;list-style-position:outside}
+.md-pdf ul{list-style-type:disc}
+.md-pdf ol{list-style-type:decimal}
+.md-pdf li:has(> input[type="checkbox"]){list-style-type:none}
+.md-pdf ul[dir="rtl"],.md-pdf ol[dir="rtl"]{direction:rtl}
+.md-pdf ul[dir="ltr"],.md-pdf ol[dir="ltr"]{direction:ltr}
 .md-pdf li{margin:4px 0}
 .md-pdf blockquote{margin:0 0 12px;border-inline-start:3px solid ${colors.border};padding-inline-start:14px;color:${colors.muted}}
 .md-pdf table{width:100%;border-collapse:collapse;margin:0 0 14px;font-size:14px}
@@ -426,7 +431,8 @@ function pdfCss(): string {
 .md-pdf hr{border:0;border-top:1px solid ${colors.border};margin:18px 0}
 .md-pdf a{color:${colors.ink};text-decoration:underline}
 .md-pdf .md-code-head,.md-pdf .md-code-lang,.md-pdf .md-copy{display:none}
-.md-pdf .katex{font-size:1.05em}
+.md-pdf .katex{font-size:1.05em;direction:ltr;unicode-bidi:isolate}
+.md-pdf .katex-display{direction:ltr;unicode-bidi:isolate;text-align:center}
 `;
 }
 

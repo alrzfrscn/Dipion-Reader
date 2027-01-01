@@ -717,8 +717,21 @@ textarea {
 
 .md-doc ul,
 .md-doc ol { padding-inline-start: 1.6em; list-style-position: outside; }
+.md-doc ul { list-style-type: disc; }
+.md-doc ul ul { list-style-type: circle; }
+.md-doc ul ul ul { list-style-type: square; }
+.md-doc ol { list-style-type: decimal; }
+.md-doc li:has(> input[type="checkbox"]) { list-style-type: none; }
 .md-doc[dir="rtl"] ul,
-.md-doc[dir="rtl"] ol { padding-inline-start: 2em; }
+.md-doc[dir="rtl"] ol,
+.md-doc ul[dir="rtl"],
+.md-doc ol[dir="rtl"] { padding-inline-start: 2em; }
+.md-doc ul[dir="rtl"],
+.md-doc ol[dir="rtl"] { direction: rtl; }
+.md-doc ul[dir="ltr"],
+.md-doc ol[dir="ltr"] { direction: ltr; }
+.md-doc .katex { direction: ltr; unicode-bidi: isolate; }
+.md-doc .katex-display { direction: ltr; unicode-bidi: isolate; text-align: center; overflow-x: auto; }
 .md-doc li { margin: 0.25em 0; }
 .md-doc li > input[type="checkbox"] { margin-inline-end: 0.45em; accent-color: var(--accent); }
 

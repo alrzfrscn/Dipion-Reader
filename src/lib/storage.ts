@@ -155,7 +155,12 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
   let ok = false;
   try {
     ok = await new Promise<boolean>((resolve) => {
-      const transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
+      let transaction: IDBTransaction;
+      try {
+        transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite", { durability: "strict" });
+      } catch {
+        transaction = db.transaction([STORE_NAME, BLOB_STORE], "readwrite");
+      }
       const tabStore = transaction.objectStore(STORE_NAME);
       tabStore.put(meta, KEY);
       for (const tab of changed) tabStore.put(tab, tab.id);

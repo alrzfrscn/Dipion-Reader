@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDocStore } from "./useDocStore";
-import { useUIStore } from "./useUIStore";
+import { requestPdfPassword, useUIStore } from "./useUIStore";
 
 const openings = () => useUIStore.getState().openings;
 
@@ -41,5 +41,29 @@ describe("document opening lifecycle", () => {
     await useDocStore.getState().openPdfUrl("https://example.test/doc.pdf", "doc.pdf");
     expect(useDocStore.getState().lastError).toContain("offline");
     expect(openings()).toEqual([]);
+  });
+});
+
+describe("requestPdfPassword", () => {
+  beforeEach(() => {
+    useUIStore.setState({ passwordPrompt: null });
+  });
+
+  it("resolves submitted password and clears the prompt", async () => {
+    const promise = requestPdfPassword("secret.pdf", false);
+    const prompt = useUIStore.getState().passwordPrompt;
+    expect(prompt).toMatchObject({ fileName: "secret.pdf", incorrect: false });
+    prompt!.submit("hunter2");
+    await expect(promise).resolves.toBe("hunter2");
+    expect(useUIStore.getState().passwordPrompt).toBeNull();
+  });
+
+  it("supports wrong-password retry state and clean cancel", async () => {
+    const retry = requestPdfPassword("secret.pdf", true);
+    const prompt = useUIStore.getState().passwordPrompt;
+    expect(prompt?.incorrect).toBe(true);
+    prompt!.cancel();
+    await expect(retry).resolves.toBeNull();
+    expect(useUIStore.getState().passwordPrompt).toBeNull();
   });
 });

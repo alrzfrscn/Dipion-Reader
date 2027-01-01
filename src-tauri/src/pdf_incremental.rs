@@ -15,7 +15,8 @@ const TAIL_SCAN: u64 = 2 * 1024 * 1024;
 const MAX_TAIL_BODY: u64 = 64 * 1024 * 1024;
 const MAX_OVERLAY_PAGE: usize = 64 * 1024 * 1024;
 const MAX_STATE_SCAN: usize = 16 * 1024 * 1024;
-const SIDECAR_KEY: &[u8] = b"PDFMasterAnnotations";
+const SIDECAR_KEY: &[u8] = b"DipionAnnotations";
+const LEGACY_SIDECAR_KEY: &[u8] = b"PDFMasterAnnotations";
 const BASE_KEY: &[u8] = b"/PDFMasterBase";
 const SIDECAR_PREFIX: &str = "pm1:";
 
@@ -439,6 +440,7 @@ fn write_sidecar_and_outlines(
         .new_document
         .catalog_mut()
         .map_err(|error| format!("Could not update the catalog: {error}"))?;
+    catalog.remove(LEGACY_SIDECAR_KEY);
     catalog.set(SIDECAR_KEY.to_vec(), Object::string_literal(manifest.sidecar.as_bytes().to_vec()));
     Ok(())
 }
@@ -723,11 +725,18 @@ fn trailer_number(bytes: &[u8], key: &[u8]) -> Option<u64> {
 
 /// The sidecar string can be a PDF literal `(...)` or hex `<...>` string.
 /// Steps backward past bogus trailing markers, matching the JS reader.
+/// Prefers the current `DipionAnnotations` key and falls back to the legacy
+/// `PDFMasterAnnotations` key for files saved by v1.0.0.
 fn extract_sidecar(bytes: &[u8]) -> Option<String> {
+    extract_sidecar_for_key(bytes, SIDECAR_KEY)
+        .or_else(|| extract_sidecar_for_key(bytes, LEGACY_SIDECAR_KEY))
+}
+
+fn extract_sidecar_for_key(bytes: &[u8], key: &[u8]) -> Option<String> {
     let mut limit = bytes.len();
-    while limit >= SIDECAR_KEY.len() {
-        let at = bytes[..limit].windows(SIDECAR_KEY.len()).rposition(|window| window == SIDECAR_KEY)?;
-        let value = skip_space(bytes, at + SIDECAR_KEY.len());
+    while limit >= key.len() {
+        let at = bytes[..limit].windows(key.len()).rposition(|window| window == key)?;
+        let value = skip_space(bytes, at + key.len());
         let parsed = match bytes.get(value) {
             Some(b'(') => parse_literal(bytes, value + 1),
             Some(b'<') => parse_hex(bytes, value + 1),
@@ -990,7 +999,8 @@ mod tests {
             assert_eq!(tail.sidecar, manifest.sidecar);
             let opened = Document::load_mem(&bytes).unwrap();
             assert_eq!(opened.get_pages().len(), 2);
-            assert!(opened.catalog().unwrap().has(b"PDFMasterAnnotations"));
+            assert!(opened.catalog().unwrap().has(b"DipionAnnotations"));
+            assert!(!opened.catalog().unwrap().has(b"PDFMasterAnnotations"));
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
@@ -1059,12 +1069,16 @@ mod tests {
 
     #[test]
     fn extracts_literal_and_hex_sidecars() {
+        let current = b"<< /DipionAnnotations (pm1:new) >>";
+        assert_eq!(extract_sidecar(current).as_deref(), Some("pm1:new"));
         let literal = b"<< /PDFMasterAnnotations (pm1:abc) >>";
         assert_eq!(extract_sidecar(literal).as_deref(), Some("pm1:abc"));
         let escaped = b"<< /PDFMasterAnnotations (pm1:a\\(b\\)c) >>";
         assert_eq!(extract_sidecar(escaped).as_deref(), Some("pm1:a(b)c"));
         let hex = b"<< /PDFMasterAnnotations <706d313a616263> >>";
         assert_eq!(extract_sidecar(hex).as_deref(), Some("pm1:abc"));
+        let both = b"<< /PDFMasterAnnotations (pm1:old) /DipionAnnotations (pm1:new) >>";
+        assert_eq!(extract_sidecar(both).as_deref(), Some("pm1:new"));
         assert_eq!(parse_literal(b"a\\142c)", 0).as_deref(), Some("abc"));
         assert_eq!(parse_hex(b"41 42>", 0).as_deref(), Some("AB"));
         assert_eq!(sidecar_base_len("pm1:abc"), None);

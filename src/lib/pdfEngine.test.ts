@@ -14,6 +14,9 @@ import {
   type PDFObject,
 } from "pdf-lib";
 import {
+  LEGACY_SIDECAR_KEY,
+  SIDECAR_KEY,
+  classifyPdfPasswordError,
   combinePdfs,
   decodeSidecar,
   displayRectToUser,
@@ -39,6 +42,7 @@ import type {
   StampAnnotation,
   TextAnnotation,
 } from "./annotationTypes";
+import { buildMeasureAnnotations } from "./measure";
 import type { DocumentPage, DocumentTab } from "./types";
 
 const PNG =
@@ -179,7 +183,8 @@ describe("PDF engine", () => {
     expect(size.height).toBeCloseTo(297 * (72 / 25.4));
     // An opaque paper sheet would hide the source page the overlay is drawn over.
     expect(await decodedContents(pdf, 0)).not.toContain("1 1 0.973 rg");
-    expect(pdf.catalog.has(PDFName.of("PDFMasterAnnotations"))).toBe(false);
+    expect(pdf.catalog.has(PDFName.of(SIDECAR_KEY))).toBe(false);
+    expect(pdf.catalog.has(PDFName.of(LEGACY_SIDECAR_KEY))).toBe(false);
     expect(pdf.catalog.has(PDFName.of("Outlines"))).toBe(false);
   });
 
@@ -2115,5 +2120,147 @@ describe("raw sidecar extraction on open", () => {
     });
     const bogus = new Uint8Array([...bytes, ...new TextEncoder().encode("/PDFMasterAnnotations garbage")]);
     expect(extractRawSidecar(bogus)?.pages[0].annotations.map((a) => a.id)).toEqual(["pen-raw-1"]);
+  });
+
+  it("writes DipionAnnotations, migrates legacy PDFMasterAnnotations, and preserves page geometry/text", async () => {
+    const base = await PDFDocument.create();
+    const page = base.addPage([595.28, 841.89]);
+    page.drawText("Preserved original text", { x: 40, y: 760, size: 12 });
+    const baseBytes = await base.save({ useObjectStreams: false });
+
+    const measure = buildMeasureAnnotations("distance", [[20, 40], [120, 40]], {
+      scale: 1,
+      unit: "mm",
+      color: "#0a84ff",
+      newId: (prefix) => `${prefix}-m`,
+    });
+    const stamp: StampAnnotation = {
+      id: "stamp-hygiene",
+      type: "stamp",
+      stampId: "approved",
+      imageUrl: PNG,
+      xMm: 30,
+      yMm: 80,
+      widthMm: 40,
+      heightMm: 16,
+      rotation: 0,
+      flipH: false,
+      flipV: false,
+      opacity: 1,
+    };
+
+    const saved = await exportPdf({
+      title: "Hygiene",
+      mode: "editable",
+      sourceBytes: baseBytes,
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations: [stamp, ...measure],
+        },
+      ],
+    });
+    const savedDoc = await PDFDocument.load(saved);
+    expect(savedDoc.getPageCount()).toBe(1);
+    const savedSize = savedDoc.getPage(0).getSize();
+    expect(savedSize.width).toBeCloseTo(595.28, 1);
+    expect(savedSize.height).toBeCloseTo(841.89, 1);
+    expect(savedDoc.catalog.has(PDFName.of(SIDECAR_KEY))).toBe(true);
+    expect(savedDoc.catalog.has(PDFName.of(LEGACY_SIDECAR_KEY))).toBe(false);
+
+    const toHex = (text: string) =>
+      Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, "0"))
+        .join("")
+        .toUpperCase();
+    const content = await decodedContents(savedDoc, 0);
+    expect(content.toUpperCase()).toContain(toHex("Preserved original text"));
+    expect(content).toContain("Do"); // Baked stamp image XObject
+    expect(content.toUpperCase()).toContain(toHex("100 mm")); // Baked measure readout label
+    expect(content.match(/\/PDFMasterInk BMC/g)).toHaveLength(1);
+
+    // Round-trip reopen and re-save: no duplicate /PDFMasterInk blocks or annotations.
+    const reopened = await loadAndStripSidecarCore(saved);
+    expect(reopened.sidecar?.pages[0].annotations.some((a) => a.id === "stamp-hygiene")).toBe(true);
+    expect(reopened.sidecar?.pages[0].annotations.some((a) => a.type === "shape" && a.shapeType === "dimension")).toBe(true);
+    const resaved = await exportPdf({
+      title: "Hygiene",
+      mode: "editable",
+      sourceBytes: reopened.bytes,
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations: reopened.sidecar!.pages[0].annotations,
+        },
+      ],
+    });
+    const resavedDoc = await PDFDocument.load(resaved);
+    expect((await decodedContents(resavedDoc, 0)).match(/\/PDFMasterInk BMC/g)).toHaveLength(1);
+    expect((await loadSidecar(resaved))?.pages[0].annotations.length).toBe(reopened.sidecar!.pages[0].annotations.length);
+
+    // Re-saving a v1.0.0 PDF holding only PDFMasterAnnotations migrates it to DipionAnnotations.
+    const legacyDoc = await PDFDocument.load(reopened.bytes);
+    legacyDoc.catalog.set(
+      PDFName.of(LEGACY_SIDECAR_KEY),
+      PDFString.of(
+        encodeSidecar({
+          version: 1,
+          title: "Legacy v1",
+          savedAt: new Date().toISOString(),
+          pages: [
+            {
+              templateId: "paper-000",
+              landscape: false,
+              rotation: 0,
+              widthMm: 210,
+              heightMm: 297,
+              pdfPageIndex: 1,
+              annotations: [stamp],
+            },
+          ],
+        }),
+      ),
+    );
+    const legacyBytes = await legacyDoc.save({ useObjectStreams: false });
+    expect(hasSidecarMarker(legacyBytes)).toBe(true);
+    const migratedOpen = await loadAndStripSidecarCore(legacyBytes);
+    expect(migratedOpen.sidecar?.pages[0].annotations[0]?.id).toBe("stamp-hygiene");
+    const migratedSaved = await exportPdf({
+      title: "Legacy v1",
+      mode: "editable",
+      sourceBytes: migratedOpen.bytes,
+      pages: [
+        {
+          templateId: "paper-000",
+          landscape: false,
+          rotation: 0,
+          widthMm: 210,
+          heightMm: 297,
+          pdfPageIndex: 1,
+          annotations: migratedOpen.sidecar!.pages[0].annotations,
+        },
+      ],
+    });
+    const migratedDoc = await PDFDocument.load(migratedSaved);
+    expect(migratedDoc.catalog.has(PDFName.of(SIDECAR_KEY))).toBe(true);
+    expect(migratedDoc.catalog.has(PDFName.of(LEGACY_SIDECAR_KEY))).toBe(false);
+  });
+
+  it("classifies PDF.js password errors distinctly from other failures", () => {
+    expect(classifyPdfPasswordError({ name: "PasswordException", code: 1, message: "No password given" })).toBe("needed");
+    expect(classifyPdfPasswordError({ name: "PasswordException", code: 2, message: "Incorrect Password" })).toBe("incorrect");
+    expect(classifyPdfPasswordError(new Error("No password given"))).toBe("needed");
+    expect(classifyPdfPasswordError(new Error("Incorrect password"))).toBe("incorrect");
+    expect(classifyPdfPasswordError(new Error("Invalid PDF structure"))).toBeNull();
+    expect(classifyPdfPasswordError(null)).toBeNull();
   });
 });
