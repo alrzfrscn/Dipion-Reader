@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Combine, FilePlus, Trash2, X } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
 import { combineSummary, combineOrder, moveItem, type CombinePdfFile, type CombineTabItem } from "../lib/combine";
 import { combinePdfs, exportInputFromTab, exportPdf } from "../lib/pdfEngine";
+import { makeId } from "../lib/id";
 import { useDocStore } from "../stores/useDocStore";
 import { useUIStore } from "../stores/useUIStore";
 import { isMarkdownTab } from "../lib/types";
@@ -10,10 +11,6 @@ import { isMarkdownTab } from "../lib/types";
 interface Props {
   open: boolean;
   onClose: () => void;
-}
-
-function fileId(): string {
-  return `pdf-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Date.now().toString(36)}`;
 }
 
 const iconButton = "icon-btn h-5 w-5 shrink-0";
@@ -72,7 +69,7 @@ function CombineBody({ onClose }: { onClose: () => void }) {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const document = await PDFDocument.load(bytes, { ignoreEncryption: true });
-        setFiles((list) => [...list, { id: fileId(), name: file.name, bytes, pageCount: document.getPageCount() }]);
+        setFiles((list) => [...list, { id: makeId("pdf"), name: file.name, bytes, pageCount: document.getPageCount() }]);
       } catch {
         failed.push(file.name);
       }

@@ -2060,7 +2060,7 @@ describe("raw sidecar extraction on open", () => {
     expect(loaded?.bytes.byteLength).toBe(withJunk.byteLength);
   });
 
-  it("slices an incremental file to its valid base without parsing the tail", async () => {
+  it("slices an incremental file to its valid base when the final trailer agrees", async () => {
     const doc = await PDFDocument.create();
     doc.addPage([595.28, 841.89]);
     const page = {
@@ -2073,27 +2073,59 @@ describe("raw sidecar extraction on open", () => {
       pdfPageIndex: 1,
       annotations: [],
     };
-    let saved = await doc.save();
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      doc.catalog.set(
-        PDFName.of("PDFMasterAnnotations"),
-        PDFString.of(
-          encodeSidecar({ version: 2, title: "Incremental", savedAt: new Date().toISOString(), baseByteLength: saved.byteLength, pages: [page] }),
-        ),
-      );
-      const next = await doc.save({ useObjectStreams: false });
-      if (next.byteLength === saved.byteLength) {
-        saved = next;
-        break;
-      }
-      saved = next;
-    }
-    expect(saved.byteLength).toBeGreaterThan(100);
-    const withJunk = new Uint8Array([...saved, ...new TextEncoder().encode("incremental-tail")]);
-    const loaded = await loadAndStripSidecarCore(withJunk);
+    const base = await doc.save({ useObjectStreams: false });
+    const encoder = new TextEncoder();
+    const sidecar = encodeSidecar({
+      version: 2,
+      title: "Incremental",
+      savedAt: new Date().toISOString(),
+      baseByteLength: base.byteLength,
+      pages: [page],
+    });
+    const xrefOffset = base.byteLength + `\n/DipionAnnotations (${sidecar})\n`.length;
+    const tail = encoder.encode(
+      `\n/DipionAnnotations (${sidecar})\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 1 /PDFMasterBase ${base.byteLength} >>\nstartxref\n${xrefOffset}\n%%EOF\n`,
+    );
+    const incremental = new Uint8Array(base.byteLength + tail.byteLength);
+    incremental.set(base, 0);
+    incremental.set(tail, base.byteLength);
+
+    const loaded = await loadAndStripSidecarCore(incremental);
     expect(loaded?.sidecar?.pages[0].sourceKind).toBe("pdf");
-    expect(loaded?.bytes.byteLength).toBe(saved.byteLength);
+    expect(loaded?.bytes.byteLength).toBe(base.byteLength);
     expect(new TextDecoder().decode(loaded?.bytes.slice(-5))).toBe("%%EOF");
+  });
+
+  it("keeps edits appended by another PDF viewer instead of slicing to an older base", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([595.28, 841.89]);
+    const base = await doc.save({ useObjectStreams: false });
+    doc.catalog.set(
+      PDFName.of(SIDECAR_KEY),
+      PDFString.of(
+        encodeSidecar({
+          version: 2,
+          title: "Incremental",
+          savedAt: new Date().toISOString(),
+          baseByteLength: base.byteLength,
+          pages: [
+            {
+              templateId: "paper-000",
+              landscape: false,
+              rotation: 0,
+              widthMm: 210,
+              heightMm: 297,
+              sourceKind: "pdf",
+              pdfPageIndex: 1,
+              annotations: [],
+            },
+          ],
+        }),
+      ),
+    );
+    const foreignResave = await doc.save({ useObjectStreams: false });
+    const loaded = await loadAndStripSidecarCore(foreignResave);
+    expect(loaded?.bytes.byteLength).toBe(foreignResave.byteLength);
   });
 
   it("returns null from the raw extractor when no sidecar is present", async () => {

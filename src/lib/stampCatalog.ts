@@ -28,8 +28,8 @@ let loading: Promise<void> | null = null;
 
 export function loadStampCatalog(): Promise<void> {
   if (useStampCatalog.getState().loaded) return Promise.resolve();
-  loading ??= Promise.all([import("../data/stamps.json"), import("../data/user_stamps.json")]).then(
-    ([factory, user]) => {
+  loading ??= Promise.all([import("../data/stamps.json"), import("../data/user_stamps.json")])
+    .then(([factory, user]) => {
       const stamps = (factory.default.stamps as unknown as Stamp[]).filter(
         (stamp): stamp is Stamp => stamp.imageUrl !== null,
       );
@@ -39,8 +39,11 @@ export function loadStampCatalog(): Promise<void> {
         userStamps: (user.default.stamps as unknown as UserStamp[]) ?? [],
         groups: (factory.default.groups as unknown as StampGroup[] | undefined) ?? [],
       });
-    },
-  );
+    })
+    .catch((error) => {
+      loading = null;
+      throw error;
+    });
   return loading;
 }
 

@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import type { PenStyle } from "../lib/annotationTypes";
 import { readStorage, writeStorage } from "../lib/safeStorage";
+import { moveItem } from "../lib/combine";
 import { TOOL_BY_ID } from "../lib/tools";
+import { makeId } from "../lib/id";
 import type { ToolId, ToolProps } from "../lib/types";
 
 export interface FavoriteTool {
@@ -79,7 +81,7 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
   add: (favorite) => {
     const created: FavoriteTool = {
       ...favorite,
-      id: `fav-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Date.now().toString(36)}`,
+      id: makeId("fav"),
     };
     const favorites = [...get().favorites, created];
     persist(favorites);
@@ -91,11 +93,9 @@ export const useFavoritesStore = create<FavoritesState>((set, get) => ({
     set({ favorites, activeFavoriteId: get().activeFavoriteId === id ? null : get().activeFavoriteId });
   },
   reorder: (fromIndex, toIndex) => {
-    const favorites = [...get().favorites];
-    if (fromIndex < 0 || fromIndex >= favorites.length || toIndex < 0 || toIndex >= favorites.length) return;
-    if (fromIndex === toIndex) return;
-    const [moved] = favorites.splice(fromIndex, 1);
-    favorites.splice(toIndex, 0, moved);
+    const current = get().favorites;
+    const favorites = moveItem(current, fromIndex, toIndex);
+    if (favorites === current) return;
     persist(favorites);
     set({ favorites });
   },

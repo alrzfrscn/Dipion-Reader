@@ -84,6 +84,20 @@ describe("renderMarkdown", () => {
     expect(html).not.toContain("onerror");
     expect(html).not.toContain("javascript:");
   });
+
+  it("never injects KaTeX HTML inside attributes or replaces literal markers in code", () => {
+    const attrHtml = renderMarkdown('<div title="$x$">hi</div>');
+    const doc = new DOMParser().parseFromString(attrHtml, "text/html");
+    const div = doc.querySelector("div");
+    expect(div?.getAttribute("title")).toBe("$x$");
+    expect(div?.querySelector(".katex")).toBeNull();
+
+    const codeHtml = renderMarkdown("```\n\uE0000\uE001\n```\n\n$y$");
+    const codeDoc = new DOMParser().parseFromString(codeHtml, "text/html");
+    expect(codeDoc.querySelector("pre code")?.textContent).toContain("\uE0000\uE001");
+    expect(codeDoc.querySelector("pre .katex")).toBeNull();
+    expect(codeDoc.querySelector("p .katex")).not.toBeNull();
+  });
 });
 
 describe("extractMarkdownHeadings", () => {

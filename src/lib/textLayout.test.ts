@@ -146,4 +146,11 @@ describe("text layout", () => {
     expect(overflow).toBeGreaterThan(8);
     expect(overflow).toBeGreaterThanOrEqual(3 * 12 * 1.25 * PT_TO_MM);
   });
+
+  it("breaks a very long single word cleanly across lines", () => {
+    const longWord = "x".repeat(2000);
+    const layout = computeTextLayout({ ...base, text: longWord, widthMm: 24 });
+    expect(layout.lines.length).toBeGreaterThan(20);
+    expect(layout.lines.map((line) => line.text).join("")).toBe(longWord);
+  });
 });

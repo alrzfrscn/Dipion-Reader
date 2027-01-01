@@ -54,6 +54,14 @@ export const SIDECAR_KEY = "DipionAnnotations";
 export const LEGACY_SIDECAR_KEY = "PDFMasterAnnotations";
 const SIDECAR_KEYS = [SIDECAR_KEY, LEGACY_SIDECAR_KEY] as const;
 const SIDECAR_PREFIX = "pm1:";
+const textEncoder = new TextEncoder();
+const SIDECAR_KEY_BYTES = SIDECAR_KEYS.map((key) => textEncoder.encode(key));
+const SLASH_SIDECAR_KEY_BYTES = SIDECAR_KEYS.map((key) => textEncoder.encode(`/${key}`));
+const STARTXREF_BYTES = textEncoder.encode("startxref");
+const BASE_KEY_BYTES = textEncoder.encode("/PDFMasterBase");
+const INK_TAG = "PDFMasterInk";
+const INK_MARKER = `/${INK_TAG}`;
+const INK_MARKER_BYTES = textEncoder.encode(INK_MARKER);
 
 export interface PdfOutlineEntry {
   title: string;
@@ -892,8 +900,7 @@ export function decodeSidecar(value: string): SerializedDocument | null {
 }
 
 /** Cheap ASCII scan: most PDFs have no sidecar, so avoid parsing those entirely. */
-function containsAscii(bytes: Uint8Array, text: string): boolean {
-  const needle = new TextEncoder().encode(text);
+function containsAsciiBytes(bytes: Uint8Array, needle: Uint8Array): boolean {
   const limit = bytes.length - needle.length;
   let index = bytes.indexOf(needle[0]);
   while (index >= 0 && index <= limit) {
@@ -903,6 +910,10 @@ function containsAscii(bytes: Uint8Array, text: string): boolean {
     index = bytes.indexOf(needle[0], index + 1);
   }
   return false;
+}
+
+function containsAscii(bytes: Uint8Array, text: string): boolean {
+  return containsAsciiBytes(bytes, textEncoder.encode(text));
 }
 
 /**
@@ -937,12 +948,11 @@ export async function loadSidecar(bytes: Uint8Array): Promise<SerializedDocument
 
 /** Cheap byte scan: does this file carry a Dipion Reader (or legacy v1.0.0) sidecar at all? */
 export function hasSidecarMarker(bytes: Uint8Array): boolean {
-  return SIDECAR_KEYS.some((key) => containsAscii(bytes, key));
+  return SIDECAR_KEY_BYTES.some((needle) => containsAsciiBytes(bytes, needle));
 }
 
-/** Last index of an ASCII needle starting before `maxStartExclusive`, or -1. */
-function lastIndexOfAscii(bytes: Uint8Array, text: string, maxStartExclusive = Infinity): number {
-  const needle = new TextEncoder().encode(text);
+/** Last index of an ASCII byte needle starting before `maxStartExclusive`, or -1. */
+function lastIndexOfAsciiBytes(bytes: Uint8Array, needle: Uint8Array, maxStartExclusive = Infinity): number {
   const limit = Math.min(bytes.length - needle.length, maxStartExclusive - 1);
   let index = limit >= 0 ? bytes.lastIndexOf(needle[0], limit) : -1;
   while (index >= 0 && index <= limit) {
@@ -1043,9 +1053,11 @@ function parseRawPdfString(bytes: Uint8Array, start: number): string | null {
  * would choke on its xref chain.
  */
 export function extractRawSidecar(bytes: Uint8Array): SerializedDocument | null {
-  for (const key of SIDECAR_KEYS) {
+  for (let keyIndex = 0; keyIndex < SIDECAR_KEYS.length; keyIndex += 1) {
+    const key = SIDECAR_KEYS[keyIndex];
+    const needle = SLASH_SIDECAR_KEY_BYTES[keyIndex];
     // Step backward: a later junk occurrence must not hide an earlier valid sidecar.
-    let at = lastIndexOfAscii(bytes, `/${key}`);
+    let at = lastIndexOfAsciiBytes(bytes, needle);
     while (at >= 0) {
       let index = at + 1 + key.length;
       while (index < bytes.length && isPdfWhitespace(bytes[index])) index += 1;
@@ -1054,10 +1066,56 @@ export function extractRawSidecar(bytes: Uint8Array): SerializedDocument | null 
         const decoded = value ? decodeSidecar(value) : null;
         if (decoded) return decoded;
       }
-      at = lastIndexOfAscii(bytes, `/${key}`, at);
+      at = lastIndexOfAsciiBytes(bytes, needle, at);
     }
   }
   return null;
+}
+
+const TAIL_SCAN_BYTES = 2 * 1024 * 1024;
+const TRAILER_WINDOW_BYTES = 1024 * 1024;
+
+function readAsciiNumber(bytes: Uint8Array, from: number): number | null {
+  let at = from;
+  while (at < bytes.length && isPdfWhitespace(bytes[at])) at += 1;
+  let end = at;
+  while (end < bytes.length && bytes[end] >= 48 && bytes[end] <= 57) end += 1;
+  if (end === at) return null;
+  const value = Number.parseInt(bytesToLatin1(bytes.subarray(at, end)), 10);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function trailerNumber(chunk: Uint8Array): number | null {
+  let at = lastIndexOfAsciiBytes(chunk, BASE_KEY_BYTES);
+  while (at >= 0) {
+    const value = readAsciiNumber(chunk, at + BASE_KEY_BYTES.length);
+    if (value !== null) return value;
+    at = lastIndexOfAsciiBytes(chunk, BASE_KEY_BYTES, at);
+  }
+  return null;
+}
+
+/**
+ * Matches Rust's `read_tail`: only slice an incremental base when the final
+ * trailer still agrees on `/PDFMasterBase`. If another PDF editor appended
+ * its own update afterward, slicing would throw those edits away.
+ */
+function trailerMatchesBaseLength(bytes: Uint8Array, baseLength: number): boolean {
+  if (bytes.length < 128 || baseLength < 100 || baseLength >= bytes.length) return false;
+  const tailStart = Math.max(0, bytes.length - TAIL_SCAN_BYTES);
+  const tail = bytes.subarray(tailStart);
+  const relStartxref = lastIndexOfAsciiBytes(tail, STARTXREF_BYTES);
+  if (relStartxref < 0) return false;
+  const xrefAt = readAsciiNumber(tail, relStartxref + STARTXREF_BYTES.length);
+  const startxrefAbs = tailStart + relStartxref;
+  if (xrefAt === null || xrefAt < 100 || xrefAt >= startxrefAbs || baseLength >= xrefAt) return false;
+  const headChunk = bytes.subarray(xrefAt, Math.min(startxrefAbs, xrefAt + TRAILER_WINDOW_BYTES));
+  let trailerBase = trailerNumber(headChunk);
+  if (trailerBase === null) {
+    const endStart = Math.max(xrefAt, startxrefAbs - TRAILER_WINDOW_BYTES);
+    trailerBase = trailerNumber(bytes.subarray(endStart, startxrefAbs));
+  }
+  return trailerBase === baseLength;
 }
 
 function rawBytesEndWithEof(bytes: Uint8Array): boolean {
@@ -1070,8 +1128,11 @@ function rawBytesEndWithEof(bytes: Uint8Array): boolean {
 /** Loads a saved PDF once, returning its sidecar and the bytes with baked ink removed. */
 export async function loadAndStripSidecarCore(
   bytes: Uint8Array,
+  knownMarked?: boolean,
 ): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
-  if (!hasSidecarMarker(bytes)) return { sidecar: null, bytes };
+  if (knownMarked === false || (knownMarked === undefined && !hasSidecarMarker(bytes))) {
+    return { sidecar: null, bytes };
+  }
   // Raw-byte fast paths first: neither file class below needs pdf-lib at all,
   // so a parser failure on an incremental xref chain can never block reopening
   // them as editable.
@@ -1082,7 +1143,8 @@ export async function loadAndStripSidecarCore(
     typeof rawBaseLength === "number" &&
     rawBaseLength >= 100 &&
     rawBaseLength < bytes.length &&
-    rawBytesEndWithEof(bytes.subarray(0, rawBaseLength))
+    rawBytesEndWithEof(bytes.subarray(0, rawBaseLength)) &&
+    trailerMatchesBaseLength(bytes, rawBaseLength)
   ) {
     return { sidecar: raw, bytes: bytes.slice(0, rawBaseLength) };
   }
@@ -1092,14 +1154,18 @@ export async function loadAndStripSidecarCore(
   }
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
   const sidecar = readSidecar(pdf);
-  // An incremental file's first `baseByteLength` bytes are the untouched PDF;
-  // the tail carries the baked ink. Never let a reopen draw both copies.
+  // An incremental file's first `baseByteLength` bytes are the untouched PDF
+  // only while the final trailer still agrees on `/PDFMasterBase`. If another
+  // viewer appended an update afterward, keep the full file intact.
   const baseLength = sidecar?.baseByteLength;
-  if (baseLength && baseLength > 0) {
-    if (baseLength < bytes.length && rawBytesEndWithEof(bytes.subarray(0, baseLength))) {
-      return { sidecar, bytes: bytes.slice(0, baseLength) };
-    }
-    throw new Error("Dipion Reader sidecar points at an invalid incremental base");
+  if (
+    baseLength &&
+    baseLength > 0 &&
+    baseLength < bytes.length &&
+    rawBytesEndWithEof(bytes.subarray(0, baseLength)) &&
+    trailerMatchesBaseLength(bytes, baseLength)
+  ) {
+    return { sidecar, bytes: bytes.slice(0, baseLength) };
   }
   if (!stripBakedInkInPlace(pdf, sidecar)) return { sidecar, bytes };
   return { sidecar, bytes: await pdf.save({ useObjectStreams: false }) };
@@ -1112,14 +1178,17 @@ export async function loadAndStripSidecarCore(
  */
 export async function loadAndStripSidecar(
   bytes: Uint8Array,
+  knownMarked?: boolean,
 ): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
-  if (!hasSidecarMarker(bytes)) return { sidecar: null, bytes };
-  if (typeof Worker === "undefined") return loadAndStripSidecarCore(bytes);
+  if (knownMarked === false || (knownMarked === undefined && !hasSidecarMarker(bytes))) {
+    return { sidecar: null, bytes };
+  }
+  if (typeof Worker === "undefined") return loadAndStripSidecarCore(bytes, true);
   try {
     const client = await import("./pdfWorkerClient");
     return await client.stripInWorker(bytes);
   } catch {
-    return loadAndStripSidecarCore(bytes);
+    return loadAndStripSidecarCore(bytes, true);
   }
 }
 
@@ -1868,8 +1937,6 @@ function drawPaperBackground(
   }
 }
 
-const INK_TAG = "PDFMasterInk";
-
 interface PageTrace {
   sourceKind: "pdf" | "paper";
   cleanStreamCount?: number;
@@ -1908,11 +1975,9 @@ function contentStreamBytes(pdf: PDFDocument, entry: PDFObject): Uint8Array | nu
   return null;
 }
 
-const INK_MARKER = `/${INK_TAG}`;
-
 function isInkStream(pdf: PDFDocument, entry: PDFObject): boolean {
   const body = contentStreamBytes(pdf, entry);
-  return body ? containsAscii(body, INK_MARKER) : false;
+  return body ? containsAsciiBytes(body, INK_MARKER_BYTES) : false;
 }
 
 /**

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { stampById, userStampById } from "./stampCatalog";
 import { readStorage, writeStorage } from "./safeStorage";
+import { makeId } from "./id";
 
 /** A snapshot or converted selection saved as a reusable raster stamp. */
 export interface CustomStamp {
@@ -103,8 +104,19 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-/** localStorage holds the fast copy; IndexedDB keeps the durable one. */
-async function mirror(library: StampLibrary): Promise<StampWriteResult> {
+let mirrorQueue: Promise<StampWriteResult> = Promise.resolve({ ok: true });
+
+/** localStorage holds the fast copy; IndexedDB keeps the durable one, written in order. */
+function mirror(library: StampLibrary): Promise<StampWriteResult> {
+  const task = mirrorQueue.then(
+    () => writeMirror(library),
+    () => writeMirror(library),
+  );
+  mirrorQueue = task;
+  return task;
+}
+
+async function writeMirror(library: StampLibrary): Promise<StampWriteResult> {
   const db = await openDb();
   if (!db) return { ok: false, error: "IndexedDB is unavailable" };
   try {
@@ -180,7 +192,7 @@ export const useCustomStampStore = create<CustomStampState>((set, get) => ({
   add: async (stamp) => {
     const created: CustomStamp = {
       ...stamp,
-      id: `custom-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Date.now().toString(36)}`,
+      id: makeId("custom"),
       createdAt: new Date().toISOString(),
     };
     const library = stampLibrary([created, ...get().stamps]);

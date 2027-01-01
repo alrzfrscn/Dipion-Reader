@@ -140,10 +140,12 @@ export async function saveWorkspace(tabs: DocumentTab[], activeId: string): Prom
   // tab must not resurrect a stale copy on the next launch.
   const keepBlobs = new Set<string>();
   for (const tab of tabs) {
-    if (tab.pdf?.bytes) keepBlobs.add(tab.id);
+    // Legacy native tabs keep their file on disk; attachPdfBytes skips native blobs.
+    const persistBlob = Boolean(tab.pdf?.bytes) && !(tab.pdf?.native && tab.filePath);
+    if (persistBlob) keepBlobs.add(tab.id);
     if (savedTabRefs.get(tab.id) === tab) continue;
     if (tab.pdf?.bytes) {
-      blobs.set(tab.id, tab.pdf.bytes);
+      if (persistBlob) blobs.set(tab.id, tab.pdf.bytes);
       changed.push({ ...tab, fileId: undefined, pdf: { ...tab.pdf, bytes: undefined } });
     } else {
       changed.push({ ...tab, fileId: undefined });
@@ -481,6 +483,7 @@ function sanitizeTabPdf(value: unknown, pageCount: number): Record<string, unkno
   pdf.bookmarks = sanitizeBookmarks(value.bookmarks);
   if (typeof value.native !== "boolean") delete pdf.native;
   if (typeof value.nativePath !== "string") delete pdf.nativePath;
+  if (typeof value.sourcePath !== "string") delete pdf.sourcePath;
   if (
     value.baseLength !== undefined &&
     !(typeof value.baseLength === "number" && Number.isInteger(value.baseLength) && value.baseLength > 0)

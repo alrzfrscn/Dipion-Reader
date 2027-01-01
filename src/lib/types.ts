@@ -335,4 +335,6 @@ export interface PdfSource {
   baseLength?: number;
   /** The path the native registry `fileId` points at; Save As changes `filePath` only. */
   nativePath?: string;
+  /** Read-only source path kept on duplicated native tabs so restore can reopen them. */
+  sourcePath?: string;
 }

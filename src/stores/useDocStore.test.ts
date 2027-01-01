@@ -224,6 +224,7 @@ describe("duplicating a tab", () => {
     expect(copy?.fileId).toBe("file-7");
     expect(copy?.pdf?.native).toBe(true);
     expect(copy?.pdf?.nativePath).toBeUndefined();
+    expect(copy?.pdf?.sourcePath).toBe("C:\\docs\\original.pdf");
     expect(copy?.pdf?.baseLength).toBeUndefined();
     expect(copy?.dirty).toBe(true);
     expect(original?.pdf?.nativePath).toBe("C:\\docs\\original.pdf");
@@ -375,6 +376,72 @@ describe("workspace restore", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("reopens a duplicated native tab read-only from sourcePath without setting filePath", async () => {
+    const invoke = vi.fn(async (command: string) => {
+      if (command === "restore_native_file") {
+        return {
+          id: "file-dup",
+          path: "C:\\docs\\original.pdf",
+          name: "original.pdf",
+          size: 4096,
+          hasSidecar: false,
+        };
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: { invoke } });
+    const stored: DocumentTab = {
+      ...tabWith([page("p1")]),
+      pdf: {
+        url: "http://pmpdf.localhost/dead-id?copy=1",
+        name: "original.pdf",
+        pageCount: 1,
+        bookmarks: [],
+        native: true,
+        sourcePath: "C:\\docs\\original.pdf",
+      },
+    };
+    useDocStore.setState({ tabs: [stored], activeId: stored.id, page: 1, history: {}, lastClosedTab: null });
+    try {
+      await useDocStore.getState().restore([stored], stored.id);
+      const restored = useDocStore.getState().tabs[0];
+      expect(restored.fileId).toBe("file-dup");
+      expect(restored.filePath).toBeUndefined();
+      expect(restored.pdf?.nativePath).toBeUndefined();
+      expect(restored.pdf?.baseLength).toBeUndefined();
+      expect(restored.pdf?.sourcePath).toBe("C:\\docs\\original.pdf");
+      expect(restored.pdf?.url).toContain("file-dup");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("clears a dead URL when a restored native tab has neither filePath nor sourcePath", async () => {
+    const stored: DocumentTab = {
+      ...tabWith([
+        {
+          ...page("p1"),
+          pdf: { url: "http://pmpdf.localhost/dead-id?copy=1", pageNumber: 1, widthMm: 210, heightMm: 297 },
+        },
+      ]),
+      pdf: {
+        url: "http://pmpdf.localhost/dead-id?copy=1",
+        name: "orphan.pdf",
+        pageCount: 1,
+        bookmarks: [],
+        native: true,
+      },
+    };
+    useDocStore.setState({ tabs: [stored], activeId: stored.id, page: 1, history: {}, lastClosedTab: null });
+
+    await useDocStore.getState().restore([stored], stored.id);
+
+    const restored = useDocStore.getState().tabs[0];
+    expect(restored.pdf?.url).toBe("");
+    expect(restored.pages[0].pdf?.url).toBe("");
+    expect(useDocStore.getState().lastError).toBe("Could not reopen: Bookmarks");
   });
 });
 

@@ -11,6 +11,7 @@ import {
   toggleMarkdownTask,
 } from "../lib/markdown";
 import { exportMarkdownAsPdf, saveMarkdownDocument } from "../lib/save";
+import { openExternalUrl } from "../lib/nativeFiles";
 import { isMarkdownTab, type DocumentTab, type MarkdownMode } from "../lib/types";
 import { useContextMenuStore, keepsNativeMenu } from "../stores/useContextMenuStore";
 import { useDocStore } from "../stores/useDocStore";
@@ -277,10 +278,15 @@ export function MarkdownViewport({ tab }: { tab: DocumentTab }) {
       if (/^https?:/i.test(href)) {
         // Never let the Tauri window navigate away from the app.
         event.preventDefault();
-        const opened = window.open(href, "_blank", "noopener,noreferrer");
-        if (!opened) {
+        const fallbackCopy = () => {
           void navigator.clipboard?.writeText(href);
           useUIStore.getState().setToast("Link copied to clipboard");
+        };
+        if (/^https:/i.test(href)) {
+          void openExternalUrl(href).catch(fallbackCopy);
+        } else {
+          const opened = window.open(href, "_blank", "noopener,noreferrer");
+          if (!opened) fallbackCopy();
         }
         return;
       }

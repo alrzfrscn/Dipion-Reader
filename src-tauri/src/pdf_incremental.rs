@@ -589,11 +589,28 @@ fn graphics_state_depth(content: &[u8]) -> usize {
             continue;
         }
         if byte == b'<' {
-            at += if content.get(at + 1) == Some(&b'<') { 2 } else { 1 };
-            while at < content.len() && content[at] != b'>' {
+            if content.get(at + 1) == Some(&b'<') {
+                // Track nested `<< ... >>` dictionaries so an inner `>` cannot exit early.
+                let mut nesting = 1usize;
+                at += 2;
+                while at < content.len() && nesting > 0 {
+                    if content[at] == b'<' && content.get(at + 1) == Some(&b'<') {
+                        nesting += 1;
+                        at += 2;
+                    } else if content[at] == b'>' && content.get(at + 1) == Some(&b'>') {
+                        nesting -= 1;
+                        at += 2;
+                    } else {
+                        at += 1;
+                    }
+                }
+            } else {
+                at += 1;
+                while at < content.len() && content[at] != b'>' {
+                    at += 1;
+                }
                 at += 1;
             }
-            at += 1;
             continue;
         }
         if byte == b'/' || is_delim(byte) {
@@ -1212,5 +1229,13 @@ mod tests {
         assert!(save_to_temp(&base_path, base.len() as u64, &manifest, &overlay_pdf(), &out).is_err());
         assert!(!out.exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn graphics_state_depth_ignores_nested_dictionary_tokens() {
+        let content = b"q << /A << /B 1 >> q >> Q";
+        assert_eq!(super::graphics_state_depth(content), 0);
+        let unbalanced = b"q << /A << /B (x) >> q q >>";
+        assert_eq!(super::graphics_state_depth(unbalanced), 1);
     }
 }

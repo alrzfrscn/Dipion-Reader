@@ -5,12 +5,11 @@ import { marked } from "marked";
 import { PDFDocument } from "pdf-lib";
 import { rasterizeHtml } from "./raster";
 import { isPredominantlyRtl } from "./bidi";
+import { base64ToBytes } from "./base64";
 
 export { isPredominantlyRtl };
 
-/** Inline/block math is parked behind private-use markers while marked parses. */
-const MATH_START = "\uE000";
-const MATH_END = "\uE001";
+/** Inline/block math is parked behind per-call private-use markers while marked parses. */
 
 interface MathFormula {
   tex: string;
@@ -166,7 +165,28 @@ function findInlineMathEnd(text: string, from: number): number {
  * underscores and asterisks inside a formula are never read as emphasis.
  * Fenced blocks, inline code and `\$` stay literal.
  */
-function extractMathFromMarkdown(markdown: string): { content: string; formulas: MathFormula[] } {
+interface MathTokens {
+  start: string;
+  end: string;
+}
+
+/** Per-call private-use markers that cannot collide with anything in the input. */
+function makeMathTokens(markdown: string): MathTokens {
+  let suffix = "";
+  while (markdown.includes(`\uE000${suffix}`) || markdown.includes(`${suffix}\uE001`)) {
+    suffix += "_";
+  }
+  return { start: `\uE000${suffix}`, end: `${suffix}\uE001` };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractMathFromMarkdown(
+  markdown: string,
+  tokens: MathTokens,
+): { content: string; formulas: MathFormula[] } {
   const formulas: MathFormula[] = [];
   let content = "";
   let fence: { char: string; length: number } | null = null;
@@ -176,7 +196,7 @@ function extractMathFromMarkdown(markdown: string): { content: string; formulas:
 
   const push = (tex: string, display: boolean) => {
     formulas.push({ tex: tex.trim(), display });
-    content += `${MATH_START}${formulas.length - 1}${MATH_END}`;
+    content += `${tokens.start}${formulas.length - 1}${tokens.end}`;
   };
 
   while (index < markdown.length) {
@@ -292,33 +312,86 @@ const PURIFY_CONFIG = {
   FORBID_TAGS: ["style", "script", "iframe", "object", "embed", "form"],
 };
 
+function renderFormulaMarkup(formula: MathFormula): string {
+  return katex.renderToString(formula.tex, {
+    displayMode: formula.display,
+    throwOnError: false,
+    strict: false,
+    trust: false,
+    maxExpand: 1000,
+    maxSize: 50,
+  });
+}
+
+function restoreRawMath(text: string, pattern: RegExp, formulas: MathFormula[]): string {
+  return text.replace(pattern, (_match, index: string) => {
+    const formula = formulas[Number(index)];
+    if (!formula) return "";
+    return formula.display ? `$$${formula.tex}$$` : `$${formula.tex}$`;
+  });
+}
+
 /**
  * Renders Markdown to safe, BiDi-aware HTML: math through KaTeX, Persian and
  * English paragraphs aligned by `dir="auto"`, code always LTR, GFM task
  * checkboxes addressable by index, and every heading id matching the outline.
  */
 export function renderMarkdown(content: string): string {
-  const { content: source, formulas } = extractMathFromMarkdown(content);
-  const tokens = marked.lexer(source, { gfm: true });
-  const parsed = marked.parser(tokens, { gfm: true });
-  let html = DOMPurify.sanitize(parsed, PURIFY_CONFIG);
+  const tokens = makeMathTokens(content);
+  const { content: source, formulas } = extractMathFromMarkdown(content, tokens);
+  const markedTokens = marked.lexer(source, { gfm: true });
+  const parsed = marked.parser(markedTokens, { gfm: true });
+  const html = DOMPurify.sanitize(parsed, PURIFY_CONFIG);
+  const tokenPattern = new RegExp(`${escapeRegExp(tokens.start)}(\\d+)${escapeRegExp(tokens.end)}`, "g");
 
-  html = html.replace(new RegExp(`${MATH_START}(\\d+)${MATH_END}`, "g"), (_match, index: string) => {
-    const formula = formulas[Number(index)];
-    if (!formula) return "";
-    return katex.renderToString(formula.tex, {
-      displayMode: formula.display,
-      throwOnError: false,
-      strict: false,
-      trust: false,
-      maxExpand: 1000,
-      maxSize: 50,
-    });
-  });
-
-  if (typeof DOMParser === "undefined") return html;
+  if (typeof DOMParser === "undefined") {
+    return formulas.length === 0
+      ? html
+      : html.replace(tokenPattern, (_match, index: string) => {
+          const formula = formulas[Number(index)];
+          return formula ? renderFormulaMarkup(formula) : "";
+        });
+  }
 
   const doc = new DOMParser().parseFromString(html, "text/html");
+  if (formulas.length > 0) {
+    // Attributes never receive KaTeX markup: restore the original math text there.
+    for (const element of doc.body.querySelectorAll("*")) {
+      for (const attr of [...element.attributes]) {
+        if (!attr.value.includes(tokens.start)) continue;
+        tokenPattern.lastIndex = 0;
+        element.setAttribute(attr.name, restoreRawMath(attr.value, tokenPattern, formulas));
+      }
+    }
+    // Replace markers only inside non-code text nodes so sanitization stays intact.
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!node.nodeValue?.includes(tokens.start)) continue;
+      if (node.parentElement?.closest("pre, code, textarea, script, style")) continue;
+      textNodes.push(node);
+    }
+    for (const node of textNodes) {
+      const value = node.nodeValue ?? "";
+      const fragment = doc.createDocumentFragment();
+      let cursor = 0;
+      tokenPattern.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = tokenPattern.exec(value)) !== null) {
+        if (match.index > cursor) fragment.appendChild(doc.createTextNode(value.slice(cursor, match.index)));
+        const formula = formulas[Number(match[1])];
+        if (formula) {
+          const template = doc.createElement("template");
+          template.innerHTML = renderFormulaMarkup(formula);
+          fragment.appendChild(template.content);
+        }
+        cursor = match.index + match[0].length;
+      }
+      if (cursor < value.length) fragment.appendChild(doc.createTextNode(value.slice(cursor)));
+      node.parentNode?.replaceChild(fragment, node);
+    }
+  }
   const headings = extractMarkdownHeadings(content);
   const usedExtra = new Map<string, number>();
   const taken = new Set(headings.map((heading) => heading.id));
@@ -591,7 +664,7 @@ export async function exportMarkdownToPdf(title: string, renderedHtml: string): 
       const raster = await rasterizeHtml(pageHtml, PAGE_WIDTH_PX, PAGE_HEIGHT_PX, 2);
       if (!raster) continue;
       const base64 = raster.dataUrl.split(",")[1] ?? "";
-      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const bytes = base64ToBytes(base64);
       const image = await pdf.embedPng(bytes);
       page.drawImage(image, { x: 0, y: 0, width: A4_WIDTH_PT, height: A4_HEIGHT_PT });
     }

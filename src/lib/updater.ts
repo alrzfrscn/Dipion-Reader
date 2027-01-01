@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { useDocStore } from "../stores/useDocStore";
+import { useUIStore } from "../stores/useUIStore";
+import { flushDiskAutoSave } from "./autoSave";
 import { isNativeShell } from "./nativeFiles";
+import { flushAutosave } from "./save";
 
 export type UpdateStatus =
   | "idle"
@@ -115,6 +119,19 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       });
 
       set({ status: "ready", progress: 100 });
+      // Commit any pending disk or workspace edits before the process restarts.
+      await flushDiskAutoSave();
+      await flushAutosave();
+      if (
+        useDocStore.getState().tabs.some((tab) => tab.dirty) &&
+        typeof window !== "undefined" &&
+        typeof window.confirm === "function" &&
+        !window.confirm("Some tabs still have unsaved edits. Restart now to finish updating?")
+      ) {
+        set({ status: "idle", progress: null, dismissed: true });
+        useUIStore.getState().setToast("Update installed — restart when you're ready");
+        return;
+      }
       await relaunch();
     } catch (err) {
       const message = err instanceof Error ? err.message : "Update download failed.";

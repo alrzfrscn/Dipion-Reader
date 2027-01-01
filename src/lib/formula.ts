@@ -24,10 +24,15 @@ function cacheKey(latex: string, displayMode: boolean, mode: FormulaOutputMode):
 function loadKatex(): Promise<KatexModule> {
   if (katexModule) return Promise.resolve(katexModule);
   if (!loading) {
-    loading = import("katex").then((module) => {
-      katexModule = module.default;
-      return module.default;
-    });
+    loading = import("katex")
+      .then((module) => {
+        katexModule = module.default;
+        return module.default;
+      })
+      .catch((error) => {
+        loading = null;
+        throw error;
+      });
   }
   return loading;
 }
@@ -100,11 +105,6 @@ export function getFormulaHtml(
 export async function latexToHtml(latex: string, displayMode = true): Promise<string> {
   const module = await loadKatex();
   return cached(module, latex, displayMode, "html");
-}
-
-export async function latexToMathml(latex: string, displayMode = true): Promise<string> {
-  const module = await loadKatex();
-  return cached(module, latex, displayMode, "mathml");
 }
 
 /** First line of the KaTeX parse error for `throwOnError` validation, or null. */

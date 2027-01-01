@@ -197,4 +197,18 @@ describe("PDF page pre-filter", () => {
     expect(matches[0].source).toBe("pdf");
     expect(pdfText.textCalls).toBe(1);
   });
+
+  it("still finds text-box annotations when the PDF text layer does not match", async () => {
+    pdfText.plain = "hello background";
+    pdfText.items = [{ str: "hello background", transform: [1, 0, 0, 1, 20, 700], width: 80, height: 12 }];
+    pdfText.textCalls = 0;
+
+    const tab = pdfTab();
+    tab.pages[0].annotations = [textAnnotation("important note", "note-1")];
+    const matches = await searchTab(tab, "important");
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0].source).toBe("text");
+    expect(pdfText.textCalls).toBe(0);
+  });
 });

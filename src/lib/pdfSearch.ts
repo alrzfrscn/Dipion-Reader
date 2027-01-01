@@ -176,7 +176,7 @@ async function pageMatches(page: DocumentPage, pageIndex: number, needle: string
   // The normalized page text is cached for the session: a rescan only reads the
   // detailed items of pages that can actually contain the query.
   const plain = await getPdfPagePlainText(page.pdf.url, page.pdf.pageNumber);
-  if (!searchTextContains(plain, needle)) return [];
+  if (!searchTextContains(plain, needle)) return pdfPageMatches(page, pageIndex, needle, 0, [], wholeWord);
   const content = await getPdfPageText(page.pdf.url, page.pdf.pageNumber);
   return pdfPageMatches(page, pageIndex, needle, content.viewportHeight, content.items as PdfTextItem[], wholeWord);
 }

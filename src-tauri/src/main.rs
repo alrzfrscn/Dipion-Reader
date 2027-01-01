@@ -29,9 +29,11 @@ struct NativeFileMeta {
 struct FileEntry {
     /// The real path the user opened. It is what Ctrl+S overwrites.
     path: PathBuf,
+    path_key: String,
     /// The file actually served for `id`. It becomes a snapshot after a save so
     /// the PDF.js document keeps reading the bytes its xref table was built from.
     backing: PathBuf,
+    backing_key: String,
     /// For an incremental save the viewer only sees `0..byte_limit`; the tail
     /// carries the baked ink and is never streamed to PDF.js.
     byte_limit: Option<u64>,
@@ -39,12 +41,14 @@ struct FileEntry {
 
 struct FileRegistry {
     next_id: u64,
-    /// Files the user explicitly chose through a dialog or the command line.
-    paths: HashSet<PathBuf>,
+    /// Pre-canonicalized keys of files the user explicitly chose through a
+    /// dialog or the command line, so checks never do disk syscalls under lock.
+    path_keys: HashSet<String>,
     entries: HashMap<String, FileEntry>,
     /// Paths the user has opened before, so a restored workspace tab can be
     /// re-registered after a restart without accepting arbitrary paths.
     known: Vec<PathBuf>,
+    known_keys: HashSet<String>,
     known_file: Option<PathBuf>,
     snapshots: HashSet<PathBuf>,
 }
@@ -53,9 +57,10 @@ impl FileRegistry {
     fn new() -> Self {
         Self {
             next_id: 0,
-            paths: HashSet::new(),
+            path_keys: HashSet::new(),
             entries: HashMap::new(),
             known: Vec::new(),
+            known_keys: HashSet::new(),
             known_file: None,
             snapshots: HashSet::new(),
         }
@@ -108,19 +113,26 @@ fn path_key(path: &Path) -> String {
     }
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
-    path_key(left) == path_key(right)
+/// Fast key comparison for already-canonicalized paths stored in `known`.
+fn path_key_nofs(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text.to_string()
+    }
 }
 
-fn remember_known(registry: &mut FileRegistry, path: &Path) {
-    // Normalized-aware dedupe: the same file in a different spelling changes
-    // nothing, so skip the disk rewrite entirely.
-    if registry.known.iter().any(|known| same_path(known, path)) {
+fn remember_known(registry: &mut FileRegistry, path: PathBuf, key: String) {
+    // O(1) normalized-key dedupe: no canonicalize() syscalls under the mutex.
+    if !registry.known_keys.insert(key) {
         return;
     }
-    registry.known.push(path.to_path_buf());
+    registry.known.push(path);
     while registry.known.len() > KNOWN_LIMIT {
-        registry.known.remove(0);
+        let removed = registry.known.remove(0);
+        registry.known_keys.remove(&path_key_nofs(&removed));
     }
     if let Some(file) = &registry.known_file {
         let _ = write_known_file(file, &registry.known);
@@ -128,17 +140,20 @@ fn remember_known(registry: &mut FileRegistry, path: &Path) {
 }
 
 fn allow_path(path: &Path) {
+    let normalized = normalize_path(path);
+    let key = path_key_nofs(&normalized);
     if let Ok(mut registry) = registry().lock() {
-        registry.paths.insert(normalize_path(path));
-        registry.paths.insert(path.to_path_buf());
-        remember_known(&mut registry, &normalize_path(path));
+        registry.path_keys.insert(key.clone());
+        registry.path_keys.insert(path_key_nofs(path));
+        remember_known(&mut registry, normalized, key);
     }
 }
 
 fn is_path_allowed(path: &Path) -> bool {
+    let key = path_key(path);
     registry()
         .lock()
-        .map(|registry| registry.paths.iter().any(|allowed| same_path(allowed, path)))
+        .map(|registry| registry.path_keys.contains(&key))
         .unwrap_or(false)
 }
 
@@ -483,6 +498,7 @@ fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
     let inline_sidecar = tail.as_ref().map(|tail| tail.sidecar.clone());
     let size = tail.as_ref().map(|tail| tail.base_len).unwrap_or(metadata.len());
     let byte_limit = tail.as_ref().map(|tail| tail.base_len);
+    let key = path_key(path);
     let id = {
         let mut registry = registry()
             .lock()
@@ -493,7 +509,9 @@ fn native_meta(path: &Path) -> Result<NativeFileMeta, String> {
             id.clone(),
             FileEntry {
                 path: path.to_path_buf(),
+                path_key: key.clone(),
                 backing: path.to_path_buf(),
+                backing_key: key,
                 byte_limit,
             },
         );
@@ -573,13 +591,50 @@ fn force_close_window(window: tauri::WebviewWindow) -> Result<(), String> {
     window.destroy().map_err(|error| error.to_string())
 }
 
-/// Only plain https URLs may be handed to the OS opener (About tab links).
+/// Only plain https URLs may be handed to the OS opener (About tab and Markdown links).
 fn valid_external_url(url: &str) -> bool {
-    url.starts_with("https://")
-        && url.len() > 8
-        && !url
-            .chars()
-            .any(|c| c <= ' ' || c == '"' || c == '<' || c == '>' || c == '`')
+    if !url.starts_with("https://") || url.len() <= 8 {
+        return false;
+    }
+    !url.chars()
+        .any(|c| c <= ' ' || matches!(c, '"' | '<' | '>' | '`' | '\\'))
+}
+
+#[cfg(windows)]
+fn open_url_windows(url: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    let to_wide = |text: &str| -> Vec<u16> {
+        OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let op = to_wide("open");
+    let target = to_wide(url);
+    // Calls ShellExecuteW directly with no cmd.exe, so &, |, ^, % cannot run commands.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result <= 32 {
+        return Err(format!("Could not open link (ShellExecuteW returned {result})"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -589,12 +644,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url.as_str()])
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .map_err(|error| error.to_string())?;
+        open_url_windows(&url)?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -682,6 +732,7 @@ fn snapshot_open_files(target: &Path) -> Result<(), String> {
     if !target.is_file() {
         return Ok(());
     }
+    let target_key = path_key(target);
     // Only ids still reading the live file need a snapshot; one already backed
     // by an earlier save keeps those bytes for the life of its document.
     let referenced = registry()
@@ -690,7 +741,7 @@ fn snapshot_open_files(target: &Path) -> Result<(), String> {
             registry
                 .entries
                 .values()
-                .any(|entry| same_path(&entry.path, target) && same_path(&entry.backing, target))
+                .any(|entry| entry.path_key == target_key && entry.backing_key == target_key)
         })
         .unwrap_or(false);
     if !referenced {
@@ -705,13 +756,15 @@ fn snapshot_open_files(target: &Path) -> Result<(), String> {
             )
         })?;
     }
+    let snapshot_key = path_key(&snapshot);
     let mut registry = registry()
         .lock()
         .map_err(|_| "File registry is unavailable".to_string())?;
     let mut used = false;
     for entry in registry.entries.values_mut() {
-        if same_path(&entry.path, target) && same_path(&entry.backing, target) {
+        if entry.path_key == target_key && entry.backing_key == target_key {
             entry.backing = snapshot.clone();
+            entry.backing_key = snapshot_key.clone();
             used = true;
         }
     }
@@ -963,7 +1016,7 @@ fn write_known_file(file: &Path, paths: &[PathBuf]) -> std::io::Result<()> {
     }
 }
 
-fn restore_candidate(path: &Path, known: &[PathBuf]) -> Option<PathBuf> {
+fn restore_candidate(path: &Path, known_keys: &HashSet<String>) -> Option<PathBuf> {
     if !path.is_absolute() || !path.is_file() {
         return None;
     }
@@ -974,16 +1027,28 @@ fn restore_candidate(path: &Path, known: &[PathBuf]) -> Option<PathBuf> {
     if !matches!(extension.as_str(), "pdf" | "md" | "markdown") {
         return None;
     }
-    known.iter().any(|item| same_path(item, path)).then_some(path.to_path_buf())
+    known_keys.contains(&path_key(path)).then_some(path.to_path_buf())
 }
 
 #[tauri::command]
 async fn restore_native_file(path: String) -> Option<NativeFileMeta> {
     tauri::async_runtime::spawn_blocking(move || {
         let candidate = PathBuf::from(path);
+        if !candidate.is_absolute() || !candidate.is_file() {
+            return None;
+        }
+        let supported = candidate
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "pdf" | "md" | "markdown"))
+            .unwrap_or(false);
+        if !supported {
+            return None;
+        }
+        let candidate_key = path_key(&candidate);
         let allowed = {
             let registry = registry().lock().ok()?;
-            restore_candidate(&candidate, &registry.known)
+            registry.known_keys.contains(&candidate_key).then_some(candidate)
         }?;
         allow_path(&allowed);
         native_meta(&allowed).ok()
@@ -1216,20 +1281,30 @@ fn main() {
                 let _ = std::fs::create_dir_all(&directory);
                 let file = directory.join("known-files.txt");
                 let known = read_known_file(&file);
+                let pending_startup = STARTUP_PDF
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone())
+                    .map(|path| {
+                        let normalized = normalize_path(&path);
+                        let key = path_key_nofs(&normalized);
+                        (normalized, key)
+                    });
                 if let Ok(mut registry) = registry().lock() {
                     registry.known_file = Some(file);
                     for path in known {
-                        if !registry.known.contains(&path) {
+                        let key = path_key_nofs(&path);
+                        if registry.known_keys.insert(key) {
                             registry.known.push(path);
                         }
                     }
                     // The startup file was allowed before this directory existed.
-                    let allowed: Vec<PathBuf> = registry.paths.iter().map(|path| normalize_path(path)).collect();
-                    for path in allowed {
-                        remember_known(&mut registry, &path);
+                    if let Some((normalized, key)) = pending_startup {
+                        remember_known(&mut registry, normalized, key);
                     }
                     while registry.known.len() > KNOWN_LIMIT {
-                        registry.known.remove(0);
+                        let removed = registry.known.remove(0);
+                        registry.known_keys.remove(&path_key_nofs(&removed));
                     }
                 }
             }
@@ -1322,6 +1397,8 @@ mod tests {
         assert!(!valid_external_url("https://example.com/\"x"));
         assert!(!valid_external_url("https://example.com/a b"));
         assert!(!valid_external_url("https://example.com/`x`"));
+        assert!(!valid_external_url("https://example.com/\\evil"));
+        assert!(valid_external_url("https://example.com/?a=1&b=2"));
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -1635,11 +1712,14 @@ mod tests {
         data.extend_from_slice(b"TAIL WITH BAKED INK");
         std::fs::write(&path, &data).unwrap();
         let id = "test-byte-limit".to_string();
+        let key = super::path_key(&path);
         super::registry().lock().unwrap().entries.insert(
             id.clone(),
             super::FileEntry {
                 path: path.clone(),
+                path_key: key.clone(),
                 backing: path.clone(),
+                backing_key: key,
                 byte_limit: Some(base.len() as u64),
             },
         );
@@ -1760,12 +1840,14 @@ mod tests {
         let exe = dir.join("known.exe");
         std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
         std::fs::write(&exe, b"MZ").unwrap();
-        let known = vec![super::normalize_path(&pdf), super::normalize_path(&exe)];
+        let known_keys: std::collections::HashSet<String> = [super::path_key(&pdf), super::path_key(&exe)]
+            .into_iter()
+            .collect();
 
-        assert_eq!(restore_candidate(&pdf, &known), Some(pdf.clone()));
-        assert!(restore_candidate(&dir.join("other.pdf"), &known).is_none());
-        assert!(restore_candidate(&exe, &known).is_none());
-        assert!(restore_candidate(Path::new("relative.pdf"), &known).is_none());
+        assert_eq!(restore_candidate(&pdf, &known_keys), Some(pdf.clone()));
+        assert!(restore_candidate(&dir.join("other.pdf"), &known_keys).is_none());
+        assert!(restore_candidate(&exe, &known_keys).is_none());
+        assert!(restore_candidate(Path::new("relative.pdf"), &known_keys).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

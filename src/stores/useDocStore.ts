@@ -21,6 +21,9 @@ import { requestPdfPassword, useUIStore } from "./useUIStore";
 import { nativePdfUrl, nativeReadFile, nativeReleaseFile, restoreNativeFile, type NativeFileMeta } from "../lib/nativeFiles";
 import { remapBookmarksOnPageOp, type PageOp } from "../lib/bookmarks";
 import { clearSaveHandle, rememberSaveHandle, type SaveFileHandle } from "../lib/save";
+import { makeId } from "../lib/id";
+
+export { makeId };
 
 /**
  * useAnnotationStore registers this at import time. A direct import here would
@@ -33,11 +36,6 @@ export function setSelectionResetHook(fn: () => void): void {
 }
 
 const MILLIMETER_TEMPLATE_ID = "paper-103";
-
-export function makeId(prefix: string): string {
-  const random = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : Math.random().toString(36).slice(2);
-  return `${prefix}-${random}`;
-}
 
 /**
  * Opens and inspects a PDF, prompting the user if it is encrypted.
@@ -65,10 +63,11 @@ async function inspectPdfWithPassword(url: string, name: string): Promise<Inspec
  */
 async function stripSidecarResilient(
   bytes: Uint8Array,
+  knownMarked?: boolean,
 ): Promise<{ sidecar: import("../lib/pdfEngine").SerializedDocument | null; bytes: Uint8Array } | null> {
   try {
     // loadAndStripSidecar already retries the main-thread core after a worker failure.
-    return await loadAndStripSidecar(bytes);
+    return await loadAndStripSidecar(bytes, knownMarked);
   } catch (error) {
     console.error("Failed to load/strip Dipion Reader sidecar:", error);
     return null;
@@ -468,7 +467,10 @@ export const useDocStore = create<DocState>((set, get) => ({
       : null;
     if (pdf) {
       // A duplicate is a new document: keep the old file id only as a read-only
-      // source base, never as an incremental save target.
+      // source base, never as an incremental save target. Keep `sourcePath` so
+      // restart restore can reopen the file without setting `filePath`.
+      const sourcePath = source.filePath ?? source.pdf?.sourcePath ?? source.pdf?.nativePath;
+      if (pdf.native && sourcePath) pdf.sourcePath = sourcePath;
       delete pdf.nativePath;
       delete pdf.baseLength;
     }
@@ -828,18 +830,19 @@ export const useDocStore = create<DocState>((set, get) => ({
 
   openPdfBytes: async (bytes, name, filePath, handle, fileId) => {
     set({ lastError: null });
+    const marked = hasSidecarMarker(bytes);
     const opening = useUIStore
       .getState()
-      .beginOpening(name, hasSidecarMarker(bytes) ? "Preparing annotations…" : "Indexing pages…");
+      .beginOpening(name, marked ? "Preparing annotations…" : "Indexing pages…");
     let url = "";
     try {
       // A PDF saved by this app bakes its ink for other viewers; strip it before
       // pdf.js sees the file so live annotations are not drawn twice.
       // Worker strip first; if that fails on a marked file, retry on the main
       // thread and warn rather than silently baking annotations into the page.
-      const loaded = await stripSidecarResilient(bytes);
+      const loaded = await stripSidecarResilient(bytes, marked);
       useUIStore.getState().updateOpening(opening, "Indexing pages…");
-      if (!loaded && hasSidecarMarker(bytes)) {
+      if (!loaded && marked) {
         useUIStore
           .getState()
           .setToast("This Dipion Reader file could not be cleaned on open; annotations may appear baked in.");
@@ -1175,8 +1178,19 @@ export const useDocStore = create<DocState>((set, get) => ({
             pdf: { ...tab.pdf, url },
           };
         }
-        if (!tab.pdf?.native || !tab.filePath) return { ...tab, pages, pageCount: pages.length };
-        const meta = await restoreNativeFile(tab.filePath).catch(() => null);
+        const restorePath = tab.filePath ?? tab.pdf?.sourcePath;
+        if (!tab.pdf?.native) return { ...tab, pages, pageCount: pages.length };
+        if (!restorePath) {
+          missing.push(tab.title);
+          return {
+            ...tab,
+            pageCount: pages.length,
+            pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url: "" } } : page)),
+            pdf: { ...tab.pdf, url: "" },
+          };
+        }
+        const meta = await restoreNativeFile(restorePath).catch(() => null);
+        const keepReadOnly = !tab.filePath;
         if (!meta) {
           // The file was moved or deleted; keep the annotations and let the user
           // re-link it later instead of dropping the tab.
@@ -1196,8 +1210,10 @@ export const useDocStore = create<DocState>((set, get) => ({
               fileId: meta.id,
               pageCount: pages.length,
               pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
-              pdf: { ...tab.pdf, url, native: true, baseLength: meta.size, nativePath: meta.path },
-              filePath: meta.path,
+              pdf: keepReadOnly
+                ? { ...tab.pdf, url, native: true, baseLength: undefined, nativePath: undefined, sourcePath: meta.path }
+                : { ...tab.pdf, url, native: true, baseLength: meta.size, nativePath: meta.path },
+              ...(keepReadOnly ? {} : { filePath: meta.path }),
             };
           }
           if (meta.hasSidecar) {
@@ -1217,8 +1233,10 @@ export const useDocStore = create<DocState>((set, get) => ({
               pageCount: pages.length,
               pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
               // A full export baked its base, so only the full export is safe here.
-              pdf: { ...tab.pdf, url, bytes, native: true, baseLength: undefined, nativePath: meta.path },
-              filePath: meta.path,
+              pdf: keepReadOnly
+                ? { ...tab.pdf, url, bytes, native: true, baseLength: undefined, nativePath: undefined, sourcePath: meta.path }
+                : { ...tab.pdf, url, bytes, native: true, baseLength: undefined, nativePath: meta.path },
+              ...(keepReadOnly ? {} : { filePath: meta.path }),
             };
           }
           const url = nativePdfUrl(meta.id);
@@ -1227,8 +1245,10 @@ export const useDocStore = create<DocState>((set, get) => ({
             fileId: meta.id,
             pageCount: pages.length,
             pages: pages.map((page) => (page.pdf ? { ...page, pdf: { ...page.pdf, url } } : page)),
-            pdf: { ...tab.pdf, url, native: true, baseLength: meta.size, nativePath: meta.path },
-            filePath: meta.path,
+            pdf: keepReadOnly
+              ? { ...tab.pdf, url, native: true, baseLength: undefined, nativePath: undefined, sourcePath: meta.path }
+              : { ...tab.pdf, url, native: true, baseLength: meta.size, nativePath: meta.path },
+            ...(keepReadOnly ? {} : { filePath: meta.path }),
           };
         } catch {
           void nativeReleaseFile(meta.id).catch(() => {});

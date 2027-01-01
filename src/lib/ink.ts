@@ -39,12 +39,9 @@ export function markerOpacity(opacity: number): number {
   return 0.22 + 0.68 * Math.min(1, Math.max(0, opacity));
 }
 
-/** Below this the stroke is a dot, not a line. */
-const MIN_STROKE_MM = 0.05;
 /** Shortest spine step, so a tiny nib still gets smooth curves. */
 const MIN_STEP_MM = 0.08;
 const MAX_STEPS = 16;
-const CAP_STEPS = 8;
 
 interface Segment {
   s: Pt;
@@ -60,21 +57,8 @@ interface Sample {
   p: number;
 }
 
-function unit(dx: number, dy: number): Pt {
-  const length = Math.hypot(dx, dy);
-  return length < 1e-9 ? [1, 0] : [dx / length, dy / length];
-}
-
 function mid(a: readonly number[], b: readonly number[]): Pt {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-}
-
-/** Shortest signed angle from 0 to `angle`, in (-π, π]. */
-function normalizeAngle(angle: number): number {
-  let value = angle;
-  while (value > Math.PI) value -= Math.PI * 2;
-  while (value < -Math.PI) value += Math.PI * 2;
-  return value;
 }
 
 /** Pen half-width before pressure is applied. */
@@ -115,14 +99,6 @@ function dedupe(points: InkPoint[]): InkPoint[] {
     clean.push(point);
   }
   return clean;
-}
-
-function polylineLength(points: InkPoint[]): number {
-  let length = 0;
-  for (let index = 1; index < points.length; index += 1) {
-    length += Math.hypot(points[index][0] - points[index - 1][0], points[index][1] - points[index - 1][1]);
-  }
-  return length;
 }
 
 /**
@@ -200,115 +176,6 @@ function buildSpine(segments: Segment[], thicknessMm: number): Sample[] {
   const last = segments[segments.length - 1];
   samples.push({ x: last.e[0], y: last.e[1], p: last.p1 });
   return samples;
-}
-
-/** Semicircle helper: `includeEnd` false stops one step short of the far side. */
-function arc(center: Pt, radius: number, from: number, sweep: number, steps: number, includeEnd: boolean): number[][] {
-  const points: number[][] = [];
-  const total = includeEnd ? steps + 1 : steps;
-  for (let step = 0; step < total; step += 1) {
-    const angle = from + (sweep * step) / steps;
-    points.push([center[0] + Math.cos(angle) * radius, center[1] + Math.sin(angle) * radius]);
-  }
-  return points;
-}
-
-/**
- * Tangent-aligned left/right ribbon with analytic round caps and a small
- * circular join on the outer side of sharp corners.
- */
-function ribbonOutline(samples: Sample[], thicknessMm: number, options: InkOutlineOptions): number[][] {
-  const count = samples.length;
-  const radii = samples.map((sample) => radiusForPressure(sample.p, thicknessMm, options));
-  const tangents: Pt[] = [];
-  for (let index = 0; index < count; index += 1) {
-    if (index === 0) {
-      tangents.push(unit(samples[1].x - samples[0].x, samples[1].y - samples[0].y));
-    } else if (index === count - 1) {
-      tangents.push(unit(samples[count - 1].x - samples[count - 2].x, samples[count - 1].y - samples[count - 2].y));
-    } else {
-      const incoming = unit(samples[index].x - samples[index - 1].x, samples[index].y - samples[index - 1].y);
-      const outgoing = unit(samples[index + 1].x - samples[index].x, samples[index + 1].y - samples[index].y);
-      const sumX = incoming[0] + outgoing[0];
-      const sumY = incoming[1] + outgoing[1];
-      tangents.push(Math.hypot(sumX, sumY) < 1e-6 ? outgoing : unit(sumX, sumY));
-    }
-  }
-  // Angle of the left normal (-t.y, t.x).
-  const normalAngles = tangents.map(([tx, ty]) => Math.atan2(tx, -ty));
-
-  const left: number[][] = [];
-  const right: number[][] = [];
-  for (let index = 0; index < count; index += 1) {
-    const { x, y } = samples[index];
-    const radius = radii[index];
-    // Round join on the OUTER side of a sharp turn: sweep the full turn from
-    // the incoming outer normal to the outgoing outer normal. The bisector
-    // point pushed below is the arc midpoint (step 2 of 4), so step 1 goes
-    // before it and steps 3-4 after, keeping outer angles monotonic.
-    let outerArc: { side: number[][]; from: number; delta: number } | null = null;
-    if (index > 0 && index < count - 1) {
-      const incoming = unit(x - samples[index - 1].x, y - samples[index - 1].y);
-      const outgoing = unit(samples[index + 1].x - x, samples[index + 1].y - y);
-      const dot = incoming[0] * outgoing[0] + incoming[1] * outgoing[1];
-      if (dot < 0.96) {
-        const cross = incoming[0] * outgoing[1] - incoming[1] * outgoing[0];
-        const outerIsRight = cross > 0 || (cross === 0 && dot < 0);
-        const outerAngle = (t: Pt) => Math.atan2(t[0], -t[1]) + (outerIsRight ? Math.PI : 0);
-        const from = outerAngle(incoming);
-        let delta = normalizeAngle(outerAngle(outgoing) - from);
-        if (dot < -0.9999) delta = outerIsRight ? Math.PI : -Math.PI;
-        outerArc = { side: outerIsRight ? right : left, from, delta };
-        const angle = from + delta / 4;
-        outerArc.side.push([x + Math.cos(angle) * radius, y + Math.sin(angle) * radius]);
-      }
-    }
-    const nx = -tangents[index][1];
-    const ny = tangents[index][0];
-    left.push([x + nx * radius, y + ny * radius]);
-    right.push([x - nx * radius, y - ny * radius]);
-    if (outerArc) {
-      for (const step of [3, 4]) {
-        const angle = outerArc.from + (outerArc.delta * step) / 4;
-        outerArc.side.push([x + Math.cos(angle) * radius, y + Math.sin(angle) * radius]);
-      }
-    }
-  }
-
-  const startCap = arc([samples[0].x, samples[0].y], radii[0], normalAngles[0] + Math.PI, -Math.PI, CAP_STEPS, false);
-  const endCap = arc(
-    [samples[count - 1].x, samples[count - 1].y],
-    radii[count - 1],
-    normalAngles[count - 1],
-    -Math.PI,
-    CAP_STEPS,
-    true,
-  ).slice(1, -1);
-  // The reversed right edge starts at the end cap's far side; drop its last
-  // point, which the start cap already produced as the closing point.
-  const backEdge = right.slice().reverse().slice(0, -1);
-
-  return startCap.concat(left, endCap, backEdge);
-}
-
-function circleOutline(cx: number, cy: number, radius: number): number[][] {
-  const points: number[][] = [];
-  const steps = 32;
-  for (let step = 0; step < steps; step += 1) {
-    const angle = (step / steps) * Math.PI * 2;
-    points.push([cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius]);
-  }
-  return points;
-}
-
-/** Deterministic variable-width outline in millimetres. */
-export function inkOutline(points: InkPoint[], thicknessMm: number, options: InkOutlineOptions = {}): number[][] {
-  const clean = dedupe(points);
-  if (clean.length === 0) return [];
-  if (clean.length === 1 || polylineLength(clean) < MIN_STROKE_MM) {
-    return circleOutline(clean[0][0], clean[0][1], radiusForPressure(clean[0][2], thicknessMm, options));
-  }
-  return ribbonOutline(buildSpine(buildSegments(clean), thicknessMm), thicknessMm, options);
 }
 
 function roundMm(value: number): number {
@@ -530,7 +397,7 @@ export function markerPath(points: InkPoint[], thicknessMm: number, tipStyle: Ma
     const clean = dedupe(points);
     if (clean.length === 0) return "";
     const { halfW, halfH } = markerNibSize(tipStyle, thicknessMm);
-    if (clean.length === 1 || polylineLength(clean) < MIN_STROKE_MM) {
+    if (clean.length === 1 || strokeLength(clean) < 0.05) {
       return uprightRectPath(clean[0][0], clean[0][1], halfW, halfH);
     }
     const spine = buildSpine(buildSegments(clean), thicknessMm);

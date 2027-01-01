@@ -100,15 +100,24 @@ function wrapParagraph(
   let current = "";
   const pushWord = (word: string) => {
     const candidate = current + word;
-    if (current && measure(candidate) > maxWidthMm) {
-      lines.push(current.trimEnd());
-      current = word.trimStart();
-      // A single word longer than the box is broken by character.
+    if (measure(candidate) > maxWidthMm) {
+      if (current) {
+        lines.push(current.trimEnd());
+        current = word.trimStart();
+      } else {
+        current = candidate;
+      }
+      // A single word longer than the box is broken by character via binary search.
       while (measure(current) > maxWidthMm && current.length > 1) {
-        let cut = current.length - 1;
-        while (cut > 1 && measure(current.slice(0, cut)) > maxWidthMm) cut -= 1;
-        lines.push(current.slice(0, cut));
-        current = current.slice(cut);
+        let low = 1;
+        let high = current.length - 1;
+        while (low < high) {
+          const mid = (low + high + 1) >> 1;
+          if (measure(current.slice(0, mid)) <= maxWidthMm) low = mid;
+          else high = mid - 1;
+        }
+        lines.push(current.slice(0, low));
+        current = current.slice(low);
       }
     } else {
       current = candidate;
@@ -180,12 +189,10 @@ export function layoutText(annotation: TextAnnotation): TextLayout {
 
 /** True when the PDF export must embed a raster instead of standard-font text. */
 export function needsTextRaster(
-  annotation: Pick<TextAnnotation, "text" | "fontFamily" | "bold" | "fontSizePt" | "autoFit" | "widthMm" | "heightMm"> & {
-    italic?: boolean;
-  },
+  annotation: Pick<TextAnnotation, "text" | "fontFamily">,
 ): boolean {
   if (!isStandardPdfFont(annotation.fontFamily)) return true;
-  return computeTextLayout(annotation).lines.some((line) => line.text && !isWinAnsiText(line.text));
+  return !isWinAnsiText(annotation.text);
 }
 
 /** Ctrl+M: shrink the box to the text it actually holds at its target size. */
