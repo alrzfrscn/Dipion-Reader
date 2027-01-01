@@ -75,7 +75,8 @@ static FORCE_CLOSE: AtomicBool = AtomicBool::new(false);
 /// never pick the same name.
 static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const SIDECAR_MARKER: &[u8] = b"PDFMasterAnnotations";
+const SIDECAR_MARKER: &[u8] = b"DipionAnnotations";
+const LEGACY_SIDECAR_MARKER: &[u8] = b"PDFMasterAnnotations";
 /// Comment PDF Master can leave near the header; a full scan is then worthwhile.
 const SIDECAR_HINT: &[u8] = b"%PDFMaster";
 /// Files this small are cheaper to scan whole than to seek around.
@@ -250,9 +251,55 @@ fn is_on(value: &str) -> bool {
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Version,
+    Help,
+}
+
+/// Checks for `--version`/`-V` and `--help`/`-h` before any GUI or GTK init.
+fn cli_action(args: &[String]) -> Option<CliAction> {
+    for arg in args {
+        if arg == "--" {
+            return None;
+        }
+        match arg.as_str() {
+            "--version" | "-V" => return Some(CliAction::Version),
+            "--help" | "-h" => return Some(CliAction::Help),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn version_text() -> String {
+    format!("Dipion Reader {}", env!("CARGO_PKG_VERSION"))
+}
+
+fn help_text() -> String {
+    format!(
+        "{}\n\
+         \n\
+         Usage:\n\
+         \x20 dipion-reader [OPTIONS] [FILE]\n\
+         \n\
+         Arguments:\n\
+         \x20 [FILE]              Open a PDF or Markdown (.md/.markdown) file\n\
+         \n\
+         Options:\n\
+         \x20 --new <TEMPLATE>    Open a new paper document (e.g. \"A4 Landscape\")\n\
+         \x20 --fullscreen        Start in presentation mode\n\
+         \x20 --print             Open the print dialog after launch\n\
+         \x20 -h, --help          Print help and exit\n\
+         \x20 -V, --version       Print version and exit",
+        version_text()
+    )
+}
+
 /// Streams the sidecar marker instead of loading a 70 MB PDF into memory.
 fn contains_marker<R: Read>(mut reader: R, chunk_size: usize) -> std::io::Result<bool> {
-    let mut buffer = vec![0u8; chunk_size.max(SIDECAR_MARKER.len())];
+    let max_len = SIDECAR_MARKER.len().max(LEGACY_SIDECAR_MARKER.len());
+    let mut buffer = vec![0u8; chunk_size.max(max_len)];
     let mut carry: Vec<u8> = Vec::new();
     loop {
         let read = reader.read(&mut buffer)?;
@@ -262,16 +309,20 @@ fn contains_marker<R: Read>(mut reader: R, chunk_size: usize) -> std::io::Result
         let mut window = Vec::with_capacity(carry.len() + read);
         window.extend_from_slice(&carry);
         window.extend_from_slice(&buffer[..read]);
-        if window.windows(SIDECAR_MARKER.len()).any(|value| value == SIDECAR_MARKER) {
+        if has_sidecar_marker(&window) {
             return Ok(true);
         }
-        let keep = (SIDECAR_MARKER.len() - 1).min(window.len());
+        let keep = (max_len - 1).min(window.len());
         carry = window[window.len() - keep..].to_vec();
     }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn has_sidecar_marker(bytes: &[u8]) -> bool {
+    contains(bytes, SIDECAR_MARKER) || contains(bytes, LEGACY_SIDECAR_MARKER)
 }
 
 fn read_at(file: &mut std::fs::File, start: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -371,11 +422,11 @@ fn scan_sidecar(path: &Path) -> bool {
 
     // A Dipion Reader file keeps the marker in its catalog. Check the ends first:
     // the catalog is usually written first, and the trailer last.
-    let overlap = SIDECAR_MARKER.len() - 1;
+    let overlap = SIDECAR_MARKER.len().max(LEGACY_SIDECAR_MARKER.len()) - 1;
     let head = read_at(&mut file, 0, SIDECAR_HEAD_BYTES as usize + overlap).unwrap_or_default();
     let tail_start = size.saturating_sub(SIDECAR_TAIL_BYTES + overlap as u64);
     let tail = read_at(&mut file, tail_start, (size - tail_start) as usize).unwrap_or_default();
-    if contains(&head, SIDECAR_MARKER) || contains(&tail, SIDECAR_MARKER) {
+    if has_sidecar_marker(&head) || has_sidecar_marker(&tail) {
         return true;
     }
 
@@ -383,7 +434,7 @@ fn scan_sidecar(path: &Path) -> bool {
     if let (Some(xref_at), Some(root)) = (startxref_offset(&tail), root_object(&tail)) {
         if let Some(offset) = xref_object_offset(&mut file, xref_at, root) {
             let catalog = read_at(&mut file, offset, SIDECAR_CATALOG_BYTES as usize).unwrap_or_default();
-            if contains(&catalog, SIDECAR_MARKER) {
+            if has_sidecar_marker(&catalog) {
                 return true;
             }
         }
@@ -1101,6 +1152,13 @@ fn file_response(path: &Path, method: &Method, range: Option<&str>, limit: Optio
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(action) = cli_action(&args) {
+        match action {
+            CliAction::Version => println!("{}", version_text()),
+            CliAction::Help => println!("{}", help_text()),
+        }
+        std::process::exit(0);
+    }
     if let Ok(mut slot) = STARTUP_PDF.lock() {
         *slot = find_startup_pdf_in(&args, None);
     }
@@ -1317,9 +1375,28 @@ mod tests {
 
     #[test]
     fn finds_a_marker_split_across_chunks() {
-        let data = b"xxxxxxxxPDFMasterAnnotationsyyyy".to_vec();
+        let data = b"xxxxxxxxDipionAnnotationsyyyy".to_vec();
         assert!(contains_marker(std::io::Cursor::new(data), 7).unwrap());
+        let legacy = b"xxxxxxxxPDFMasterAnnotationsyyyy".to_vec();
+        assert!(contains_marker(std::io::Cursor::new(legacy), 7).unwrap());
         assert!(!contains_marker(std::io::Cursor::new(b"PDFMaster".to_vec()), 3).unwrap());
+    }
+
+    #[test]
+    fn parses_cli_help_and_version_before_gui_init() {
+        assert_eq!(super::cli_action(&args(&["--version"])), Some(super::CliAction::Version));
+        assert_eq!(super::cli_action(&args(&["-V"])), Some(super::CliAction::Version));
+        assert_eq!(super::cli_action(&args(&["--help"])), Some(super::CliAction::Help));
+        assert_eq!(super::cli_action(&args(&["-h"])), Some(super::CliAction::Help));
+        assert_eq!(super::cli_action(&args(&["--", "--version"])), None);
+        assert_eq!(super::cli_action(&args(&["notes.pdf"])), None);
+        assert_eq!(super::version_text(), format!("Dipion Reader {}", env!("CARGO_PKG_VERSION")));
+        let help = super::help_text();
+        assert!(help.contains("--new"));
+        assert!(help.contains("--fullscreen"));
+        assert!(help.contains("--print"));
+        assert!(help.contains("--version"));
+        assert!(help.contains("--help"));
     }
 
     #[test]

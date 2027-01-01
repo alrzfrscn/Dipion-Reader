@@ -8,6 +8,7 @@ import { NewDocumentModal } from "./components/NewDocumentModal";
 import { SearchBar } from "./components/SearchBar";
 import { SettingsModal } from "./components/SettingsModal";
 import { PaperViewport } from "./components/canvas/PaperViewport";
+import { PasswordModal } from "./components/PasswordModal";
 import { PresentationBar } from "./components/PresentationBar";
 import { Sidebar } from "./components/Sidebar";
 import { StampLibrary } from "./components/StampLibrary";
@@ -158,6 +159,14 @@ export default function App() {
         if (!cancelled && mirrored) useCustomStampStore.getState().restoreIfNewer(mirrored);
       });
       ready.current = true;
+      // Flush any early edits or restored tabs that landed before subscriptions went live.
+      const postRestore = useDocStore.getState();
+      if (postRestore.tabs !== lastTabs || postRestore.activeId !== lastActiveId) {
+        lastTabs = postRestore.tabs;
+        lastActiveId = postRestore.activeId;
+        pending = { tabs: postRestore.tabs, activeId: postRestore.activeId };
+        void flush();
+      }
       // Desktop launch contract: a requested paper size, presentation, or print run.
       if (boot.newDoc) {
         const target = resolvePaperTarget(boot.newDoc, paperTemplates);
@@ -179,6 +188,14 @@ export default function App() {
     const flush = (): Promise<void> => {
       window.clearTimeout(timer);
       timer = 0;
+      if (ready.current) {
+        const current = useDocStore.getState();
+        if (current.tabs !== lastTabs || current.activeId !== lastActiveId) {
+          lastTabs = current.tabs;
+          lastActiveId = current.activeId;
+          pending = { tabs: current.tabs, activeId: current.activeId };
+        }
+      }
       // Wait for the running write, then drain anything queued behind it.
       if (flushing) return flushing.then(() => flush());
       const promise = (async () => {
@@ -530,7 +547,13 @@ export default function App() {
 
       if (event.key.startsWith("Arrow")) {
         if (modalOpen) return;
-        if (annotations.selection.length === 0) return;
+        if (annotations.selection.length === 0) {
+          if (useUIStore.getState().presentation && !markdownActive && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
+            event.preventDefault();
+            setPage(useDocStore.getState().page + (event.key === "ArrowRight" ? 1 : -1));
+          }
+          return;
+        }
         event.preventDefault();
         const step = event.shiftKey ? 5 : 1;
         const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
@@ -652,6 +675,7 @@ export default function App() {
         </>
       )}
       <DocumentLoadingOverlay />
+      <PasswordModal />
       <ContextMenu />
       {closeConfirmOpen && (
         <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/25 p-4 backdrop-blur-[3px]">

@@ -244,6 +244,35 @@ describe("renderMarkdown RTL and code cards", () => {
     expect(html).toMatch(/<code[^>]*dir="ltr"/);
   });
 
+  it("keeps inline and display math LTR and lists RTL for Persian Markdown", () => {
+    const sample = [
+      "# یادداشت‌های یک پروژه‌ی واقعی",
+      "",
+      "## نکته‌های مهم",
+      "",
+      "- جست‌وجو در کل سند، بدون معطلی",
+      "- هایلایت و یادداشت روی همان صفحه",
+      "",
+      "فرمول نمونه: $E = mc^2$ و جمع ساده‌ی $a^2 + b^2 = c^2$",
+      "",
+      "$$",
+      "\\int_0^1 x^2\\,dx = \\frac{1}{3}",
+      "$$",
+    ].join("\n");
+    const doc = new DOMParser().parseFromString(renderMarkdown(sample), "text/html");
+    expect(doc.querySelector("ul")?.getAttribute("dir")).toBe("rtl");
+    const inlineKatex = [...doc.querySelectorAll("p .katex")];
+    expect(inlineKatex.length).toBeGreaterThanOrEqual(2);
+    for (const node of inlineKatex) expect(node.getAttribute("dir")).toBe("ltr");
+    const displayKatex = doc.querySelector(".katex-display");
+    expect(displayKatex?.getAttribute("dir")).toBe("ltr");
+    expect(displayKatex?.querySelector(".katex")?.getAttribute("dir")).toBe("ltr");
+
+    const enDoc = new DOMParser().parseFromString(renderMarkdown("- One\n- Two\n\nFormula $a + b = c$"), "text/html");
+    expect(enDoc.querySelector("ul")?.getAttribute("dir")).toBe("ltr");
+    expect(enDoc.querySelector(".katex")?.getAttribute("dir")).toBe("ltr");
+  });
+
   it("wraps every fence in a header card with a visible Copy button", () => {
     const html = renderMarkdown("```bash\nagy --output-format json\n```\n");
     expect(html).toContain('class="md-code-block"');

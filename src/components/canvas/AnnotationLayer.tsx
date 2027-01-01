@@ -74,7 +74,7 @@ import {
   smoothPressure,
   type InkPointFilter,
 } from "../../lib/ink";
-import { CANVAS_TOUCH_ACTION, drawsWithPointer } from "../../lib/canvasInput";
+import { CANVAS_TOUCH_ACTION, clientToPageMm, drawsWithPointer } from "../../lib/canvasInput";
 import { PX_PER_MM } from "../../lib/paper";
 import { resolveStamp, useCustomStampStore } from "../../lib/customStamps";
 import { useStampCatalog } from "../../lib/stampCatalog";
@@ -525,10 +525,8 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
 
   const toMm = (clientX: number, clientY: number): Pt => {
     const svg = svgRef.current;
-    const ctm = svg?.getScreenCTM();
-    if (!svg || !ctm) return [0, 0];
-    const point = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
-    return [point.x, point.y];
+    if (!svg) return [0, 0];
+    return clientToPageMm(clientX, clientY, svg.getBoundingClientRect(), widthMm, heightMm, page.rotation);
   };
 
   /** Centre of the part of this page actually visible inside the viewport. */
@@ -549,13 +547,11 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       right > left && bottom > top
         ? { x: (left + right) / 2, y: (top + bottom) / 2 }
         : { x: svgRect.left + svgRect.width / 2, y: svgRect.top + svgRect.height / 2 };
-    const ctm = svg.getScreenCTM();
-    if (!ctm) return { ...fallback, client };
-    const point = new DOMPoint(client.x, client.y).matrixTransform(ctm.inverse());
+    const [x, y] = clientToPageMm(client.x, client.y, svgRect, widthMm, heightMm, page.rotation);
     return {
       centerMm: [
-        Math.max(0, Math.min(widthMm, point.x)),
-        Math.max(0, Math.min(heightMm, point.y)),
+        Math.max(0, Math.min(widthMm, x)),
+        Math.max(0, Math.min(heightMm, y)),
       ],
       client,
     };
@@ -799,7 +795,7 @@ export function AnnotationLayer({ tabId, page, pageIndex, pageCount, hasPdf, wid
       window.removeEventListener("pm:edit-text", editText);
       window.removeEventListener("pm:edit-formula", editFormula);
     };
-  }, [widthMm, heightMm, pageIndex, page.annotations]);
+  }, [widthMm, heightMm, pageIndex, page.annotations, page.rotation]);
 
   const commitInk = (points: InkPoint[], tool: "pen" | "marker", shift: boolean) => {
     if (points.length < 1) return;

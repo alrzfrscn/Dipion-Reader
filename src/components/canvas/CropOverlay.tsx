@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, RotateCcw, X } from "lucide-react";
 import type { DocumentPage } from "../../lib/types";
+import { clientToPageMm } from "../../lib/canvasInput";
 import { PX_PER_MM } from "../../lib/paper";
 
 type CropBox = NonNullable<DocumentPage["cropBox"]>;
@@ -86,14 +87,8 @@ export function CropOverlay({ widthMm, heightMm, cropBox, rotation = 0, zoom, on
     // The handles capture pointers, so page-local coordinates always come from the container.
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
-    const s = zoom * PX_PER_MM;
-    const dx = event.clientX - rect.left;
-    const dy = event.clientY - rect.top;
-    // The sheet is CSS-rotated; undo the rotation to get unrotated page mm.
-    if (rotation === 90) return { x: dy / s, y: (rect.width - dx) / s };
-    if (rotation === 180) return { x: (rect.width - dx) / s, y: (rect.height - dy) / s };
-    if (rotation === 270) return { x: (rect.height - dy) / s, y: dx / s };
-    return { x: dx / s, y: dy / s };
+    const [x, y] = clientToPageMm(event.clientX, event.clientY, rect, widthMm, heightMm, rotation);
+    return { x, y };
   };
 
   const begin = (mode: Mode) => (event: React.PointerEvent) => {

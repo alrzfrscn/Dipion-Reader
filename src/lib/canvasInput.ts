@@ -84,6 +84,44 @@ export function normalizeWheelDelta(deltaY: number, deltaMode: number): number {
   return deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 400 : deltaY;
 }
 
+export interface PageRectLike {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Converts viewport client coordinates into unrotated page-local millimetres
+ * from the page element's bounding rect. Avoids SVG `getScreenCTM()`, which
+ * WebKitGTK computes incorrectly under ancestor CSS `transform: scale(...)`.
+ */
+export function clientToPageMm(
+  clientX: number,
+  clientY: number,
+  rect: PageRectLike,
+  widthMm: number,
+  heightMm: number,
+  rotation: number = 0,
+): [number, number] {
+  if (!(rect.width > 0) || !(rect.height > 0) || !(widthMm > 0) || !(heightMm > 0)) {
+    return [0, 0];
+  }
+  const dx = clientX - rect.left;
+  const dy = clientY - rect.top;
+  const norm = ((Math.round(rotation) % 360) + 360) % 360;
+  if (norm === 90) {
+    return [(dy / rect.height) * widthMm, ((rect.width - dx) / rect.width) * heightMm];
+  }
+  if (norm === 180) {
+    return [((rect.width - dx) / rect.width) * widthMm, ((rect.height - dy) / rect.height) * heightMm];
+  }
+  if (norm === 270) {
+    return [((rect.height - dy) / rect.height) * widthMm, (dx / rect.width) * heightMm];
+  }
+  return [(dx / rect.width) * widthMm, (dy / rect.height) * heightMm];
+}
+
 /**
  * Smooth proportional zoom factor for one wheel event: exp(-delta * gain),
  * clamped so no single event can jump the whole zoom range. Continuous

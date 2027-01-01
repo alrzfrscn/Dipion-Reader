@@ -50,7 +50,9 @@ import { normalizeSearchText } from "./searchText";
 import type { LineStyleName } from "./types";
 
 export const PT_PER_MM = 72 / 25.4;
-export const SIDECAR_KEY = "PDFMasterAnnotations";
+export const SIDECAR_KEY = "DipionAnnotations";
+export const LEGACY_SIDECAR_KEY = "PDFMasterAnnotations";
+const SIDECAR_KEYS = [SIDECAR_KEY, LEGACY_SIDECAR_KEY] as const;
 const SIDECAR_PREFIX = "pm1:";
 
 export interface PdfOutlineEntry {
@@ -85,11 +87,30 @@ async function loadPdfjs(): Promise<PdfjsModule> {
 }
 
 /**
+ * Classifies a PDF.js password failure so the UI can prompt or retry cleanly.
+ * Returns null for non-password errors (corrupt PDF, network failure, etc.).
+ */
+export function classifyPdfPasswordError(error: unknown): "needed" | "incorrect" | null {
+  if (!error || typeof error !== "object") return null;
+  const record = error as { name?: unknown; code?: unknown; message?: unknown };
+  const name = typeof record.name === "string" ? record.name : "";
+  const message = typeof record.message === "string" ? record.message : "";
+  if (name === "PasswordException") {
+    if (record.code === 2 || /incorrect password/i.test(message)) return "incorrect";
+    return "needed";
+  }
+  if (/incorrect password/i.test(message)) return "incorrect";
+  if (/no password given/i.test(message)) return "needed";
+  return null;
+}
+
+/**
  * Page sizes (in mm) and the outline of an opened PDF. The document stays in
  * the shared cache, so opening a tab opens the file once and renders from it.
+ * `password` is passed directly to PDF.js and never stored by this app.
  */
-export async function inspectPdf(url: string): Promise<InspectedPdf> {
-  const doc = await getPdfDocument(url);
+export async function inspectPdf(url: string, password?: string): Promise<InspectedPdf> {
+  const doc = await getPdfDocument(url, password);
   if (doc.numPages === 0) return { pages: [], bookmarks: [] };
   // Opening must stay instant on a 700-page book: read page 1 only and reuse
   // its size everywhere. Real sizes are reconciled lazily as pages render.
@@ -312,9 +333,10 @@ export function isStreamingPdfUrl(url: string): boolean {
   );
 }
 
-export function getPdfDocument(url: string) {
+export function getPdfDocument(url: string, password?: string) {
   let cached = documentCache.get(url);
   if (!cached) {
+    const auth = password !== undefined ? { password } : {};
     const promise = loadPdfjs().then((pdfjs) =>
       // Only the disk-backed `pmpdf` protocol streams with ranged reads; blob
       // URLs already hold their bytes and must keep the default loading mode.
@@ -326,8 +348,9 @@ export function getPdfDocument(url: string) {
               disableStream: false,
               rangeChunkSize: 65536,
               canvasMaxAreaInBytes: CANVAS_MAX_AREA_BYTES,
+              ...auth,
             }
-          : { url, canvasMaxAreaInBytes: CANVAS_MAX_AREA_BYTES },
+          : { url, canvasMaxAreaInBytes: CANVAS_MAX_AREA_BYTES, ...auth },
       ).promise,
     );
     // A failed load must not poison the cache.
@@ -895,22 +918,26 @@ function decodePdfStringText(value: PDFString | PDFHexString): string {
 }
 
 function readSidecar(doc: PDFDocument): SerializedDocument | null {
-  const value = doc.catalog.lookup(PDFName.of(SIDECAR_KEY));
-  return value instanceof PDFString || value instanceof PDFHexString
-    ? decodeSidecar(decodePdfStringText(value))
-    : null;
+  for (const key of SIDECAR_KEYS) {
+    const value = doc.catalog.lookup(PDFName.of(key));
+    if (value instanceof PDFString || value instanceof PDFHexString) {
+      const decoded = decodeSidecar(decodePdfStringText(value));
+      if (decoded) return decoded;
+    }
+  }
+  return null;
 }
 
 /** Async sidecar reader used by the import path and tests. */
 export async function loadSidecar(bytes: Uint8Array): Promise<SerializedDocument | null> {
-  if (!containsAscii(bytes, SIDECAR_KEY)) return null;
+  if (!hasSidecarMarker(bytes)) return null;
   const doc = await PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
   return readSidecar(doc);
 }
 
-/** Cheap byte scan: does this file carry a Dipion Reader sidecar at all? */
+/** Cheap byte scan: does this file carry a Dipion Reader (or legacy v1.0.0) sidecar at all? */
 export function hasSidecarMarker(bytes: Uint8Array): boolean {
-  return containsAscii(bytes, SIDECAR_KEY);
+  return SIDECAR_KEYS.some((key) => containsAscii(bytes, key));
 }
 
 /** Last index of an ASCII needle starting before `maxStartExclusive`, or -1. */
@@ -1010,22 +1037,25 @@ function parseRawPdfString(bytes: Uint8Array, start: number): string | null {
 }
 
 /**
- * Finds the last `/PDFMasterAnnotations` string directly in raw bytes and
- * decodes it — no PDF parser involved, so an incremental file or a pure-paper
- * document can be reopened even when pdf-lib would choke on its xref chain.
+ * Finds the last `/DipionAnnotations` (or legacy `/PDFMasterAnnotations`)
+ * string directly in raw bytes and decodes it — no PDF parser involved, so an
+ * incremental file or a pure-paper document can be reopened even when pdf-lib
+ * would choke on its xref chain.
  */
 export function extractRawSidecar(bytes: Uint8Array): SerializedDocument | null {
-  // Step backward: a later junk occurrence must not hide an earlier valid sidecar.
-  let at = lastIndexOfAscii(bytes, `/${SIDECAR_KEY}`);
-  while (at >= 0) {
-    let index = at + 1 + SIDECAR_KEY.length;
-    while (index < bytes.length && isPdfWhitespace(bytes[index])) index += 1;
-    if (index < bytes.length && (bytes[index] === 40 || bytes[index] === 60)) {
-      const value = parseRawPdfString(bytes, index);
-      const decoded = value ? decodeSidecar(value) : null;
-      if (decoded) return decoded;
+  for (const key of SIDECAR_KEYS) {
+    // Step backward: a later junk occurrence must not hide an earlier valid sidecar.
+    let at = lastIndexOfAscii(bytes, `/${key}`);
+    while (at >= 0) {
+      let index = at + 1 + key.length;
+      while (index < bytes.length && isPdfWhitespace(bytes[index])) index += 1;
+      if (index < bytes.length && (bytes[index] === 40 || bytes[index] === 60)) {
+        const value = parseRawPdfString(bytes, index);
+        const decoded = value ? decodeSidecar(value) : null;
+        if (decoded) return decoded;
+      }
+      at = lastIndexOfAscii(bytes, `/${key}`, at);
     }
-    at = lastIndexOfAscii(bytes, `/${SIDECAR_KEY}`, at);
   }
   return null;
 }
@@ -1041,7 +1071,7 @@ function rawBytesEndWithEof(bytes: Uint8Array): boolean {
 export async function loadAndStripSidecarCore(
   bytes: Uint8Array,
 ): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
-  if (!containsAscii(bytes, SIDECAR_KEY)) return { sidecar: null, bytes };
+  if (!hasSidecarMarker(bytes)) return { sidecar: null, bytes };
   // Raw-byte fast paths first: neither file class below needs pdf-lib at all,
   // so a parser failure on an incremental xref chain can never block reopening
   // them as editable.
@@ -1083,7 +1113,7 @@ export async function loadAndStripSidecarCore(
 export async function loadAndStripSidecar(
   bytes: Uint8Array,
 ): Promise<{ sidecar: SerializedDocument | null; bytes: Uint8Array }> {
-  if (!containsAscii(bytes, SIDECAR_KEY)) return { sidecar: null, bytes };
+  if (!hasSidecarMarker(bytes)) return { sidecar: null, bytes };
   if (typeof Worker === "undefined") return loadAndStripSidecarCore(bytes);
   try {
     const client = await import("./pdfWorkerClient");
@@ -2448,6 +2478,7 @@ export async function exportPdfWithReport(
 
   writeOutlines(pdf, input.bookmarks);
   if (input.mode === "editable") {
+    pdf.catalog.delete(PDFName.of(LEGACY_SIDECAR_KEY));
     pdf.catalog.set(PDFName.of(SIDECAR_KEY), PDFString.of(encodeSidecar(serializedFromInput(input, traces))));
   }
 
